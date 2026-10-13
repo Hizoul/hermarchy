@@ -1,17 +1,42 @@
-//! Local persistence for the desktop app: connection profiles and chat
-//! history in SQLite (rusqlite).
+//! Chat history persistence for the rusty-hermes desktop (card T9).
 //!
-//! Placeholder scaffold (card T1). Card T9 introduces the schema ported from
-//! the mobile Room database and the migration policy; store access stays on a
-//! dedicated thread.
+//! A column-for-column port of the mobile Room stack
+//! (`ChatMessageEntity` + `ChatMessageDao` + `HermesDatabase`, v11) onto
+//! rusqlite, plus a desktop-only `sessions` registry. Schema decisions,
+//! migration policy and the not-ported list live in
+//! `docs/protocol-notes.md` § Store — read them together with this crate.
+//!
+//! Storage contract:
+//! - one rusqlite connection on exactly one dedicated thread; this handle is
+//!   cheap to clone and can be called from any thread,
+//! - WAL journal, `synchronous = NORMAL`, 5 s busy timeout,
+//! - `PRAGMA user_version` migrations, refusing databases newer than this
+//!   build instead of wiping them.
 
-/// Self-check constant asserted by the workspace smoke test.
-pub const CRATE_NAME: &str = "hermes-store";
+mod error;
+mod message;
+mod paths;
+mod schema;
+mod sessions;
+mod store;
+
+pub use error::StoreError;
+pub use message::{Message, Provenance, Role, ToolStatus, canonical_message_order};
+pub use schema::LATEST_VERSION;
+pub use sessions::SessionRecord;
+pub use store::{PageCursor, Store};
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    /// Locks the public surface the future chat UI (T8) is built on.
     #[test]
-    fn crate_is_wired() {
-        assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
+    fn api_surface_is_reachable() {
+        let open: fn(std::path::PathBuf) -> Result<Store, StoreError> = Store::open;
+        let open_default: fn() -> Result<Store, StoreError> = Store::open_default;
+        let order: fn(&str, &str) -> Option<i64> = canonical_message_order;
+        assert_eq!(LATEST_VERSION, 1);
+        let _ = (open, open_default, order);
     }
 }

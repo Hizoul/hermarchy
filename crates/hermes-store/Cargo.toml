@@ -2,4 +2,7 @@
 name = "hermes-store"
 version.workspace = true
 edition.workspace = true
-description = "Local persistence: connection profiles + chat history (rusqlite; schema lands with card T9)"
+description = "Local persistence (rusqlite): chat history store from the mobile Room schema (card T9); connection profiles land with T7"
+
+[dependencies]
+rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
