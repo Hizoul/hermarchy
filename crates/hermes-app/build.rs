@@ -12,9 +12,7 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
-    CxxQtBuilder::new_qml_module(
-        QmlModule::new("com.m57.rustyhermes").qml_file("qml/main.qml"),
-    )
-    .files(["src/qobjects.rs"])
-    .build();
+    CxxQtBuilder::new_qml_module(QmlModule::new("com.m57.rustyhermes").qml_file("qml/main.qml"))
+        .files(["src/qobjects.rs"])
+        .build();
 }
