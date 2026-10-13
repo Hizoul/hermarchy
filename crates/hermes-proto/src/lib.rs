@@ -1,17 +1,40 @@
-//! REST + WS protocol layer for the Hermes gateway: REST client surface, WS
-//! connection, and typed JSON-RPC methods.
+//! REST + WS protocol layer for the Hermes gateway: JSON-RPC 2.0 framing,
+//! typed RPC method descriptors for the MVP chat subset, and vendored
+//! contract-fixture drift checks.
 //!
-//! Placeholder scaffold (card T1). Card T3 fills in the typed surfaces plus
-//! golden-fixture contract tests synced from ../mobile via
-//! scripts/sync-contract.sh; traced protocol facts go in docs/protocol-notes.md.
+//! Source of truth: the gateway contract snapshot in
+//! `tests/fixtures/openrpc.json` (provenance in `tests/fixtures/SOURCE`),
+//! refreshed by `scripts/sync-contract.sh`. Traced protocol facts live in
+//! `docs/protocol-notes.md`.
 
 /// Self-check constant asserted by the workspace smoke test.
 pub const CRATE_NAME: &str = "hermes-proto";
+
+pub mod contract;
+pub mod jsonrpc2;
+pub mod methods;
+pub mod params;
+
+pub use contract::{ContractError, ContractIndex, ParamsSchema};
+pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
+pub use methods::{
+    CLIENT_CAPABILITIES, CONFIG_GET, CONFIG_SET, ContractMethodMeta, GATEWAY_PING,
+    HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, PROMPT_SUBMIT, RpcMethod, SESSION_CREATE,
+    SESSION_EVENTS_SINCE, SESSION_INTERRUPT, SESSION_REDIRECT, SESSION_RESUME, SESSION_STEER,
+};
+pub use params::DESKTOP_SESSION_SOURCE;
 
 #[cfg(test)]
 mod tests {
     #[test]
     fn crate_is_wired() {
         assert_eq!(super::CRATE_NAME, env!("CARGO_PKG_NAME"));
+    }
+
+    #[test]
+    fn typed_surface_is_exportable() {
+        let methods = super::methods::typed_methods();
+        assert!(methods.len() >= 10);
+        assert_eq!(super::CLIENT_CAPABILITIES.name, "client.capabilities");
     }
 }
