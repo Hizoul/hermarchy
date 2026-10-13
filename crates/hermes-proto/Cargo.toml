@@ -7,3 +7,17 @@ description = "REST + WS protocol types for the Hermes gateway (typed RPC + cont
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+url = "2"
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "native-tls",
+] }
+# WS client core (card T5), port of the mobile HermesWsClient/WsTransport/
+# RpcChannel/ReconnectPolicy semantics (docs/protocol-notes.md).
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time"] }
+tokio-tungstenite = "0.28"
+futures-util = { version = "0.3", default-features = false, features = ["async-await", "sink", "std"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+wiremock = "0.6"

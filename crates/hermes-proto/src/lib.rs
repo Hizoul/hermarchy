@@ -14,6 +14,7 @@ pub mod contract;
 pub mod jsonrpc2;
 pub mod methods;
 pub mod params;
+pub mod rest;
 
 pub use contract::{ContractError, ContractIndex, ParamsSchema};
 pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
@@ -23,6 +24,10 @@ pub use methods::{
     SESSION_EVENTS_SINCE, SESSION_INTERRUPT, SESSION_REDIRECT, SESSION_RESUME, SESSION_STEER,
 };
 pub use params::DESKTOP_SESSION_SOURCE;
+pub use rest::{
+    AuthMode, AuthProvider, EndpointError, Gate, ProbeResult, RestClient, RestClientBuilder,
+    RestError, ServerEndpoint, StatusInfo,
+};
 
 #[cfg(test)]
 mod tests {

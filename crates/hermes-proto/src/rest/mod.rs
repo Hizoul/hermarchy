@@ -1,0 +1,719 @@
+//! REST auth client for the Hermes dashboard: probe / token / basic + cookie.
+//!
+//! Desktop port of the mobile REST auth stack (`data/remote/ApiClient.kt`,
+//! `AuthLoginViewModel.kt`, `TokenRefreshAuthenticator.kt`,
+//! `DashboardSessionTokenRefresher.kt`, `CookieSerialization.kt`); traced facts
+//! live in `docs/protocol-notes.md` ("Gateway REST API + auth", card T4).
+//!
+//! Contract highlights:
+//! - Token mode stamps `Authorization: Bearer <token>` (blank token ⇒ no
+//!   header); Basic (gated) mode NEVER stamps `Authorization` — the dashboard
+//!   401s cookie-auth requests that also carry one — and replays only the
+//!   captured `hermes_session_at` session-cookie family.
+//! - Redirects are never followed; any 3xx surfaces as a typed
+//!   [`RestError::Redirect`].
+//! - 401 surfaces as typed [`RestError::AuthExpired`] immediately — no
+//!   in-client retry, no silent auth loop. The SPA token re-extract is
+//!   available to callers as an explicit single-shot
+//!   [`RestClient::refresh_spa_token`] (mobile `refreshIfStale` semantics).
+
+use std::collections::HashMap;
+use std::fmt;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+pub mod endpoint;
+
+pub use endpoint::{EndpointError, ServerEndpoint};
+
+/// Non-interactive service credential provider; never a sign-in option
+/// (mobile `AuthProviders.kt`).
+pub const DRAIN_PROVIDER: &str = "drain-secret";
+
+/// Session cookie name (mobile `CookieSerialization.kt`).
+pub const SESSION_COOKIE_NAME: &str = "hermes_session_at";
+
+/// Session cookie family, strictest-first (mobile `SESSION_COOKIE_NAMES`):
+/// root-facing HTTPS, HTTPS behind a reverse-proxy path prefix, then the bare
+/// name. Reads and replays pick the first one present.
+pub const SESSION_COOKIE_NAMES: [&str; 3] = [
+    "__Host-hermes_session_at",
+    "__Secure-hermes_session_at",
+    SESSION_COOKIE_NAME,
+];
+
+const SPA_TOKEN_MARKER: &str = "__HERMES_SESSION_TOKEN__";
+/// Mobile scans at most 64 KB of the dashboard page for the embedded token
+/// (`DashboardSessionTokenRefresher.MAX_BODY_BYTES`).
+const SPA_TOKEN_SCAN_BYTES: usize = 64 * 1024;
+
+/// Shared (non-probe) request timeout — mobile base read timeout.
+const REST_TIMEOUT: Duration = Duration::from_secs(30);
+/// Probe + login + SPA extraction timeout — mobile probe client.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How this client authenticates against the dashboard.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AuthMode {
+    /// Loopback / `--insecure` dashboard: every call carries
+    /// `Authorization: Bearer <token>` (a blank token sends no header,
+    /// mirroring mobile's `isNullOrBlank` branch).
+    Token { token: String },
+    /// Gated (LAN bind behind basic-auth credentials): the session cookie
+    /// obtained by [`RestClient::login_basic`] is the sole credential
+    /// (mobile issue #470 — no `Authorization` header in this mode).
+    Basic { username: String, password: String },
+}
+
+/// Typed REST error surface (port of mobile `NetworkResult.kt` +
+/// desktop decisions from card T4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RestError {
+    /// Transport failure (DNS, connect, timeout) — the dashboard did not
+    /// answer. Maps to mobile's `Connection`/unreachable states.
+    Connection { message: String },
+    /// A redirect response that the client deliberately did not follow.
+    Redirect { location: Option<url::Url> },
+    /// HTTP status other than 401/3xx. `message` prefers the FastAPI-style
+    /// `{"detail": "…"}` body field (mobile `mapHttpError`).
+    Http { code: u16, message: String },
+    /// HTTP 401 — credentials went stale (dashboard restart regenerates the
+    /// session token; gate-down tokens age with server restarts). Callers must
+    /// re-authenticate: the client never retries on its own. Maps to mobile's
+    /// `AuthExpired`.
+    AuthExpired { message: String },
+    /// The response was not the expected JSON shape.
+    Decode { message: String },
+    /// Local URL/path problem (`ServerEndpoint`).
+    Endpoint { message: String },
+    /// Local validation of caller-supplied login fields failed.
+    Input { message: String },
+}
+
+impl fmt::Display for RestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connection { message } => write!(f, "connection failure: {message}"),
+            Self::Redirect { location } => match location {
+                Some(loc) => write!(f, "redirect not followed: {loc}"),
+                None => write!(f, "redirect not followed (no Location header)"),
+            },
+            Self::Http { code, message } => write!(f, "HTTP {code}: {message}"),
+            Self::AuthExpired { message } => write!(f, "authentication expired: {message}"),
+            Self::Decode { message } => write!(f, "unexpected response body: {message}"),
+            Self::Endpoint { message } => write!(f, "invalid endpoint or path: {message}"),
+            Self::Input { message } => write!(f, "invalid input: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for RestError {}
+
+/// Typed subset of `GET api/status` the probe relies on (mobile
+/// `StatusResponse.kt` carries the full set; unknown fields are ignored).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
+#[serde(default)]
+pub struct StatusInfo {
+    pub auth_required: bool,
+    pub auth_providers: Vec<String>,
+    pub auth_flows: Vec<String>,
+}
+
+/// One interactive sign-in option the dashboard advertises (mobile
+/// `AuthProviderOption`): password providers use the in-app form; the rest are
+/// system-browser flows (not ported).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthProvider {
+    pub name: String,
+    pub display_name: String,
+    pub supports_password: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProvidersBody {
+    #[serde(default)]
+    providers: Vec<ProviderWire>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProviderWire {
+    name: Option<String>,
+    display_name: Option<String>,
+    #[serde(default)]
+    supports_password: bool,
+}
+
+fn provider_from_wire(wire: ProviderWire) -> Option<AuthProvider> {
+    let name = wire.name?.trim().to_owned();
+    if name.is_empty() || name == DRAIN_PROVIDER {
+        return None;
+    }
+    let display_name = wire
+        .display_name
+        .map(|d| d.trim().to_owned())
+        .filter(|d| !d.is_empty())
+        .unwrap_or_else(|| name.clone());
+    Some(AuthProvider {
+        name,
+        display_name,
+        supports_password: wire.supports_password,
+    })
+}
+
+/// Fallback for gateways without `GET api/auth/providers`: only `basic` is
+/// known to take a password; anything else needs the browser (mobile
+/// `providersFromStatusNames`).
+pub fn providers_from_status_names(names: &[String]) -> Vec<AuthProvider> {
+    names
+        .iter()
+        .filter(|n| n.as_str() != DRAIN_PROVIDER)
+        .map(|n| AuthProvider {
+            name: n.clone(),
+            display_name: n.clone(),
+            supports_password: n == "basic",
+        })
+        .collect()
+}
+
+/// What the probe concluded about the dashboard's auth gate.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Gate {
+    /// `auth_required == false` — loopback / `--insecure` bind. `spa_token` is
+    /// the session token embedded in the dashboard SPA when found.
+    Open { spa_token: Option<String> },
+    /// Gate engaged (LAN bind): sign-in options in advertisement order.
+    Gated { providers: Vec<AuthProvider> },
+}
+
+/// Result of [`RestClient::probe`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProbeResult {
+    pub status: StatusInfo,
+    pub gate: Gate,
+    /// `native_pkce` advertised in the status `auth_flows` (browser sign-in
+    /// supported). The browser flow itself is NOT ported to desktop.
+    pub browser_supported: bool,
+}
+
+impl ProbeResult {
+    /// Auth mode to auto-fill after a probe: token mode with the embedded SPA
+    /// token (loopback), or None when credentials must come from the user
+    /// (gated dashboard — caller drives [`RestClient::login_basic`]). Mirrors
+    /// mobile `DashboardAuthMode::TOKEN_ONLY` vs `BASIC_AUTH/ALL/BROWSER`.
+    pub fn suggested_auth_mode(&self) -> Option<AuthMode> {
+        match &self.gate {
+            Gate::Open { spa_token } => Some(AuthMode::Token {
+                token: spa_token.clone().unwrap_or_default(),
+            }),
+            Gate::Gated { .. } => None,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+struct PasswordLoginBody {
+    provider: String,
+    username: String,
+    password: String,
+    next: String,
+}
+
+/// reqwest-backed REST client with typed auth modes and the session-cookie
+/// handle for one dashboard endpoint.
+pub struct RestClient {
+    endpoint: ServerEndpoint,
+    mode: AuthMode,
+    /// API-call client (mobile base timeouts).
+    http: reqwest::Client,
+    /// Probe/login/SPA client (mobile probe timeouts).
+    short: reqwest::Client,
+    /// Captured `hermes_session_at` family, name → value. The dashboard owns
+    /// the cookie lifetime and rotates it via `Set-Cookie` on any response.
+    session_cookies: Mutex<HashMap<&'static str, String>>,
+}
+
+impl RestClient {
+    pub fn builder(endpoint: ServerEndpoint) -> RestClientBuilder {
+        RestClientBuilder {
+            endpoint,
+            mode: None,
+        }
+    }
+
+    pub fn endpoint(&self) -> &ServerEndpoint {
+        &self.endpoint
+    }
+
+    pub fn auth_mode(&self) -> &AuthMode {
+        &self.mode
+    }
+
+    /// Swap credentials after an explicit re-auth (e.g. a fresh token from
+    /// [`RestClient::refresh_spa_token`], or a mode switch after re-probing).
+    pub fn set_auth_mode(&mut self, mode: AuthMode) {
+        self.mode = mode;
+    }
+
+    /// Value of the captured session cookie, strictest family member first.
+    pub fn session_cookie(&self) -> Option<String> {
+        self.session_cookie_pair().map(|(_, value)| value)
+    }
+
+    /// Set the bare-named session cookie (mobile
+    /// `AuthManager.setSessionCookie` parity — for restoring a cookie a saved
+    /// profile persisted); `None`/`clear_session_cookie` drops every family
+    /// member (token-mode connect clears stale cookies, per mobile).
+    pub fn set_session_cookie(&self, value: Option<&str>) {
+        let mut jar = self.lock_jar();
+        match value {
+            Some(v) => {
+                jar.insert(SESSION_COOKIE_NAME, v.to_owned());
+            }
+            None => {
+                for name in SESSION_COOKIE_NAMES {
+                    jar.remove(name);
+                }
+            }
+        }
+    }
+
+    pub fn clear_session_cookie(&self) {
+        self.set_session_cookie(None);
+    }
+
+    fn lock_jar(&self) -> std::sync::MutexGuard<'_, HashMap<&'static str, String>> {
+        self.session_cookies
+            .lock()
+            .expect("session cookie mutex poisoned")
+    }
+
+    fn session_cookie_pair(&self) -> Option<(String, String)> {
+        let jar = self.lock_jar();
+        SESSION_COOKIE_NAMES
+            .iter()
+            .find_map(|n| jar.get(n).map(|v| ((*n).to_owned(), v.clone())))
+    }
+
+    fn make_client(timeout: Duration) -> Result<reqwest::Client, RestError> {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(CONNECT_TIMEOUT)
+            .timeout(timeout)
+            .build()
+            .map_err(|e| RestError::Connection {
+                message: e.to_string(),
+            })
+    }
+
+    /// Capture the session-cookie family from a response so later requests
+    /// replay the freshest value (the dashboard rotates the access token by
+    /// re-setting the cookie; mobile shared-jar parity).
+    fn capture_session_cookies(&self, headers: &reqwest::header::HeaderMap) {
+        let mut jar = self.lock_jar();
+        for value in headers.get_all(reqwest::header::SET_COOKIE) {
+            let Ok(raw) = std::str::from_utf8(value.as_bytes()) else {
+                continue;
+            };
+            let pair = raw.split(';').next().unwrap_or_default();
+            let Some((name, rest)) = pair.split_once('=') else {
+                continue;
+            };
+            let Some(&name) = SESSION_COOKIE_NAMES.iter().find(|n| **n == name.trim()) else {
+                continue;
+            };
+            let value = rest.trim().to_owned();
+            if value.is_empty() {
+                jar.remove(name);
+            } else {
+                jar.insert(name, value);
+            }
+        }
+    }
+
+    /// Stamp credentials per the active mode (mobile `restAuthInterceptor`):
+    /// Bearer in token mode (blank token ⇒ nothing), session cookie in Basic
+    /// mode, never both.
+    fn stamp_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.mode {
+            AuthMode::Token { token } => {
+                if token.is_empty() {
+                    req
+                } else {
+                    req.header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
+                }
+            }
+            AuthMode::Basic { .. } => match self.session_cookie_pair() {
+                Some((name, value)) => {
+                    req.header(reqwest::header::COOKIE, format!("{name}={value}"))
+                }
+                None => req,
+            },
+        }
+    }
+
+    async fn execute(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<serde_json::Value>,
+    ) -> Result<reqwest::Response, RestError> {
+        let url = self
+            .endpoint
+            .resolve(path)
+            .map_err(|e| RestError::Endpoint {
+                message: e.to_string(),
+            })?;
+        let req = client.request(method, url);
+        let req = self.stamp_auth(req);
+        let req = match body {
+            Some(b) => req.json(&b),
+            None => req,
+        };
+        let response = req.send().await.map_err(|e| RestError::Connection {
+            message: e.to_string(),
+        })?;
+        self.capture_session_cookies(response.headers());
+        Ok(response)
+    }
+
+    /// Typed authenticated GET.
+    pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, RestError> {
+        let response = self
+            .execute(&self.http, reqwest::Method::GET, path, None)
+            .await?;
+        finish_json(response).await
+    }
+
+    /// Typed authenticated POST.
+    pub async fn post_json<B: Serialize, T: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &B,
+    ) -> Result<T, RestError> {
+        let value = serde_json::to_value(body).map_err(|e| RestError::Decode {
+            message: e.to_string(),
+        })?;
+        let response = self
+            .execute(&self.http, reqwest::Method::POST, path, Some(value))
+            .await?;
+        finish_json(response).await
+    }
+
+    /// Probe the dashboard and detect its auth requirement. Credential-free,
+    /// short timeouts, never follows redirects (mobile
+    /// `probeDashboardInternal`): `GET api/status` → (gate down) SPA token
+    /// extraction / (gate up) `GET api/auth/providers` with a status-names
+    /// fallback.
+    pub async fn probe(&self) -> Result<ProbeResult, RestError> {
+        let response = self
+            .execute(&self.short, reqwest::Method::GET, "api/status", None)
+            .await?;
+        if !response.status().is_success() {
+            return Err(classify_response(response).await);
+        }
+        let text = read_body(response).await?;
+        let status: StatusInfo = serde_json::from_str(&text).map_err(|e| RestError::Decode {
+            message: e.to_string(),
+        })?;
+
+        if !status.auth_required {
+            // Best-effort: any SPA-fetch failure only degrades the extracted
+            // token; the probe itself still succeeds (mobile parity).
+            let spa_token = self.refresh_spa_token().await.ok();
+            return Ok(ProbeResult {
+                gate: Gate::Open { spa_token },
+                status,
+                browser_supported: false,
+            });
+        }
+
+        let providers = match self.fetch_auth_providers().await {
+            Some(providers) => providers,
+            None => providers_from_status_names(&status.auth_providers),
+        };
+        let browser_supported = status.auth_flows.iter().any(|f| f == "native_pkce");
+        Ok(ProbeResult {
+            gate: Gate::Gated { providers },
+            status,
+            browser_supported,
+        })
+    }
+
+    async fn fetch_auth_providers(&self) -> Option<Vec<AuthProvider>> {
+        let response = self
+            .execute(
+                &self.short,
+                reqwest::Method::GET,
+                "api/auth/providers",
+                None,
+            )
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let text = read_body(response).await.ok()?;
+        let body: ProvidersBody = serde_json::from_str(&text).ok()?;
+        Some(
+            body.providers
+                .into_iter()
+                .filter_map(provider_from_wire)
+                .collect(),
+        )
+    }
+
+    /// Explicit, single-shot re-extract of the dashboard's embedded session
+    /// token (mobile `DashboardSessionTokenRefresher.fetch`: scan the SPA
+    /// root, first 64 KB, for `__HERMES_SESSION_TOKEN__ = "…"`) for callers
+    /// handling a stale token — surfaced as [`RestError::AuthExpired`] by
+    /// [`RestClient::get_json`]/[`RestClient::post_json`]. The client itself
+    /// NEVER retries a 401.
+    pub async fn refresh_spa_token(&self) -> Result<String, RestError> {
+        let url = self.endpoint.base_url().clone();
+        let response = self
+            .short
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| RestError::Connection {
+                message: e.to_string(),
+            })?;
+        if !response.status().is_success() {
+            return Err(classify_response(response).await);
+        }
+        let text = read_body(response).await?;
+        let window = text.get(..SPA_TOKEN_SCAN_BYTES).unwrap_or(&text);
+        extract_spa_token(window)
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| RestError::Decode {
+                message: "no embedded session token in dashboard page".to_owned(),
+            })
+    }
+
+    /// Gated login: `POST auth/password-login` with
+    /// `{provider, username, password, next:""}` (mobile `AuthPayloads`);
+    /// provider defaults to `basic`. On success the session cookie is captured
+    /// from `Set-Cookie` and replayed on later calls.
+    pub async fn login_basic(
+        &self,
+        username: &str,
+        password: &str,
+        provider: Option<&str>,
+    ) -> Result<(), RestError> {
+        if username.trim().is_empty() {
+            return Err(RestError::Input {
+                message: "username is required".to_owned(),
+            });
+        }
+        if password.is_empty() {
+            return Err(RestError::Input {
+                message: "password is required".to_owned(),
+            });
+        }
+        let body: serde_json::Value = serde_json::to_value(PasswordLoginBody {
+            provider: provider.unwrap_or("basic").to_owned(),
+            username: username.to_owned(),
+            password: password.to_owned(),
+            next: String::new(),
+        })
+        .map_err(|e| RestError::Decode {
+            message: e.to_string(),
+        })?;
+        let response = self
+            .execute(
+                &self.short,
+                reqwest::Method::POST,
+                "auth/password-login",
+                Some(body),
+            )
+            .await?;
+        if !response.status().is_success() {
+            return Err(classify_response(response).await);
+        }
+        Ok(())
+    }
+}
+
+/// Typed auth client builder (mobile `ApiClient.buildRetrofit` parity).
+#[derive(Debug, Clone)]
+pub struct RestClientBuilder {
+    endpoint: ServerEndpoint,
+    mode: Option<AuthMode>,
+}
+
+impl RestClientBuilder {
+    /// Defaults to [`AuthMode::Token`] with a blank token (no Authorization
+    /// header goes out) — the right pre-probe default.
+    pub fn auth_mode(mut self, mode: AuthMode) -> Self {
+        self.mode = Some(mode);
+        self
+    }
+
+    pub fn build(self) -> Result<RestClient, RestError> {
+        let mode = self.mode.unwrap_or(AuthMode::Token {
+            token: String::new(),
+        });
+        let http = RestClient::make_client(REST_TIMEOUT)?;
+        let short = RestClient::make_client(PROBE_TIMEOUT)?;
+        Ok(RestClient {
+            endpoint: self.endpoint,
+            mode,
+            http,
+            short,
+            session_cookies: Mutex::new(HashMap::new()),
+        })
+    }
+}
+
+/// Extract the session token embedded in the dashboard SPA (mobile regex
+/// `__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"`). `None` when absent.
+pub fn extract_spa_token(page: &str) -> Option<&str> {
+    let pos = page.find(SPA_TOKEN_MARKER)? + SPA_TOKEN_MARKER.len();
+    let rest = &page[pos..];
+    let eq = rest.find('=')?;
+    if !rest[..eq].chars().all(char::is_whitespace) {
+        return None;
+    }
+    let after = rest[eq + 1..].trim_start();
+    let after = after.strip_prefix('"')?;
+    let end = after.find('"')?;
+    let token = &after[..end];
+    if token.is_empty() || token.contains(['\\', '\r', '\n']) {
+        return None;
+    }
+    Some(token)
+}
+
+async fn read_body(response: reqwest::Response) -> Result<String, RestError> {
+    response.text().await.map_err(|e| RestError::Connection {
+        message: e.to_string(),
+    })
+}
+
+fn detail_from(body: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value
+        .get("detail")
+        .and_then(|d| d.as_str())
+        .map(ToOwned::to_owned)
+}
+
+fn fallback_message(code: u16) -> &'static str {
+    match code {
+        400 => "Bad request",
+        403 => "Forbidden",
+        404 => "Not found",
+        405 => "Method not allowed",
+        408 => "Request timeout",
+        409 => "Conflict",
+        429 => "Too many requests",
+        500..=599 => "Server error",
+        _ => "Unexpected server response",
+    }
+}
+
+/// Non-2xx classification (mobile `mapHttpError` parity with a typed
+/// desktop-only redirect variant). 3xx → Redirect (never followed); 401 always
+/// maps to `AuthExpired`.
+async fn classify_response(response: reqwest::Response) -> RestError {
+    if response.status().is_redirection() {
+        let location = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|loc| response.url().join(loc).ok());
+        return RestError::Redirect { location };
+    }
+    let code = response.status().as_u16();
+    let body = read_body(response).await.unwrap_or_default();
+    let message =
+        detail_from(&body).unwrap_or_else(|| format!("HTTP {code}: {}", fallback_message(code)));
+    if code == 401 {
+        return RestError::AuthExpired { message };
+    }
+    RestError::Http { code, message }
+}
+
+async fn finish_json<T: DeserializeOwned>(response: reqwest::Response) -> Result<T, RestError> {
+    if !response.status().is_success() {
+        return Err(classify_response(response).await);
+    }
+    let text = read_body(response).await?;
+    serde_json::from_str(&text).map_err(|e| RestError::Decode {
+        message: e.to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_spa_token_matches_mobile_regex_semantics() {
+        let page = "<script>__HERMES_SESSION_TOKEN__ = \"tok-1.2+abc\";</script>";
+        assert_eq!(extract_spa_token(page), Some("tok-1.2+abc"));
+        // No whitespace at all before '='.
+        assert_eq!(
+            extract_spa_token("__HERMES_SESSION_TOKEN__=\"tok2\""),
+            Some("tok2")
+        );
+        // Multiple newlines between marker and '='.
+        assert_eq!(
+            extract_spa_token("__HERMES_SESSION_TOKEN__\n\n=\n \"tok3\""),
+            Some("tok3")
+        );
+        // Anything but whitespace between marker and '=' breaks the pattern.
+        assert_eq!(extract_spa_token("__HERMES_SESSION_TOKEN__x=\"t\""), None);
+        // Empty token is not a token.
+        assert_eq!(extract_spa_token("__HERMES_SESSION_TOKEN__=\"\""), None);
+        // Never re-match the marker inside a token body.
+        assert_eq!(
+            extract_spa_token("__HERMES_SESSION_TOKEN__=\"a\"x"),
+            Some("a")
+        );
+        assert_eq!(extract_spa_token("nothing here"), None);
+    }
+
+    #[test]
+    fn spa_scan_window_is_bounded_like_mobile() {
+        // Beyond the 64 KB scan window (refresh_spa_token slices before
+        // calling the extractor) a token is not found — documented mobile cap.
+        let page = format!(
+            "x{}{}=\"past-window\"",
+            "x".repeat(70_000),
+            SPA_TOKEN_MARKER
+        );
+        let window = page.get(..SPA_TOKEN_SCAN_BYTES).unwrap_or(&page);
+        assert_eq!(extract_spa_token(window), None);
+    }
+
+    #[test]
+    fn detail_extraction_prefers_fastapi_detail_and_falls_back() {
+        assert_eq!(
+            detail_from(r#"{"detail":"token invalid"}"#),
+            Some("token invalid".to_owned())
+        );
+        assert_eq!(detail_from("not json"), None);
+        assert_eq!(detail_from(r#"{"detail":["a","b"]}"#), None);
+    }
+
+    #[test]
+    fn providers_from_status_names_filter_and_type() {
+        let names = vec![
+            "basic".to_owned(),
+            "drain-secret".to_owned(),
+            "oidc".to_owned(),
+        ];
+        let providers = providers_from_status_names(&names);
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers[0].name, "basic");
+        assert!(providers[0].supports_password);
+        assert_eq!(providers[1].name, "oidc");
+        assert!(!providers[1].supports_password);
+    }
+}
