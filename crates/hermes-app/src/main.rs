@@ -5,7 +5,9 @@
 //! runs the headless smoke from card T2: offscreen platform plugin, load the
 //! root QML, verify the root object instantiated through the bridge, exit 0.
 
+mod connect;
 mod qobjects;
+mod shortcuts;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;

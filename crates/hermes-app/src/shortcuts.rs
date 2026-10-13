@@ -1,0 +1,518 @@
+//! ShortcutRegistry — the single source of keys→actions (card T6).
+//!
+//! Every key binding in the app is an entry in [`registry`]; nothing outside
+//! this module maps a key to an action (AGENTS.md). QML forwards raw key
+//! events to the bridge, which matches them with [`dispatch`] and executes
+//! the matched action. Mouse paths (rail clicks) resolve their target through
+//! [`action_by_id`] the same way.
+//!
+//! Pure module: no Qt types, deterministic, unit-tested. Matching and scope
+//! semantics are recorded in docs/protocol-notes.md (card T6).
+
+/// Stable action ids executed by the bridge (qobjects.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionId {
+    NavChat,
+    NavConnect,
+    FocusComposer,
+    OpenPalette,
+    Quit,
+    PaletteMoveUp,
+    PaletteMoveDown,
+    PaletteCommit,
+    PaletteCancel,
+}
+
+/// Screens exposed by the nav rail. The registry derives their nav actions
+/// from this table, so the rail, the palette and the shortcuts cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Screen {
+    /// Stable id surfaced to QML (also the `Screen(id)` scope name).
+    pub id: &'static str,
+    /// Human label shown on the rail and in the palette.
+    pub label: &'static str,
+}
+
+pub const SCREENS: [Screen; 2] = [
+    Screen { id: "chat", label: "Chat" },
+    Screen { id: "connect", label: "Connect" },
+];
+
+// Qt int constants mirrored from Qt 6 (cxx-qt-lib 0.10 has no QKeySequence
+// wrapper — traced in docs/protocol-notes.md, card T6).
+pub mod qt {
+    /// Qt::KeyboardModifier bits.
+    pub const MOD_SHIFT: i32 = 0x0200_0000;
+    pub const MOD_CTRL: i32 = 0x0400_0000;
+    pub const MOD_ALT: i32 = 0x0800_0000;
+    pub const MOD_META: i32 = 0x1000_0000;
+    pub const MOD_KEYPAD: i32 = 0x2000_0000;
+    /// The four modifiers strict combos may forbid; keypad deliberately
+    /// excluded so numpad Enter/digits match their normal-code entries.
+    pub const RELEVANT_MODS: i32 = MOD_SHIFT | MOD_CTRL | MOD_ALT | MOD_META;
+
+    /// Ctrl/Alt/Meta — forbidden on palette text edits and text combos.
+    pub const FORBIDDEN_EDIT_MODS: i32 = MOD_CTRL | MOD_ALT | MOD_META;
+
+    /// Qt::Key values (functional keys live above 0x0100_0000).
+    pub const KEY_ESCAPE: i32 = 0x0100_0000;
+    pub const KEY_BACKSPACE: i32 = 0x0100_0003;
+    pub const KEY_RETURN: i32 = 0x0100_0004;
+    pub const KEY_ENTER: i32 = 0x0100_0005;
+    pub const KEY_UP: i32 = 0x0100_0013;
+    pub const KEY_DOWN: i32 = 0x0100_0015;
+    /// ASCII-range keys share their character codes in Qt::Key.
+    pub const KEY_QUESTION: i32 = 0x3f;
+    pub const fn key_ascii(c: u8) -> i32 {
+        c as i32
+    }
+}
+
+/// A key combination: Qt::Key code plus required modifier bits. Text combos
+/// additionally accept a printable fallback so layout variants (e.g. `Shift+/`
+/// emitting `?`) still match with their own key code.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyCombo {
+    /// Qt::Key constant as i32.
+    pub key: i32,
+    /// Required Qt::KeyboardModifier bits (0 = none required).
+    pub mods: i32,
+    /// Alternative printable text that also matches this combo.
+    pub alt_text: Option<&'static str>,
+}
+
+impl KeyCombo {
+    /// Strict combo: requires `mods`, rejects any other relevant modifier.
+    pub const fn key(key: i32, mods: i32) -> Self {
+        Self { key, mods, alt_text: None }
+    }
+
+    /// Lenient text combo: matches the key code OR the printable text with
+    /// Ctrl/Alt/Meta absent; Shift unrestricted (needed for `?`).
+    pub const fn text(key: i32, alt_text: &'static str) -> Self {
+        Self { key, mods: 0, alt_text: Some(alt_text) }
+    }
+}
+
+/// Which context an action is enabled in (protocol-notes, card T6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scope {
+    /// Everywhere, including over an open palette.
+    Always,
+    /// On the shell whenever the palette is closed (screen navigation).
+    Main,
+    /// Only while the named screen is current.
+    Screen(&'static str),
+    /// Only while the command palette is open.
+    Palette,
+}
+
+/// One registered action.
+pub struct ShortcutAction {
+    /// Stable dotted id (palette filter field, probe name, test handle).
+    pub id: &'static str,
+    /// Executable enum resolved by the bridge.
+    pub action_id: ActionId,
+    /// Human label.
+    pub label: &'static str,
+    /// Display sequence shown in the palette and rail tooltips.
+    pub sequence: &'static str,
+    /// Key combinations that trigger the action (any one of).
+    pub keys: &'static [KeyCombo],
+    /// Scopes that enable the action.
+    pub scopes: &'static [Scope],
+}
+
+const CTRL: i32 = qt::MOD_CTRL;
+
+// Named const arrays: every table field references a named constant so the
+// registry can live in a static without borrowing temporaries.
+const KEYS_CTRL_1: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'1'), CTRL)];
+const KEYS_CTRL_2: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'2'), CTRL)];
+const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
+const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
+const KEYS_CTRL_Q: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Q'), CTRL)];
+const KEYS_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, 0)];
+const KEYS_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_DOWN, 0)];
+const KEYS_COMMIT: [KeyCombo; 2] =
+    [KeyCombo::key(qt::KEY_RETURN, 0), KeyCombo::key(qt::KEY_ENTER, 0)];
+const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
+const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
+const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
+const SCOPE_PALETTE: [Scope; 1] = [Scope::Palette];
+const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
+
+/// The whole table. First match in registry order wins.
+pub static REGISTRY: [ShortcutAction; 9] = [
+    ShortcutAction {
+        id: "nav.chat",
+        action_id: ActionId::NavChat,
+        label: SCREENS[0].label,
+        sequence: "Ctrl+1",
+        keys: &KEYS_CTRL_1,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "nav.connect",
+        action_id: ActionId::NavConnect,
+        label: SCREENS[1].label,
+        sequence: "Ctrl+2",
+        keys: &KEYS_CTRL_2,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "chat.focus_composer",
+        action_id: ActionId::FocusComposer,
+        label: "Focus composer",
+        sequence: "Ctrl+L",
+        keys: &KEYS_CTRL_L,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "app.open_palette",
+        action_id: ActionId::OpenPalette,
+        label: "Open command palette",
+        sequence: "?",
+        keys: &KEYS_QUESTION,
+        scopes: &SCOPE_ALWAYS,
+    },
+    ShortcutAction {
+        id: "app.quit",
+        action_id: ActionId::Quit,
+        label: "Quit",
+        sequence: "Ctrl+Q",
+        keys: &KEYS_CTRL_Q,
+        scopes: &SCOPE_ALWAYS,
+    },
+    ShortcutAction {
+        id: "palette.move_up",
+        action_id: ActionId::PaletteMoveUp,
+        label: "Move selection up",
+        sequence: "Up",
+        keys: &KEYS_UP,
+        scopes: &SCOPE_PALETTE,
+    },
+    ShortcutAction {
+        id: "palette.move_down",
+        action_id: ActionId::PaletteMoveDown,
+        label: "Move selection down",
+        sequence: "Down",
+        keys: &KEYS_DOWN,
+        scopes: &SCOPE_PALETTE,
+    },
+    ShortcutAction {
+        id: "palette.commit",
+        action_id: ActionId::PaletteCommit,
+        label: "Run selected command",
+        sequence: "Enter",
+        keys: &KEYS_COMMIT,
+        scopes: &SCOPE_PALETTE,
+    },
+    ShortcutAction {
+        id: "palette.cancel",
+        action_id: ActionId::PaletteCancel,
+        label: "Close palette",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_PALETTE,
+    },
+];
+
+/// The registry as a slice (first match in order wins).
+pub fn registry() -> &'static [ShortcutAction] {
+    &REGISTRY
+}
+
+/// Look up a registered action by its dotted id.
+pub fn action_by_id(id: &str) -> Option<&'static ShortcutAction> {
+    registry().iter().find(|a| a.id == id)
+}
+
+/// A raw key event forwarded from QML (no Qt types cross this boundary).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyEvent<'a> {
+    /// Qt::Key as i32 (`event.key`).
+    pub key: i32,
+    /// Qt::KeyboardModifier bits (`event.modifiers`).
+    pub mods: i32,
+    /// `event.text` — printable characters carry the typed character.
+    pub text: &'a str,
+}
+
+/// Where a key event is being matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchCtx<'a> {
+    pub palette_open: bool,
+    pub current_screen: &'a str,
+}
+
+/// Is this event a palette query edit appending exactly one character?
+pub fn is_edit_char(ev: &KeyEvent) -> bool {
+    let mut chars = ev.text.chars();
+    let single = matches!((chars.next(), chars.next()), (Some(_), None));
+    single
+        && ev.text.chars().all(|c| !c.is_control())
+        && ev.mods & qt::FORBIDDEN_EDIT_MODS == 0
+}
+
+/// Is this event a palette query edit erasing the last character?
+pub fn is_edit_backspace(ev: &KeyEvent) -> bool {
+    ev.key == qt::KEY_BACKSPACE && ev.mods & qt::FORBIDDEN_EDIT_MODS == 0
+}
+
+fn combo_matches(combo: &KeyCombo, ev: &KeyEvent) -> bool {
+    match combo.alt_text {
+        // Strict key combo: required mods present, the rest of RELEVANT absent.
+        None => {
+            combo.key == ev.key
+                && (ev.mods & combo.mods) == combo.mods
+                && (ev.mods & !combo.mods & qt::RELEVANT_MODS) == 0
+        }
+        // Text combo: key code OR printable text, Ctrl/Alt/Meta forbidden so
+        // ordinary typing never triggers it.
+        Some(text) => {
+            ev.mods & qt::FORBIDDEN_EDIT_MODS == 0 && (combo.key == ev.key || ev.text == text)
+        }
+    }
+}
+
+fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
+    scopes.iter().any(|s| match *s {
+        Scope::Always => true,
+        Scope::Main => !ctx.palette_open,
+        Scope::Screen(id) => !ctx.palette_open && ctx.current_screen == id,
+        Scope::Palette => ctx.palette_open,
+    })
+}
+
+/// Match a key event against the registry within the ctx's active scopes.
+///
+/// While the palette is open the BRIDGE consumes printable characters and
+/// Backspace as query edits BEFORE consulting this — the modal-dispatch order
+/// lives there, the pure matching lives here.
+pub fn dispatch(ctx: &MatchCtx, ev: &KeyEvent) -> Option<&'static ShortcutAction> {
+    registry()
+        .iter()
+        .find(|a| scope_enabled(a.scopes, ctx) && a.keys.iter().any(|c| combo_matches(c, ev)))
+}
+
+/// Actions offered as palette commands given the screen it opened from:
+/// `Always`, `Main` and `Screen(current)` scopes. `Palette`-scope bindings
+/// (the palette-internal Up/Down/Enter/Esc) are never listed.
+pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
+    let ctx = MatchCtx { palette_open: false, current_screen };
+    registry()
+        .iter()
+        .filter(|a| {
+            a.scopes
+                .iter()
+                .any(|s| matches!(s, Scope::Always | Scope::Main | Scope::Screen(_)))
+                && scope_enabled(a.scopes, &ctx)
+        })
+        .collect()
+}
+
+/// [`listed_actions`] filtered by a fuzzy query, best match first. An empty
+/// query returns the full list in registry order.
+pub fn fuzzy_filter(current_screen: &str, query: &str) -> Vec<&'static ShortcutAction> {
+    let commands = listed_actions(current_screen);
+    if query.is_empty() {
+        return commands;
+    }
+    let mut ranked: Vec<(i32, usize, &'static ShortcutAction)> = commands
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, a)| fuzzy_over(a, query).map(|score| (score, i, a)))
+        .collect();
+    ranked.sort_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+    ranked.into_iter().map(|(_, _, a)| a).collect()
+}
+
+/// Best fuzzy score of one action across its matchable fields (label and id).
+fn fuzzy_over(action: &ShortcutAction, query: &str) -> Option<i32> {
+    let label = fuzzy_match(action.label, query);
+    let id = fuzzy_match(action.id, query);
+    label.into_iter().chain(id.into_iter()).max()
+}
+
+/// Case-insensitive subsequence match with a small deterministic score:
+/// +10 word start, +8 adjacency, gap penalty. Higher is better, `None` is
+/// no match.
+fn fuzzy_match(haystack: &str, needle: &str) -> Option<i32> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let hay: Vec<char> = haystack.to_lowercase().chars().collect();
+    let ned: Vec<char> = needle.to_lowercase().chars().collect();
+    let mut ni = 0usize;
+    let mut score = 0i32;
+    let mut prev: Option<usize> = None;
+    for (hi, &c) in hay.iter().enumerate() {
+        if ni == ned.len() {
+            break;
+        }
+        if c != ned[ni] {
+            continue;
+        }
+        let word_start = hi == 0 || !hay[hi - 1].is_alphanumeric();
+        score += i32::from(word_start) * 10;
+        score += match prev {
+            Some(p) if p + 1 == hi => 8,
+            // gap penalty: one point per skipped char, bounded small
+            Some(p) => -((hi - p) as i32).min(9),
+            None => 0,
+        };
+        prev = Some(hi);
+        ni += 1;
+    }
+    (ni == ned.len()).then_some(score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ev(key: i32, mods: i32, text: &str) -> KeyEvent<'_> {
+        KeyEvent { key, mods, text }
+    }
+
+    fn ctx(screen: &str) -> MatchCtx<'_> {
+        MatchCtx { palette_open: false, current_screen: screen }
+    }
+
+    fn ctx_open(screen: &str) -> MatchCtx<'_> {
+        MatchCtx { palette_open: true, current_screen: screen }
+    }
+
+    #[test]
+    fn table_integrity() {
+        let mut ids = std::collections::HashSet::new();
+        for a in registry() {
+            assert!(!a.id.is_empty() && !a.label.is_empty() && !a.sequence.is_empty());
+            assert!(!a.keys.is_empty(), "{} has no key combos", a.id);
+            assert!(!a.scopes.is_empty(), "{} has no scopes", a.id);
+            assert!(ids.insert(a.id), "duplicate id {}", a.id);
+        }
+        // nav actions track the screens table (rail/palette derive from it).
+        for s in SCREENS {
+            assert!(action_by_id(&format!("nav.{}", s.id)).is_some());
+        }
+    }
+
+    #[test]
+    fn strict_modifiers_matching() {
+        let q = qt::key_ascii(b'Q');
+        // exact match: anywhere
+        assert!(dispatch(&ctx("chat"), &ev(q, qt::MOD_CTRL, "")).is_some());
+        // missing / extra modifiers rejected
+        assert!(dispatch(&ctx("chat"), &ev(q, 0, "q")).is_none());
+        assert!(dispatch(&ctx("chat"), &ev(q, qt::MOD_CTRL | qt::MOD_SHIFT, "")).is_none());
+        assert!(dispatch(&ctx("chat"), &ev(q, qt::MOD_CTRL | qt::MOD_ALT, "")).is_none());
+        // keypad modifier is tolerated on strict combos
+        assert!(dispatch(&ctx("chat"), &ev(q, qt::MOD_CTRL | qt::MOD_KEYPAD, "q")).is_some());
+    }
+
+    #[test]
+    fn text_combo_matches_question_mark() {
+        let shift = qt::MOD_SHIFT;
+        // ? via its Qt key code (shifted or unshifted)
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_QUESTION, shift, "?")).is_some());
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_QUESTION, 0, "")).is_some());
+        // ? via printable text with an unrelated key code (layout variants)
+        assert!(dispatch(&ctx("chat"), &ev(qt::key_ascii(b'/'), shift, "?")).is_some());
+        // Ctrl/Alt/Meta + ? never matches (that is a real combo, not typing)
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_QUESTION, qt::MOD_ALT, "?")).is_none());
+        // other printable characters never match
+        assert!(dispatch(&ctx("chat"), &ev(qt::key_ascii(b'7'), shift, "&")).is_none());
+    }
+
+    #[test]
+    fn screen_scopes() {
+        let l = qt::key_ascii(b'L');
+        // focus composer only on chat
+        assert_eq!(
+            dispatch(&ctx("chat"), &ev(l, qt::MOD_CTRL, "l")).map(|a| a.id),
+            Some("chat.focus_composer")
+        );
+        assert!(dispatch(&ctx("connect"), &ev(l, qt::MOD_CTRL, "l")).is_none());
+        // nav works on any screen while the palette is closed...
+        assert!(dispatch(&ctx("connect"), &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")).is_some());
+        // ...but not while it is open
+        assert!(
+            dispatch(&ctx_open("connect"), &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")).is_none()
+        );
+        // quit stays available over the palette
+        assert!(dispatch(&ctx_open("chat"), &ev(qt::key_ascii(b'Q'), qt::MOD_CTRL, "q")).is_some());
+    }
+
+    #[test]
+    fn palette_scope_bindings() {
+        assert_eq!(
+            dispatch(&ctx_open("chat"), &ev(qt::KEY_UP, 0, "")).map(|a| a.id),
+            Some("palette.move_up")
+        );
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_UP, 0, "")).is_none());
+        assert_eq!(
+            dispatch(&ctx_open("chat"), &ev(qt::KEY_ENTER, qt::MOD_KEYPAD, "\r")).map(|a| a.id),
+            Some("palette.commit")
+        );
+        assert_eq!(
+            dispatch(&ctx_open("chat"), &ev(qt::KEY_RETURN, 0, "\r")).map(|a| a.id),
+            Some("palette.commit")
+        );
+        assert_eq!(
+            dispatch(&ctx_open("chat"), &ev(qt::KEY_ESCAPE, 0, "")).map(|a| a.id),
+            Some("palette.cancel")
+        );
+    }
+
+    #[test]
+    fn palette_edit_classification() {
+        assert!(is_edit_char(&ev(qt::key_ascii(b'N'), 0, "n")));
+        assert!(is_edit_char(&ev(qt::key_ascii(b'N'), qt::MOD_SHIFT, "N")));
+        assert!(is_edit_char(&ev(0x20, 0, " "))); // space filters too
+        assert!(!is_edit_char(&ev(qt::key_ascii(b'N'), qt::MOD_CTRL, "n")));
+        assert!(!is_edit_char(&ev(qt::KEY_RETURN, 0, "\r")));
+        assert!(!is_edit_char(&ev(qt::key_ascii(b'N'), 0, "na")));
+        assert!(!is_edit_char(&ev(qt::KEY_UP, 0, "")));
+        assert!(is_edit_backspace(&ev(qt::KEY_BACKSPACE, 0, "")));
+        assert!(!is_edit_backspace(&ev(qt::KEY_BACKSPACE, qt::MOD_CTRL, "")));
+        // backspace is not a bound action; only the edit path consumes it
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_BACKSPACE, 0, "")).is_none());
+    }
+
+    #[test]
+    fn command_listing_per_screen() {
+        let chat = listed_actions("chat");
+        let connect = listed_actions("connect");
+        assert_eq!(chat.len(), 5); // 2 nav + composer + palette + quit
+        assert_eq!(connect.len(), 4); // composer is chat-scoped
+        assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
+        assert!(!connect.iter().any(|a| a.id == "chat.focus_composer"));
+        assert_eq!(fuzzy_filter("chat", "").len(), chat.len());
+        assert_eq!(fuzzy_filter("connect", "").len(), connect.len());
+    }
+
+    #[test]
+    fn fuzzy_query_results() {
+        let ids = |q: &str| -> Vec<&'static str> {
+            fuzzy_filter("chat", q).iter().map(|a| a.id).collect()
+        };
+        assert_eq!(ids("conn"), vec!["nav.connect"]);
+        assert_eq!(ids("ch"), vec!["nav.chat", "chat.focus_composer"]);
+        assert_eq!(ids("na"), vec!["nav.chat", "nav.connect", "app.open_palette"]);
+        assert_eq!(ids("zzz"), Vec::<&'static str>::new());
+        // partial typing narrows deterministically
+        let n = ids("n");
+        assert!(n.contains(&"nav.chat"));
+        assert!(!n.contains(&"app.quit"));
+    }
+
+    #[test]
+    fn ids_resolve_to_actions() {
+        for a in registry() {
+            assert_eq!(action_by_id(a.id).map(|x| x.id), Some(a.id));
+        }
+        assert!(action_by_id("nope.missing").is_none());
+    }
+}
