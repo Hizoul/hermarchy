@@ -15,6 +15,7 @@ pub mod jsonrpc2;
 pub mod methods;
 pub mod params;
 pub mod rest;
+pub mod ws;
 
 pub use contract::{ContractError, ContractIndex, ParamsSchema};
 pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
@@ -27,6 +28,10 @@ pub use params::DESKTOP_SESSION_SOURCE;
 pub use rest::{
     AuthMode, AuthProvider, EndpointError, Gate, ProbeResult, RestClient, RestClientBuilder,
     RestError, ServerEndpoint, StatusInfo,
+};
+pub use ws::{
+    ConnectionStatus, CredentialSource, RpcCallError, StaticTokenSource, TicketSource, WsClient,
+    WsConfig, WsIncoming,
 };
 
 #[cfg(test)]
