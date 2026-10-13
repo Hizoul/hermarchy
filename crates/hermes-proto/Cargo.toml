@@ -1,0 +1,5 @@
+[package]
+name = "hermes-proto"
+version.workspace = true
+edition.workspace = true
+description = "REST + WS protocol types for the Hermes gateway (typed RPC + contract fixtures land with card T3)"

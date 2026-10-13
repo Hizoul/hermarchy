@@ -1,0 +1,5 @@
+[package]
+name = "hermes-app"
+version.workspace = true
+edition.workspace = true
+description = "Qt (cxx-qt/QML) desktop control panel for the Hermes agent (UI shell lands with card T2)"

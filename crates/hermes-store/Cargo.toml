@@ -1,0 +1,5 @@
+[package]
+name = "hermes-store"
+version.workspace = true
+edition.workspace = true
+description = "Local persistence: connection profiles + chat history (rusqlite; schema lands with card T9)"
