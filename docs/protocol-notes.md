@@ -654,3 +654,91 @@ sources (`grep` of vendored crates), mobile `DESIGN.md`.
   variations, focus-ring rendering, StackView transition animation (needs
   event-loop turns), and the process teardown of an actual `quit()` — quit
   is verified by matching only.
+
+## Connection profiles + connect screen (card T7 — hermes-store + QML)
+
+Traced mobile sources (read-only): `data/config/ConnectionProfile.kt`,
+`data/local/AuthManager.kt`, `ui/authlogin/AuthLoginViewModel.kt`,
+`ui/authlogin/AuthLoginScreen.kt`, `ui/common/StateViews.kt`, and
+`app/src/main/res/values/strings.xml` (error copy).
+
+### Secrets section — T7 storage decision (docs/PLAN.md assumption)
+
+- **Placement: a 0600 TOML, not the OS keyring.** `<config>/rusty-hermes/`
+  holds `profiles.toml` (non-secret connection fields) and `secrets.toml`
+  (per-profile secrets, keyed by profile id), both mode 0600 inside the 0700
+  config dir (same dir as chat.db per T9's note). Mobile's
+  EncryptedSharedPreferences are the Android equivalent; the desktop takes
+  the "0600 file" branch of the PLAN assumption because the OS keyring would
+  add a dbus/secret-service dependency for phase 1 and the container has no
+  keyring service (minimal safe choice; revisit if E-packaging adds
+  keyring support).
+- **What counts as a secret:** the token-mode Bearer token and the gated-mode
+  `hermes_session_at` cookie value (mobile `AuthManager.getProfileToken` /
+  `CookieManager` persistent jar equivalence). Username/password are NOT
+  persisted — mobile re-asks them on re-auth; only the derived
+  token/cookie survive restarts.
+- **Write discipline:** temp file + fsync + rename (atomic), re-chmod 0600 on
+  every write and at open; unparsable/too-new files are refused (typed
+  `StoreError::ProfileFile`/`ProfilesTooNew`), never wiped — same stance as
+  the chat.db migration policy. Ids are locally generated `p-<hex>`
+  (`ProfileStore::new_id`); no uuid dep.
+- `auth_mode` serializes to mobile's `wsAuthParam` wire values
+  ("token" | "ticket") so a saved profile drives both REST stamping
+  (Bearer vs cookie) and the WS auth param the WS client needs (T5/T8).
+  Desktop keeps mobile's naming: `ProfileAuthMode::Token`/`::Ticket`.
+
+### Probe → mode detection → connect (engine semantics)
+
+- Engine = `crates/hermes-app/src/connect.rs` (tokio sidecar; QML never
+  touches the network): probe is card T4's `RestClient::probe`, modes map
+  from `ProbeResult` exactly like mobile `AuthLoginViewModel`:
+  gate open + SPA token → TOKEN_ONLY (`"token"`), gate open w/o token →
+  ALL placeholder (`"all"` — shows token AND basic fields, connects like
+  BASIC_AUTH), gate up + first provider supports password → BASIC_AUTH
+  (`"basic"`), gate up + only browser providers → BROWSER (`"browser"` —
+  desktop answers with "Browser sign-in is not supported in the desktop app
+  yet." since the PKCE flow is not ported).
+- Desktop delta (vs mobile connectTokenOnly/connectBasicAuth): BOTH modes
+  must pass `GET api/sessions` before the UI enters the connected state;
+  mobile validates api/sessions only in token mode. Gated login otherwise
+  identical: `POST auth/password-login`, cookie captured by the shared
+  client, token-mode connect overwrites secrets with
+  `ProfileSecrets::from_auth(Token, …)` which clears any stale cookie
+  (mobile `AuthManager.setSessionCookie(null)` parity).
+- **Stale token UX:** a stored credential that 401s (dashboard restart
+  regenerates loopback tokens) surfaces card T4's typed message
+  "Authentication token has expired. Please log in again." with a
+  "Refresh session token" affordance that calls the explicit single-shot
+  `refresh_spa_token` (mobile refreshIfStale parity, no in-client retry,
+  no auth loop). Gated profiles are told to sign in again instead.
+- Default-credential wording (the PLAN open question): the UI does NOT
+  surface "admin/hermes" anywhere — mobile's login screen doesn't either
+  (grep-verified); README remains the place that documents defaults.
+  Decision taken deliberately; flip if the user asks for it.
+
+### UI mapping (ConnectScreen.qml / StateViews / bridge)
+
+- Saved-profiles panel uses ported StateViews semantics:
+  LoadingState (spinner + subtitle) while the profile store loads, ErrorState
+  (message + Retry → reload) on store failures, EmptyState ("No saved
+  connections") when the list is empty; EmptyState-with-action renders the
+  connected view ("Switch connection" → back to form). Mobile's
+  copy-to-clipboard on ErrorState is dropped (desktop delta); form errors
+  show inline like mobile.
+- Copy is mobile parity: "Connect to your Hermes dashboard", "Server URL",
+  "Session Token", "Username", "Password", "Use existing logged-in profile:",
+  "Enter as %1", "Dashboard unreachable — check IP and port", validation
+  strings ("Session token is required" / "Username is required" /
+  "Password is required"). Probing shows "Checking dashboard configuration…".
+- Bridge pattern (T8 should reuse): engine events queue over an mpsc channel
+  and a QML `Timer` calls `pumpEvents()` so ALL Qt mutations happen on the
+  GUI thread (cxx-qt owning-thread rule); properties share ONE explicit
+  `NOTIFY = state_changed` signal; typed `probeFinished`/`connectFinished`/
+  `profilesChanged` signals carry transitions.
+- cxx-qt 0.10 gotcha recorded for T8: `#[qproperty]` keeps the RUST field
+  name as the QML property name unless `cxx_name = "…"` is passed
+  (`busy_label` leaks into QML verbatim) and `CxxQtType::rust_mut()` returns
+  a `Pin<&mut RustStruct>` (use `.get_mut()` — plain data structs are Unpin).
+  `--selftest` stays hermetic: the engine detects `--selftest` in argv and
+  never spawns work (no config-dir side effects in the smoke).
