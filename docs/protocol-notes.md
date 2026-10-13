@@ -365,7 +365,145 @@ card body's name came from an early sketch; the trace below is authoritative.
   drift-checked against the fixture by
   `crates/hermes-proto/tests/contract_drift.rs` (names, params-schema
   presence, unknown/missing/optional-required keys, allowlist staleness).
+
 - `scripts/sync-contract.sh` mirrors mobile's `sync-gateway-contract.sh`:
   default ref = the one pinned in `SOURCE` (reproducible re-runs), explicit
   arg (e.g. `main`) moves the snapshot; refreshes fixture + SOURCE and
   reruns the drift tests in the container.
+
+## Gateway REST API + auth (card T4 — probe / token / basic + cookie)
+
+Traced mobile sources (read-only): `data/remote/ApiClient.kt`, `AuthPayloads.kt`,
+`DashboardSessionTokenRefresher.kt`, `TokenRefreshAuthenticator.kt`,
+`NetworkResult.kt`, `ServerEndpoint.kt`, `OkHttpProvider.kt`,
+`CookieManager.kt`, `CookieSerialization.kt`, `PersistentCookieJar.kt`,
+`ServerHeaders.kt`, `ui/authlogin/AuthLoginViewModel.kt`,
+`ui/authlogin/AuthProviders.kt`, `data/model/StatusResponse.kt`, and the
+Authentication section of `README.md`.
+
+### Probe — how the login screen detects the auth mode
+
+- `GET api/status` is the authoritative probe (public, credential-free,
+  `HermesApiService.getStatus`); `GET api/health` exists as an alternative but
+  the login flow uses status. Mode is derived from the STATUS JSON
+  (`auth_required` + `auth_providers` + `auth_flows`), never by sniffing
+  redirects (`AuthLoginViewModel.probeDashboardInternal`).
+- `auth_required` defaults to false when absent; the JSON is parsed tolerantly
+  (`ignoreUnknownKeys` — mobile decodes via `JsonObject`, `StatusResponse.kt`
+  carries the typed field set).
+- Gate down (`auth_required == false`, loopback / `--insecure`): token mode. The
+  client fetches the dashboard SPA root (`GET ${base}`) and extracts the
+  embedded session token via regex `__HERMES_SESSION_TOKEN__\s*=\s*"([^"]+)"`
+  → `TOKEN_ONLY` when found, `ALL` placeholder when not. The SPA fetch is
+  best-effort: any failure there degrades only the extracted token, the probe
+  itself succeeds (`AuthLoginViewModel.kt:462-486`).
+- Gate up: providers come from `GET api/auth/providers` =
+  `{providers:[{name, display_name?, supports_password:bool}]}`; entries named
+  `drain-secret` are filtered (non-interactive service credential);
+  `display_name` defaults to `name`; `supports_password` defaults false. A
+  password provider → in-app BASIC_AUTH form; anything else → BROWSER
+  (system-browser RFC 8252 native flow). Fallback when the providers endpoint
+  is missing/malformed: bare names from status `auth_providers`, where only
+  `basic` is assumed to take a password (`AuthProviders.kt`,
+  `AuthLoginViewModel.deriveAuthMode`). `native_pkce` in the status
+  `auth_flows` array ⇒ browser flow supported.
+- Mobile `DashboardAuthMode`: `TOKEN_ONLY` (gate down + SPA token), `BASIC_AUTH`
+  (gate up + password provider), `ALL` (gate down, no SPA token — placeholder,
+  connect proceeds like BASIC_AUTH), `BROWSER` (native PKCE). Desktop T4 ports
+  TOKEN/BASIC stamping + detection; the BROWSER (PKCE) flow is NOT ported.
+- Token sources (README): `~/.hermes/dashboard-token.txt` or `~/.hermes/.env`
+  as `HERMES_DASHBOARD_SESSION_TOKEN`. Loopback bind needs no auth gate.
+
+### REST auth stamping (what every request carries)
+
+- Token mode requests: `Authorization: Bearer <token>` stamped on every
+  request (loopback/token mode; `ApiClient.restAuthInterceptor`); a blank token
+  sends NO header (mobile `isNullOrBlank` branch). Endpoints also accept
+  `X-Hermes-Session-Token` (backend `_require_token`, HermesApiService.kt
+  OAuth comment) but the client always uses Bearer.
+- Gated (basic-auth cookie) mode requests: NO `Authorization` header ever —
+  the shared cookie jar attaches the session cookie; an
+  `Authorization: Bearer …` header alongside cookie auth makes the dashboard
+  401 (issue #470, verified live 2026-07-23). This is why REST tabs fail with
+  "token expired" while WS chat keeps working if a client wrongly stamps both.
+- Login (gated): `POST auth/password-login` (NOT under `/api/`) with JSON body
+  `{provider, username, password, next:""}` (`AuthPayloads.kt`); default
+  provider `basic` (README: default credentials admin/hermes). Success captures
+  the session cookie via the shared jar; 401/403 surface as login errors.
+- Token-mode connect validates the token with `GET api/sessions`
+  (Bearer-stamped) and then CLEARS any stale session cookie so the jar only
+  sends the Bearer token; gated connect keeps the cookie and switches the WS
+  auth param to `ticket` (`AuthLoginViewModel.connect`,
+  `AuthManager.setSessionCookie(null)`).
+- After a successful gated login the WS ticket is minted POST `api/auth/ws-ticket`
+  with the fresh cookie in the jar — T5's concern (recorded here, implemented
+  with the WS client).
+
+### Cookies (`hermes_session_at` family — CookieSerialization.kt)
+
+- Session cookie names, strictest first: `__Host-hermes_session_at`
+  (root-facing HTTPS), `__Secure-hermes_session_at` (HTTPS + reverse-proxy path
+  prefix), plain `hermes_session_at`. Refresh/provider companions (native
+  login only): `hermes_session_rt`, `hermes_session_provider`. Reads pick the
+  strictest name present (`PersistentCookieJar.getSessionCookieValue`).
+- Cookie lifetime is owned server-side; the dashboard rotates it via fresh
+  `Set-Cookie` when the access token expires. Client-side storage uses a 10-year
+  expiry + HttpOnly (+ Secure on https), host-only domain, path = configured
+  base path (`CookieManager.setSessionCookie`).
+- The jar is shared by EVERY client (REST + WS + probe; issue #470) so a
+  Set-Cookie from login is reusable by ws-ticket/REST. Desktop T4: the REST
+  client captures the session-cookie family from every response (rotation
+  parity), replays the strictest one on later requests in Basic mode, and
+  exposes set/clear for T7's profile store. Desktop delta: only the session
+  family is captured/replayed (no store of unrelated cookies).
+
+### Redirects
+
+- Probe + WS clients are built `followRedirects(false)` (`OkHttpProvider.probe`,
+  `.websocket`); per-origin header scoping means "Redirects outside that scope
+  do not receive them, and WebSocket redirects are not followed"
+  (README 'Where headers are sent'). Desktop T4: redirect policy none on all
+  REST auth paths; any 3xx surfaces as a typed redirect error (never followed
+  into a login page that would fake a 2xx probe).
+
+### Timeouts
+
+- Shared OkHttp base: connect 15s / read 30s / write 15s; probe + ticket-minting
+  client: connect 5s / read 5s (`OkHttpProvider.kt`).
+
+### Stale-token / 401 handling
+
+- Typed error model (mobile `NetworkResult.kt`): `Http{code,message}`,
+  `Connection{message,cause}`, `AuthExpired` (code 401 →
+  "Authentication token has expired. Please log in again."),
+  `Unknown`. `mapHttpError` prefers a FastAPI-style `{"detail": …}` string from
+  the error body, else fixed per-code copy; 401 ALWAYS maps to AuthExpired.
+- Token mode: `TokenRefreshAuthenticator` retries a 401'd request AT MOST ONCE
+  (`priorResponse != null → give up`) after re-extracting the session token
+  from the dashboard SPA root (scan capped at 64 KB,
+  `DashboardSessionTokenRefresher.fetch`) and swapping the Bearer header.
+  Ownership checks (#1552) ensure the refresh can't pick up a later profile's
+  credentials.
+- Gated mode: a REST 401 is NEVER retried — the cookie is genuinely expired ⇒
+  route to `AuthSessionState.requireSignIn()` (TokenRefreshAuthenticator).
+- Desktop decision (card T4): no in-client retry at all — a 401 surfaces as a
+  typed `AuthExpired` immediately; the caller may re-auth explicitly. The SPA
+  token re-extract is available as an explicit single-shot client method
+  (mobile `refreshIfStale` semantics, caller-driven), so T7's connect screen
+  can offer "token went stale → re-extract" without any silent auth loop.
+- Auth token may go stale when the dashboard restarts (loopback token is
+  regenerated per server start — same class as mobile's known 401 case); probe
+  → clear 401 state message; reconnect asks for re-auth (PLAN.md risk table).
+
+### Desktop-side Rust decisions (hermes-proto, card T4)
+
+- `ServerEndpoint` (port of mobile `ServerEndpoint`): http(s) base URL only,
+  no userinfo/query/fragment, trailing-slash-normalized; `resolve(rel)` caps
+  every request path to the configured (possibly reverse-proxy) base path and
+  rejects blank/`..` segments.
+- reqwest Client builder with cookie handle + `AuthMode` `{Token|Basic}`; probe
+  (`/api/status` → SPA → providers), `login_basic` (`auth/password-login`),
+  typed `get_json`/`post_json`, cookie family capture/replay, explicit
+  `refresh_spa_token()`; wiremock fixture tests in
+  `crates/hermes-proto/tests/rest_auth.rs`. No secrets in fixtures (example
+  tokens/usernames only).
