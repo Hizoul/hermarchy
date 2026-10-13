@@ -23,6 +23,24 @@ pub enum StoreError {
     NoConfigDir,
     /// The store's owning thread is gone (store dropped) before the job ran.
     Closed,
+    /// A profile file (`profiles.toml` / `secrets.toml`) exists but cannot be
+    /// read or parsed. The file is never wiped — fixing it is a user action
+    /// (same stance as the mobile migration policy / DbTooNew).
+    ProfileFile {
+        /// Which file failed.
+        file: &'static str,
+        /// Parse/read failure detail.
+        message: String,
+    },
+    /// A profile file's `version` is newer than this build knows; opening is
+    /// refused instead of guessing at newer semantics.
+    ProfilesTooNew {
+        file: &'static str,
+        found: u8,
+        latest: u8,
+    },
+    /// A profile write or selection was rejected by local validation.
+    InvalidProfile(String),
 }
 
 impl fmt::Display for StoreError {
@@ -42,6 +60,22 @@ impl fmt::Display for StoreError {
                 )
             }
             StoreError::Closed => write!(f, "store is closed"),
+            StoreError::ProfileFile { file, message } => {
+                write!(
+                    f,
+                    "cannot read {file}: {message} (refusing to wipe; fix or remove the file)"
+                )
+            }
+            StoreError::ProfilesTooNew {
+                file,
+                found,
+                latest,
+            } => write!(
+                f,
+                "{file} too new: version {found} > supported {latest} \
+                 (refusing to open rather than guess at newer schema)"
+            ),
+            StoreError::InvalidProfile(msg) => write!(f, "invalid profile: {msg}"),
         }
     }
 }

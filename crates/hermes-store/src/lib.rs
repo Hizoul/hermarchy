@@ -16,12 +16,14 @@
 mod error;
 mod message;
 mod paths;
+mod profiles;
 mod schema;
 mod sessions;
 mod store;
 
 pub use error::StoreError;
 pub use message::{Message, Provenance, Role, ToolStatus, canonical_message_order};
+pub use profiles::{ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, Profiles};
 pub use schema::LATEST_VERSION;
 pub use sessions::SessionRecord;
 pub use store::{PageCursor, Store};
