@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Run a command inside the dev image with the repo mounted at /work.
+#
+# Shorthand dispatch (run cargo in the container):
+#   container/run.sh test     -> cargo test --workspace
+#   container/run.sh build    -> cargo build --workspace
+#   container/run.sh clippy   -> cargo clippy --workspace --all-targets -- -D warnings
+#   container/run.sh fmt      -> cargo fmt --all -- --check
+# Anything else runs verbatim inside the image, e.g.
+#   container/run.sh cargo test -p hermes-proto
+#   container/run.sh bash
+#
+# Every invocation is a fresh container; cargo registry + target dir live in
+# the hermes-desktop-cache volume so builds stay warm across invocations.
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd)"
+case "${1:-bash}" in
+  test)   set -- cargo test --workspace ;;
+  build)  set -- cargo build --workspace ;;
+  clippy) set -- cargo clippy --workspace --all-targets -- -D warnings ;;
+  fmt)    set -- cargo fmt --all -- --check ;;
+  bash|sh) : ;;
+esac
+exec podman run --rm -i \
+  --userns=keep-id \
+  -v "$root":/work:z \
+  -v hermes-desktop-cache:/cache \
+  -w /work \
+  localhost/hermes-desktop-dev:latest "$@"

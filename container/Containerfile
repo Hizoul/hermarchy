@@ -1,0 +1,44 @@
+# Fedora-based build/test image for the rusty-hermes desktop app.
+#
+# Fedora base per card T1: distro Qt 6 + distro rust (no rustup inside), so
+# package names track the host's dnf and stable clippy/rustfmt come along.
+# The cxx-qt toolchain needs: qt6-qtbase-devel (moc/qmake/headers),
+# qt6-qtbase-private-devel (Qt private headers cxx-qt includes),
+# gcc-c++ for the generated C++ bridge, and clang as fallback codegen.
+#
+# Build with container/build.sh, run commands with container/run.sh.
+# Cargo state (registry + target) lives in the hermes-desktop-cache volume
+# mounted at /cache so fresh-container invocations still reuse warm builds.
+
+FROM registry.fedoraproject.org/fedora:latest
+
+RUN dnf -y install \
+      ca-certificates \
+      clang \
+      gcc \
+      gcc-c++ \
+      git-core \
+      make \
+      pkgconf \
+      qt6-qtbase-devel \
+      qt6-qtbase-private-devel \
+      qt6-qtdeclarative-devel \
+      qt6-qtwayland-devel \
+      sqlite-devel \
+      openssl-devel \
+      rust \
+      clippy \
+      rustfmt \
+      fontconfig \
+      dejavu-fonts-all \
+ && dnf -y clean all
+
+# Fonts (DejaVu above) so the headless QML offscreen tests (T2+) have real
+# glyphs to lay out instead of layout-by-the-wind.
+
+ENV CARGO_HOME=/cache/cargo \
+    CARGO_TARGET_DIR=/cache/target \
+    CARGO_TERM_COLOR=always \
+    RUST_BACKTRACE=1
+
+WORKDIR /work
