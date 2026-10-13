@@ -262,7 +262,7 @@ impl qobject::App {
         self.as_mut().state_changed();
     }
 
-    pub fn reload(mut self: Pin<&mut Self>) {
+    pub fn reload(self: Pin<&mut Self>) {
         self.as_ref().rust().engine.reload();
     }
 

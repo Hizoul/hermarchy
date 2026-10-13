@@ -45,7 +45,6 @@ pub struct ProfileView {
     /// Display label: `"token"` or `"basic-auth"` (card wording; the wire
     /// wsAuthParam stays inside hermes-store).
     pub auth_label: &'static str,
-    pub selected: bool,
 }
 
 /// GUI-facing error carrying the stale-token flag so the re-auth affordance
@@ -363,11 +362,7 @@ fn profiles_event(store: &ProfileStore) -> EngineEvent {
         ok: true,
         error: None,
         profiles: Some(ProfilesPayload {
-            profiles: snap
-                .profiles
-                .iter()
-                .map(|p| profile_view(p, snap.selected_id.as_deref()))
-                .collect(),
+            profiles: snap.profiles.iter().map(profile_view).collect(),
             selected_id: snap.selected_id.clone(),
         }),
         probe: None,
@@ -376,13 +371,12 @@ fn profiles_event(store: &ProfileStore) -> EngineEvent {
     }
 }
 
-fn profile_view(p: &ConnectionProfile, selected_id: Option<&str>) -> ProfileView {
+fn profile_view(p: &ConnectionProfile) -> ProfileView {
     ProfileView {
         id: p.id.clone(),
         name: p.name.clone(),
         base_url: p.base_url.clone(),
         auth_label: display_auth(p.auth_mode),
-        selected: selected_id == Some(p.id.as_str()),
     }
 }
 
@@ -768,7 +762,7 @@ async fn finish_connect(
 ) {
     match result {
         Ok((store, profile)) => {
-            let view = profile_view(&profile, Some(&profile.id));
+            let view = profile_view(&profile);
             send(tx, profiles_event(&store));
             let mut done = EngineEvent::ok(kind);
             done.profile = Some(view);
