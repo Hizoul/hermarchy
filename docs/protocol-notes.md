@@ -115,3 +115,257 @@ Traced mobile sources (`../mobile/`, read-only):
   - Enums are typed Rust (`Role`, `ToolStatus`, `Provenance`) with string
     forms identical to mobile's wire/DB values; `Provenance` extends mobile's
     2-value enum with `COMPRESSED_ALIAS` which the mobile DAO writes raw.
+
+## Gateway WS protocol (card T3 — JSON-RPC 2.0, MVP chat subset)
+
+Traced mobile sources (read-only): `data/ws/JsonRpcModels.kt`,
+`data/ws/HermesWsClient.kt`, `data/ws/RpcChannel.kt`, `data/ws/WsTransport.kt`,
+`data/ws/WsMethods.kt`, `data/ws/EventParser.kt`, `data/ws/WsEvent.kt`,
+`data/ws/contract/{RpcMethod,SessionPrompt,SessionControl,SessionEventsSince,SessionMisc,ConfigModel}.kt`,
+`ui/chat/ChatViewModel.kt`, `data/model/BusySendMode.kt`,
+`scripts/sync-gateway-contract.sh`, and the contract fixture
+(`app/src/test/resources/gateway-contract/openrpc.json`).
+
+Card-T3 name correction: there is NO `session.start_chat` — the turn start is
+`session.create` + `prompt.submit` (and `session.resume` for restarts). The
+card body's name came from an early sketch; the trace below is authoritative.
+
+### Contract snapshot
+
+- Vendored fixture lives at `crates/hermes-proto/tests/fixtures/openrpc.json`
+  with provenance in `fixtures/SOURCE` (repo/ref/sha/date/path). Snapshot at
+  write time: hermes-agent `7cc3fb8c…`, 2026-10-12 — 258 methods, info title
+  "Hermes TUI/Desktop gateway 1.3.2".
+- Contract top-level shape: `methods[]` (`name`, `params: [{schema: {$ref}}]`,
+  `result`), `x-server-requests[]` (14 server→client request methods:
+  approval, clarify, display.install.sudo, preview.act, preview.read, secret,
+  setup_choose, sudo, terminal.read, tour, vault.code, vault.save_login,
+  vault.unlock_prompt, window.read) and `x-notifications[]` (77 push event
+  types). Params are a single object via `$ref` into `components/schemas`
+  (traced from `openrpc.json` structure + `GatewayContract.kt:37-50`).
+- Most param schemas set `additionalProperties: false` — the backend REJECTS
+  unknown param keys. Regression guard from mobile #1118: an extra
+  `since_seq` key on `session.events.since` broke replay with JSON-RPC error
+  code 4000 (`GatewayContractTest.paramKeyCheckRejectsTheRegressionsItExistsFor`).
+- Allowlisted non-contract methods (mobile `GatewayContractAllowlist`):
+  `gateway.ping` is handled inline by the WS transport itself
+  (`tui_gateway/ws.py`), and the legacy respond fallbacks `clarify.respond`,
+  `sudo.respond`, `secret.respond`, `vault.unlock.respond`,
+  `vault.code.respond`, `vault.save_login.respond` predate same-id response
+  frames (#1119). Keep them on untyped requests only.
+
+### JSON-RPC framing
+
+- Client request ids are STRINGS: a per-connection monotonic integer counter
+  rendered as decimal (`"1"`, `"2"`, …) — `RpcChannel.nextId()`
+  (`RpcChannel.kt:49-53`, `JsonRpcModels.kt:18-23`).
+- Outgoing request frame: `{"jsonrpc":"2.0","id":"<counter>","method":"…",
+  "params":{…}}` — params is always an object (empty object legal), and the
+  params object contains exactly the declared keys (see drift rules above)
+  (`RpcChannel.createRequest`, `RpcChannel.kt:97-108`).
+- ONE envelope model covers every incoming frame (`JsonRpcResponse` in
+  `JsonRpcModels.kt:30-38`, classification in `EventParser.parse`):
+  - `id` + `method` together = a SERVER→CLIENT REQUEST, never a response
+    (`EventParser.kt:24-31` — JSON-RPC is peer-to-peer).
+  - `id` + `result`/`error` (no `method`) = RPC response.
+  - no `id` + `method` = notification. Gateway push events are notifications
+    whose `method` is ALWAYS `"event"`; the event type lives in
+    `params.type`, the payload in `params.payload` (`EventParser.kt:8-16`).
+- Answers to gateway-originated requests are same-id frames WITHOUT method:
+  `{"jsonrpc":"2.0","id":"srq-…","result":…}` or
+  `{"jsonrpc":"2.0","id":"srq-…","error":{"code":…,"message":…}}`
+  (`RpcChannel.kt:241-275`, `respondToServerRequest` /
+  `respondToServerRequestError`).
+- Default client request timeout 120 000 ms; a timed-out call is failed
+  locally with the synthetic error `{code: -1, message: "Request timed out:
+  <method>"}` (`HermesWsClient.kt:220`, `RpcChannel.kt:137-143`).
+- `suppressErrorEvent`: per-request opt-in — when set, an arriving `RpcError`
+  fails only the waiting deferred and does NOT emit the shared error event
+  (used for "optional feature" probes like `subagent.list`, #1089)
+  (`RpcChannel.kt:348-362`).
+- `session.resume` / `session.events.since` results may contain
+  `open_requests: [{id, method, params}]` — still-open server requests from
+  before a reconnect, re-delivered as `WsEvent.ServerRequest(replayed=true)`
+  through the same dispatch path (`RpcChannel.kt:300-313`).
+
+### Chat turn mechanics (mobile `ChatViewModel.kt` / `WsTransport.kt`)
+
+- Turn start = `session.create` + `prompt.submit`; restart = `session.resume`.
+  Mobile sends `session.create` with `source:"desktop"` (`DESKTOP_SESSION_SOURCE`
+  — declared on BOTH create and resume): an omitted `source` is resolved from
+  the host environment (`_resolve_session_source` → `"tui"` on a headless
+  backend), which reads as a surface switch and loses the `desktop_ui`
+  toolset on resume (#1450) (`SessionPrompt.kt:17-33`,
+  `ChatViewModel.kt:5205-5213`). Desktop port reuses the same constant.
+- `session.create` result: `{session_id, stored_session_id}` — `session_id`
+  is the RUNTIME id for every subsequent RPC/event; `stored_session_id` is
+  the persistent identity that survives gateway restarts
+  (`SessionPrompt.kt:44-47`). Mobile also passes `cwd` + `cwd_explicit=true`
+  when a project folder with a launch cwd is staged
+  (`ChatViewModel.kt:5207-5212`).
+- 10 s client-side safety timeout clears the "loading" flag if
+  `session.create` never resolves (generation-guarded so a stale timer can't
+  wipe a newer request's state) (`ChatViewModel.kt:5215-5225`).
+- A prompt composed while `session.create` is still in flight is parked
+  (`pendingInitialPrompt`, #969) and dispatched automatically when create
+  resolves (`ChatViewModel.kt:3399-3401`, `3561`).
+- Prompt delivery: `prompt.submit` `{session_id, text, queued?}` — `queued`
+  is serialized only when `true` (`WsTransport.sendMessage`,
+  `WsTransport.kt:526-543`, `PromptSubmitParams`). Attachments: each image →
+  `image.attach_bytes`, each file → `file.attach` (both require session_id),
+  then the text becomes `@file:` refs + blank line + typed text; the backend
+  auto-picks up the staged images (`ChatViewModel.kt:3395-3406`, `3977-3983`).
+- Busy-send modes (`BusySendMode.kt: {CORRECT, QUEUE, GUIDE, INTERRUPT}`),
+  decided in `sendMessage` (`ChatViewModel.kt:3454-3470`):
+  - while streaming + GUIDE → `session.steer` `{session_id, text}` —
+    guide the running turn WITHOUT interrupting;
+  - while streaming, default (CORRECT) → `session.redirect` — interrupt +
+    replace: mobile `sendRedirect` = `session.redirect`
+    `{session_id, text}` (`WsTransport.kt:545-560`);
+  - INTERRUPT → `session.interrupt` first, then `prompt.submit`;
+  - INTERRUPT selected while NOT streaming but a delivery is outstanding →
+    downgraded to QUEUE.
+- Result acceptance: redirect OK iff `status == "redirected" || "queued"`;
+  steer OK iff `status == "queued" || "steered"` (`ChatViewModel.kt:1936-
+  1937`) — typed result `{status, text?}` (`SessionControl.kt:22-25`).
+- `session.interrupt` `{session_id}` → result `{status}`; `/stop` (desktop
+  parity) = interrupt + `process.stop` killing every background process
+  (`ChatViewModel.kt:4999-5034`).
+- Subagent steer/stop reuse `session.redirect` with slash-text
+  `/steer <subagentId> <msg>` and `/stop <subagentId>`
+  (`ChatViewModel.kt:5039-5113`).
+- Duplicate-suppression: identical (session, text, attachments) submissions
+  within 0.5 s are ignored (nanoTime-based submission key + window,
+  `ChatViewModel.kt:3440-3443`).
+
+### Streaming output (how it arrives)
+
+- Streaming is WS EVENTS, not the RPC response: `prompt.submit` resolves to
+  a tiny `{status}` result, and the actual assistant output streams in as
+  `method:"event"` notifications. There is no `.respond` fallback for
+  chat output — the legacy `*.respond` methods are only for answering
+  server→client PROMPTS (clarify/sudo/secret/vault), never for events.
+- Notification envelope: `{"jsonrpc":"2.0","method":"event","params":
+  {"type": "…", "session_id":"…", "seq":N, "payload":{…}}}`
+  (`EventParser.kt:8-16`).
+- Token deltas: `message.token` | `message.delta` → text at
+  `payload.text`; thinking/reasoning stream via `thinking.delta` /
+  `reasoning.delta` the same way (`EventParser.kt:45-56`).
+- `reasoning.available`: full reasoning trace at `payload.text` — the
+  AUTHORITATIVE fill for the reasoning card, sent even when per-token deltas
+  were throttled, dropped, or wiped by a mid-turn tool.start
+  (`WsEvent.kt:42-53`).
+- `message.complete`: payload carries the complete text + `reasoning`
+  (authoritative fallback when deltas never arrived) + usage/avg_tps stats
+  (`WsEvent.kt:54-73`). `message.start`/`message.done` bracket the turn.
+- Tool activity: `tool.start`, `tool.complete`, `tool.progress` (preview),
+  `tool.generating`, `tool.output_risk`
+  `{tool_id,name,risk,findings,redacted}` (`WsEvent.kt:81-133`,
+  `EventParser.kt:145-183`).
+- Turn telemetry: `session.usage` push `{usage:{compressions, context_used,
+  context_max, …}}` (live context meter), `todo.updated`
+  `{todos, revision}`, `session.title`, `session.reclaimed` (runtime
+  binding dropped, stored session survives), `session.updated`,
+  `status.update`, `error` (gateway-level failure — #527 surfaced in UI),
+  `background.complete`, `notification.show`/`notification.clear`
+  (`EventParser.kt:273-344, 474-505`, `WsEvent.kt:203-505`).
+- `request.cancel` `{method}` — the gateway withdrew a still-open server
+  request (timeout/interruption) (`EventParser.kt:273-280`).
+- Lifecycle changes broadcast: `cron.changed`, `sessions.changed`,
+  `platforms.changed`, `pairing.changed`, `projects.changed` change-events —
+  the gateway advertises `change_events: true` in `gateway.ready` and
+  clients refresh instead of blind-polling (`EventParser.kt:299-302`,
+  `WsEvent.kt:430-443`).
+
+### Event backfill / replay (`session.events.since`)
+
+- `session.events.since` `{session_id, last_seen:int}` → tolerant result
+  `{events:[<same envelope objects>], latest_seq, truncated, epoch}`
+  (`SessionEventsSince.kt`). NO profile field — profile is injected by the
+  WS layer (`WsProfileParams`), never authored by callers.
+- Live events are deduped per (session_id, seq) before parsing; the client
+  advances a per-session seq watermark and on reconnect asks
+  `session.events.since` with `last_seen = watermark`
+  (`ReplayTracker`, wired in `HermesWsClient.kt:77-86`;
+  dedupe gate in `RpcChannel.kt:315-326`).
+- `truncated: true` or an `epoch` change (payload of `gateway.ready` carries
+  `replay_epoch`) means the replay buffer cannot cover the gap →
+  `TranscriptResyncRequired` → UI refetches full history rather than
+  replaying partial events (`WsEvent.kt:507-513`).
+
+### Config round-trip (`config.get` / `config.set`)
+
+- `config.get` `{key, session_id?, cwd?}`; reasoning status read uses
+  `key:"reasoning"` and reads result `{value, display}`
+  (`ChatViewModel.kt:4401-4411`, `ConfigModel.kt:20-24`).
+- `config.set` `{key, value, session_id?, scope?, confirm_expensive_model?}`
+  — `key`/`value` always encoded, rest omitted when unset
+  (`ConfigModel.kt:6-17`). Reasoning values are parsed by the BACKEND
+  (not a client allowlist) so invalid values surface the real 4002 error;
+  `config.set` result carries `{key, value}` for confirmation
+  (`ChatViewModel.kt:4447-4467`).
+- Profile injection: `WsProfileParams.decorate` adds `params.profile` for
+  every PROFILE_SCOPED_METHODS entry (config.get/set, session.create/resume/
+  list/delete/status, model.options, projects.*, connectors.*, plugins.manage
+  …) when an active profile exists. Typed params deliberately omit a profile
+  field so callers can never send it twice (`WsMethods.kt:160-228`,
+  `SessionEventsSince.kt` comment).
+
+### Server→client requests and the legacy fallback
+
+- The chat UI routes: `approval`, `clarify`, `sudo`, `secret`,
+  `vault.code`, `vault.save_login`, `vault.unlock_prompt` (mobile
+  `GatewayContractTest.APP_HANDLED_SERVER_REQUESTS`). The gateway keeps each
+  open until the client sends a same-id response frame
+  (`WsEvent.ServerRequest`, `WsEvent.kt:256-273`).
+- Approval prompts additionally carry the srq id in the parsed event payload
+  (`server_request_id: "srq-…"` used for the response frame, desktop
+  parity) (`WsEvent.ApprovalRequest` docs, `WsEvent.kt:289-321`);
+  `approval.respond` IS a contract method for the event-style path, while
+  modern gateways prefer the same-id result frame.
+- Pre-srq gateways (old): the same prompts arrive as plain events with
+  `request_id` and are answered via the legacy contract-less methods
+  `clarify.respond` / `sudo.respond` / `secret.respond` /
+  `vault.unlock.respond` / `vault.code.respond` / `vault.save_login.respond`
+  (`GatewayContractAllowlist`, LEGACY reason #1119).
+
+### `client.capabilities` + `gateway.ready` handshake tail
+
+- On every `gateway.ready` event the client immediately sends
+  `client.capabilities` `{server_requests: true}` (fire-and-forget) and
+  parses the result's `declines_not_shown` flag; the ready payload's
+  `replay_epoch` is fed to the replay tracker
+  (`HermesWsClient.kt:155-177`, `RpcChannel.kt:63-95`).
+
+### WS transport / auth pointers (details land with card T5)
+
+- Before each handshake the client refreshes credentials per connection
+  generation, then opens the socket with the token in the URL
+  `token=` param (token redacted in all logs) (`WsTransport.kt:562-588`).
+- Gated mode (`wsAuthParam == "ticket"`): POST `api/auth/ws-ticket` →
+  `{ticket, ttl_seconds?}`; the ticket is base64url and MUST be parsed with
+  a real JSON decoder (it can contain chars a naive regex eats);
+  HTTP 401/403 → AUTH_EXPIRED, 408/429/5xx → RECONNECTING
+  (`WsTransport.kt:226-339`, `WsTicketResponse`, `JsonRpcModels.kt:135-145`).
+- Loopback mode: the dashboard session token is regenerated on every server
+  restart, so the client re-mints it before each handshake (never gets stuck
+  in AUTH_EXPIRED on auto-reconnect) (`WsTransport.kt:237-251`).
+
+### Desktop-side Rust decisions (hermes-proto, card T3)
+
+- serde maps an explicit `"result": null` to `None` — identical
+  classification to mobile's nullable Kotlin decoder: such a frame is
+  neither response nor notification (caller falls back to Unknown).
+- `prompt.submit.queued` serializes only `Some(true)` (mobile
+  `queued.takeIf { it }` parity); all other `Option` params omit on `None`.
+- `RpcId` always serializes as a string, tolerates a numeric id on input.
+- Typed subset implemented in `crates/hermes-proto/src/methods.rs`:
+  session.create/resume/interrupt/steer/redirect, prompt.submit,
+  session.events.since, config.get/set, client.capabilities —
+  drift-checked against the fixture by
+  `crates/hermes-proto/tests/contract_drift.rs` (names, params-schema
+  presence, unknown/missing/optional-required keys, allowlist staleness).
+- `scripts/sync-contract.sh` mirrors mobile's `sync-gateway-contract.sh`:
+  default ref = the one pinned in `SOURCE` (reproducible re-runs), explicit
+  arg (e.g. `main`) moves the snapshot; refreshes fixture + SOURCE and
+  reruns the drift tests in the container.
