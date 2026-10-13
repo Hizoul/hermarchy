@@ -15,6 +15,16 @@ use crate::qobjects::QML_READY;
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
 
+/// qrc URL of the root QML file. Note the module URI's dots become path
+/// segments: the qrc registers under /qt/qml/com/m57/rustyhermes/…, matching
+/// the cxx-qt cargo_without_cmake example.
+fn qml_main_url() -> String {
+    format!(
+        "qrc:/qt/qml/{}/qml/main.qml",
+        QML_MODULE_URI.replace('.', "/")
+    )
+}
+
 fn main() {
     let selftest = std::env::args().any(|arg| arg == "--selftest");
 
@@ -36,14 +46,15 @@ fn main() {
     if let Some(engine) = engine.as_mut() {
         // load() instantiates the object tree synchronously; the bridge
         // object marks us ready from the root QML's Component.onCompleted.
-        engine.load(&QUrl::from(&format!(
-            "qrc:/qt/qml/{QML_MODULE_URI}/qml/main.qml"
-        )));
+        engine.load(&QUrl::from(&qml_main_url()));
     }
 
     if selftest {
         if !QML_READY.load(Ordering::SeqCst) {
-            eprintln!("selftest FAILED: root QML object did not instantiate");
+            eprintln!(
+                "selftest FAILED: engine load of {} did not produce the root object",
+                qml_main_url()
+            );
             std::process::exit(1);
         }
         println!(
