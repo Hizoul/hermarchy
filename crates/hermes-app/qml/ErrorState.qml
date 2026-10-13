@@ -1,0 +1,36 @@
+// Port of mobile `ui/common/StateViews.kt` ErrorState semantics: a centered
+// message with an optional retry action (mobile's copy-to-clipboard helper is
+// a desktop delta — dropped for the T7 MVP). No color literals.
+import QtQuick
+import QtQuick.Controls
+
+Item {
+    id: root
+
+    property string message: ""
+    property bool showRetry: true
+
+    signal retry()
+
+    implicitWidth: 280
+    implicitHeight: 160
+
+    Column {
+        anchors.centerIn: parent
+        spacing: 12
+
+        Label {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: root.message
+            wrapMode: Text.Wrap
+            horizontalAlignment: Text.AlignHCenter
+        }
+
+        Button {
+            visible: root.showRetry
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: qsTr("Retry")
+            onClicked: root.retry()
+        }
+    }
+}

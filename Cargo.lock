@@ -616,6 +616,10 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "hermes-proto",
+ "hermes-store",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
