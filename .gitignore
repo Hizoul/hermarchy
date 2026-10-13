@@ -1,0 +1,11 @@
+target/
+.cxx/
+build/
+*.log
+*.sqlite
+*.sqlite3
+.env
+.DS_Store
+.idea/
+.vscode/
+callgrind.out.*

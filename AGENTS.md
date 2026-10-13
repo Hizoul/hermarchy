@@ -1,0 +1,68 @@
+# AGENTS.md — rusty-hermes/desktop (worker contract)
+
+Kanban workers assigned from profile `desktop-dev` work here. The board is
+`rusty-desktop`; your task id arrives via `HERMES_KANBAN_TASK`. The detailed
+spec for your card lives in `docs/PLAN.md` — read the section your card
+references plus `docs/protocol-notes.md` before coding.
+
+## Environment — immutable host, podman only
+
+This machine runs an immutable OS (ostree). **Never install anything on the
+host.** All builds, tests, and linting run inside podman containers:
+
+- Load the `podman-dev-containers-immutable-host` skill for the established
+  pattern, then follow `container/` (Containerfile + build.sh + run.sh).
+- Keep container rebuild cheap; cache cargo target via a bind-mount or volume.
+- If the container tooling is broken, that is a `needs_input` block — never
+  bypass by installing on the host.
+
+## What lives where
+
+- `desktop/` (this repo, you) — the Qt app port. `crates/hermes-proto`,
+  `crates/hermes-store`, `crates/hermes-app`, `container/`, `scripts/`,
+  `docs/`.
+- `../mobile/` — **read-only reference checkout** of Hermes-Mobile (Jetpack
+  Compose). Consult freely (AGENTS.md, DESIGN.md, source), but never edit,
+  commit, or build inside it.
+
+## Commits (strict)
+
+- Commit your work incrementally: gitmoji + short lowercase summary,
+  no scopes, no trailers: `:sparkles: add contract drift test`,
+  `:bug: reconnect after ticket expiry`.
+- Atomic commits per logical chunk; commit before completing the card.
+- **Never push.** **Never override authorship.** If the repo state has files
+  you didn't create, commit them as their own scaffold commit first, don't
+  sweep them into yours.
+
+## Code conventions
+
+- Rust 2021/2024 edition, `cargo fmt` + `cargo clippy --workspace -- -D warnings`
+  clean before complete. Tests colocated or in `tests/`; TDD for protocol and
+  store logic.
+- UI = QML is dumb; Rust owns logic. All cross-boundary types go through the
+  cxx-qt bridge with typed signals/slots.
+- All colors/fonts/spacing come from theme tokens (`hermes-app/theme`). No
+  literals in UI code (same rule as mobile issue #622).
+- Shortcuts are registered in one Rust-side registry; nothing binds actions
+  outside it, so the `?` palette always reflects reality.
+
+## Kanban etiquette
+
+- Work only your assigned task. Block ambiguity:
+  `kanban_block(kind="needs_input", reason="...")` — write the question you
+  need answered in the reason, precisely, in one sentence.
+- Complete only after your acceptance criteria verify green inside the
+  container. Leave an honest summary comment (what changed, what was verified,
+  what was skipped and why).
+- New facts about the protocol/UI belong in `docs/protocol-notes.md` (append,
+  one bullet per fact, with the mobile source path you traced).
+- Do not reorder or rewrite someone else's migrations/history; never touch
+  `main`-beyond-your-commit, never push, never amend others' commits.
+
+## Security posture
+
+- Cleartext HTTP/WS on trusted LAN is intentional. Do not "fix" it.
+- Never log Authorization headers, tokens, or cookie values at info level.
+- Secrets live in the user's config dir (0600) or the OS keyring — never in
+  the repo, never in fixtures with real values.
