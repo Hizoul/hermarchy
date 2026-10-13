@@ -5,6 +5,74 @@ citing the mobile source path traced (AGENTS.md). Created with card T9;
 protocol sections (gateway methods, REST endpoints, WS events) land with their
 cards (T3/T4/T5) rather than being pre-sketched here.
 
+## Build environment (card T2 — cxx-qt smoke, 2026-10-13)
+
+Traced sources: KDAB/cxx-qt v0.10.0 (crates.io tarballs + GitHub tag, verified
+identical), crates.io JSON API, live container probes. Fact-per-bullet with
+source paths noted.
+
+- **Versions pinned** (crates.io, all released 2026-08-24): `cxx-qt =0.10.0`,
+  `cxx-qt-lib =0.10.0` (features `qt_gui`, `qt_qml`), build-dep
+  `cxx-qt-build =0.10.0`. The family (cxx-qt-gen, qt-build-utils) ships in
+  strict lockstep via `^0.10.0` reqs. `cxx = "1.0.176"` as floor (cxx-qt's
+  requirement); Cargo.lock resolves cxx 1.0.205.
+- **`cxx` must be a direct dependency of the app crate.** `#[cxx_qt::bridge]`
+  expands to a `#[cxx::bridge]` module whose attribute path resolves in the
+  consuming crate; without cxx in the app's Cargo.toml rustc fails with
+  "non-foreign item macro in foreign item position: include". (Probed with an
+  isolation crate in the container.)
+- **Leftover `src/lib.rs` next to the bin breaks cxx-qt linking.** Cargo then
+  compiles lib+bin units; the bin unit receives the build script's `-L`
+  entries but NOT its `cargo:rustc-link-lib=static:+whole-archive=…`
+  directives, and since the self-contained bin never uses the lib, its rlib
+  (carrying those flags via metadata) is not passed to the linker at all.
+  Result: `libhermes-app-cxxqt-generated.a` and both hermes-app initializer
+  whole-archive libs are never linked → QML module plugin and qrc resource
+  registrations silently missing at runtime. Fixed by deleting the placeholder
+  lib.rs (bin-only crate — the layout of KDAB's `cargo_without_cmake`
+  example). Verification trick: `nm $bin | grep cxx_qt_init` must list 4
+  symbols (crate_cxx_qt, crate_cxx_qt_lib, crate_hermes_app,
+  qml_module_com_m57_rustyhermes).
+- **lld is required in the image.** cxx-qt-build's `QtPlatformLinker::init()`
+  (qt-build-utils/src/platform.rs) auto-passes `-fuse-ld=lld` when an `lld`
+  binary is on PATH, because GNU ld.bfd fails to link the +whole-archive
+  initializer crates (undefined `cxx_qt_init_*`). Added `lld` to the
+  Containerfile. Cargo caches build-script output: after installing lld,
+  `cargo clean -p hermes-app` was needed before `-fuse-ld=lld` was applied.
+- **Qt discovery needs no env vars on Fedora distro Qt**: `/usr/bin/qmake`
+  ships in qt6-qtbase-devel; moc/rcc/qmlcachegen/qmltyperegistrar live in
+  `/usr/lib64/qt6/libexec/` (not in PATH) and are located via the qmake
+  query. Container has Qt 6.11.2 (objectCreationFailed needs ≥6.4 ✓).
+- **QML module URI must be identifier-safe** (no hyphens): chose
+  `com.m57.rustyhermes`, mirroring the mobile package's `com.m57.*` vendor
+  prefix.
+- **qrc URL form for a QmlModule**: `QmlModule::new(uri).qml_file("qml/main.qml")`
+  registers under `qrc:/qt/qml/<uri-with-dots-as-slashes>/qml/main.qml` —
+  the dotted URI ("qrc:/qt/qml/com.m57.rustyhermes/…") does NOT resolve and
+  fails with "No such file or directory". (Matches the cargo_without_cmake
+  example's `qrc:/qt/qml/com/kdab/cxx_qt/demo/qml/main.qml`.)
+- **Selftest root-object check**: cxx-qt-lib's QQmlApplicationEngine wrapper
+  (crates/cxx-qt-lib/src/qml/qqmlapplicationengine.rs) has no rootObjects();
+  the smoke instead verifies bridge reachability — main.qml's root
+  `App { Component.onCompleted: app.markQmlReady() }` sets a Rust static
+  (`qobjects.rs::QML_READY`) that main.rs checks after load(). QML errors
+  (missing type/property) fail the load, keeping the flag down.
+- **Qt diagnostics get swallowed in pipes**: a failing engine load prints
+  NOTHING under podman's non-tty stdout/stderr. Run smokes with
+  `QT_FORCE_STDERR_LOGGING=1` to see QML/qWarning output. Also: the
+  container has no UTF-8 locale, so Qt warns once and switches to C.UTF-8
+  (cosmetic).
+- **clang-format is optional at build time.** KDAB's clang-format-rs just
+  shells out to a system `clang-format` binary; cxx-qt-gen falls back to
+  unformatted generated C++ when absent (src/writer/cpp/mod.rs `unwrap_or`).
+  Image has none — cosmetic only.
+- **QGuiApplication, not QApplication**: QML apps use QGuiApplication and
+  cxx-qt-lib only wraps that (card T2 text said QApplication; deviating per
+  Qt's actual requirement).
+- **QtQuick.Controls ships in Fedora's qt6-qtdeclarative rpm on Qt 6.11**
+  (libQt6QuickControls2.so.6 present) — no separate qtquickcontrols2 package
+  needed for `import QtQuick.Controls` in the container.
+
 ## Store (card T9 — chat history store, rusqlite)
 
 Traced mobile sources (`../mobile/`, read-only):
