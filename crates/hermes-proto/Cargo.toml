@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 description = "REST + WS protocol types for the Hermes gateway (typed RPC + contract fixtures)"
 
+[features]
+# Live integration test against a real gateway (tests/live_gateway.rs);
+# documented in docs/protocol-notes.md — never run on CI, LAN hosts only.
+live-gw = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

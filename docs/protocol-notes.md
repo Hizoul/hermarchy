@@ -742,3 +742,94 @@ Traced mobile sources (read-only): `data/config/ConnectionProfile.kt`,
   a `Pin<&mut RustStruct>` (use `.get_mut()` — plain data structs are Unpin).
   `--selftest` stays hermetic: the engine detects `--selftest` in argv and
   never spawns work (no config-dir side effects in the smoke).
+
+## WS client core (card T5 — hermes-proto/src/ws)
+
+Port of the mobile WS stack to tokio + tokio-tungstenite 0.28. Layout:
+`config.rs` (status/WsConfig), `url.rs` (ServerEndpoint port), `credentials.rs`
+(`WsTransport.refreshWsTicketIfNeeded`/`requestWsTicket` port), `reconnect.rs`
+(ReconnectPolicy port), `replay.rs` (DedupeGate = live half of ReplayTracker),
+`channel.rs` (RpcChannel port + `WsProfileParams` allowlist), `incoming.rs`
+(WsEvent classification surface), `client.rs` (WsTransport+HermesWsClient
+engine). Mobile sources traced (read-only): `data/ws/WsTransport.kt`,
+`HermesWsClient.kt`, `RpcChannel.kt`, `ReconnectPolicy.kt`, `ReplayTracker.kt`,
+`data/remote/ServerEndpoint.kt`, `data/local/AuthManager.kt:818` (`wsUrl`),
+`data/ws/JsonRpcModels.kt:135-144` (`WsTicketResponse`).
+
+### Connect flow (traced from mobile, one line per fact)
+
+- WS URL = base URL + path segments `api/ws` APPENDED (reverse-proxy prefix
+  preserved), scheme swapped http→ws / https→wss, then a single auth query
+  parameter: `token=<credential>` or `ticket=<credential>`
+  (`ServerEndpoint.webSocketUrl` validates the parameter name to exactly
+  `token|ticket`; `AuthManager.wsUrl()` picks it from `wsAuthParam`).
+- Credential is re-acquired before EVERY handshake (per connection
+  generation): gated mode POSTs `<base>/api/auth/ws-ticket` with an empty
+  JSON body `{}` and decodes `{ticket, ttl_seconds?}` with a real JSON
+  parser (`WsTransport.requestWsTicket`); non-gated loopback mode re-mints
+  the dashboard session token (`DashboardSessionTokenRefresher.refreshAsync`)
+  so auto-reconnect never sits on a stale token.
+- Ticket-mint failure classification (mobile `ticketResult` → ConnectionStatus):
+  HTTP 401/403 → AUTH_EXPIRED (terminal); 408/429/5xx and any transport
+  exception → RECONNECTING; any other non-2xx and an unparseable/blank 2xx
+  ticket → DISCONNECTED (no scheduled retry). Desktop port keeps the mapping
+  in `TicketSource::mint` / `CredentialError`; the credential source is a
+  trait seam (StaticTokenSource / TicketSource / CallbackSource for T4's
+  refreshable token).
+- Handshake failures: `connect_async` HTTP 401/403 → AUTH_EXPIRED; all other
+  errors (io, non-101 handshake) → RECONNECTING (mobile `onFailure`).
+- Terminal-auth detection on WS CLOSE: code 4401 or 4403, or a reason that
+  contains `unauthorized` (case-insensitive) or starts with `auth:` —
+  mobile `isTerminalAuthClose`. In AUTH_EXPIRED the client NEVER retries;
+  only an explicit `connect()` (the app's post-re-auth entry, mobile
+  `connect()` AUTH_EXPIRED branch) tears down and opens a fresh generation.
+- Auto-reconnect timer calls openSocket() DIRECTLY once the backoff expires
+  (mobile `scheduleReconnect` → `openSocket`, NOT `connect()`) — a reconnect
+  is not an explicit connect and bypasses the `on_connect` no-op guards.
+- Backoff numbers (mobile `ReconnectPolicy`): delay = random·ceiling clamped
+  `[300ms, ceiling]`, ceiling starts 1 000 ms, doubles per failed connection
+  (×2.0), caps at 30 000 ms, resets to initial on explicit connect and on
+  every successful open.
+
+### Desktop deltas & shape (documented, not drift)
+
+- `NO_NETWORK` collapsed into `RECONNECTING`: no Android network monitor on
+  desktop; a dead host lands in RECONNECTING under the same backoff.
+- ConnectionHealth liveness probing, the `session.events.since` backfill
+  orchestration and the replay-hold buffers are NOT ported here — they land
+  with the chat card T8; T5 ships the seq-watermark `DedupeGate` (dup rule
+  `seq <= watermark`; epoch change resets) so T8 plugs in without re-deriving.
+  Blank `session_id` or missing `seq` skips the gate entirely (mobile
+  `sid.isNullOrBlank() || seq == null` branch).
+- Engine: ONE tokio task owns status/generation/socket/queue/reconnect
+  scheduling; pending calls + watermarks + capability ids live in shared
+  state so per-call timeout tasks resolve independently. Request ids stay
+  monotonic across connections (mobile `RpcChannel.nextId`). Event sink is a
+  `broadcast` channel (buffer 2048, mobile SharedFlow DROP_OLDEST parity):
+  delta — slow subscribers get `Lagged` and resync instead of silent drops,
+  and broadcast does not replay history to late subscribers.
+- Outbound: sends queue while disconnected (16 MiB cap, oversized never
+  queued) and drain in order on open (mobile `onOpen` drain loop); queuing
+  with nothing in flight triggers a connect (mobile `if (reconnect)
+  connect()`); server-request answers go through the same frame path with
+  queue-if-disconnected off.
+- Profile injection: `PROFILE_SCOPED_METHODS` allowlist (exact mobile set,
+  `WsMethods.kt:181-228`) + `decorate_profile`; typed param structs have no
+  `profile` field (T3 decision), caller-set profiles are never overwritten,
+  and a profile is injected only when one is active (`WsClient::set_profile`).
+- `gateway.ready` tail: on every ready push the client immediately sends
+  `client.capabilities {server_requests: true}` fire-and-forget, folds the
+  reply's `declines_not_shown` into a flag, feeds `replay_epoch` into the
+  gate, and does NOT re-broadcast the capability reply (mobile
+  `HermesWsClient.init` + `consumeCapabilityResponse`).
+- Logging posture unchanged: no token/URL ever reaches a log line; WS errors
+  are described class-only (`describe_ws_error`).
+
+### Live gateway integration test (--features live-gw)
+
+- `crates/hermes-proto/tests/live_gateway.rs` — token or ticket mode, connect
+  → inline `gateway.ping` round trip → clean disconnect. Skips green when
+  `LIVE_GW_URL` is unset. Run from the repo_root:
+  `LIVE_GW_URL=http://<host>:<port> LIVE_GW_TOKEN=<token> \
+   container/run.sh cargo test -p hermes-proto --features live-gw -- --nocapture live_gateway`
+  (or `LIVE_GW_AUTH=ticket` without a token — the client mints its own).
