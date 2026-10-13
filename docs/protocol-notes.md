@@ -575,3 +575,82 @@ Authentication section of `README.md`.
   `refresh_spa_token()`; wiremock fixture tests in
   `crates/hermes-proto/tests/rest_auth.rs`. No secrets in fixtures (example
   tokens/usernames only).
+
+## Shell, shortcuts and palette (card T6 — decisions before code)
+
+Traced: KDAB cxx-qt v0.10.0 book (`book/src/bridge/extern_rustqt.md`) +
+`examples/qml_features/rust/src/{singleton,signals}.rs`, cxx-qt-lib 0.10.0
+sources (`grep` of vendored crates), mobile `DESIGN.md`.
+
+- **The registry is the single source of keys→actions.** All app actions with
+  their id, label, display sequence, key combos and scopes live in
+  `crates/hermes-app/src/shortcuts.rs` (pure Rust, unit-tested). QML binds
+  exactly one handler: the shell root item's `Keys.onPressed` forwards RAW
+  key events (`event.key`, `event.modifiers`, `event.text`) to the bridge
+  invokable `App.handleKey(k, mods, text) -> bool`; nothing in QML maps a
+  key to an action, so the `?` palette always reflects reality. Mouse paths
+  (rail clicks) call `App.navTo(index)` which executes the same registry
+  action the keyboard would.
+- **Scope model.** `Always` (palette-open (`?`), quit), `Main` (screen
+  navigation `Ctrl+1/2`), `Screen(id)` (focus composer `Ctrl+L` is
+  `Screen("chat")`), `Palette` (Up/Down/Enter/Esc inside the palette).
+  Matching: palette closed → `Always|Main|Screen(current)`; palette open →
+  `Always|Palette` (modal: nav shortcuts don't fire under the palette;
+  printing `?` goes to the query buffer instead of re-triggering open).
+- **Initial action set** (T6 MVP): `nav.chat`/`nav.connect` from the Rust
+  screens table (so rail + palette derive from one list), `chat.focus_composer`
+  (emits `composerFocusRequested` signal + bumps a `composerFocusSeq` counter
+  property T8 can observe), `app.open_palette` (`?`), `app.quit` (`Ctrl+Q` →
+  `QCoreApplication::quit()` via a minimal static-member cxx extern),
+  `palette.move_up/move_down/commit/cancel` (`Up`, `Down`, `Enter`/`Return`,
+  `Esc`).
+- **Key matching.** cxx-qt-lib 0.10 has no QKeySequence wrapper (traced), so
+  combos are stored as Qt int constants mirrored in the registry:
+  `Qt::KeyboardModifier` bits (Shift 0x02000000, Ctrl 0x04000000,
+  Alt 0x08000000, Meta 0x10000000, Keypad 0x20000000 — keypad ignored so
+  numpad `Enter`/digits still match) and `Qt::Key` values (Escape/Backspace/
+  Return/Enter/Up/Down 0x01000000-…; letters/digits/punct at ASCII codes).
+  Strict combos (letters) require their mods and reject the other three
+  modifiers; text-combos (the `?` entry) match EITHER `Key_Question` (0x3f)
+  or `event.text == "?"` with Ctrl/Alt/Meta absent (Shift unrestricted, so
+  keyboard layouts that emit `Shift+/` with different codes still work).
+- **Palette editing is Rust-owned.** When the palette is open, printable
+  characters (single non-control char in `text`, no Ctrl/Alt/Meta) and
+  Backspace are consumed by the dispatch BEFORE action matching to edit the
+  query buffer (a `palette_query` Q_PROPERTY). The palette has no real
+  TextField — the query is rendered. Consequences documented, not bugs:
+  no caret repositioning, no paste, no IME composition — acceptable for a
+  filter box; revisit if a use case appears.
+- **Fuzzy filter.** Subsequence match, case-insensitive, over label AND id,
+  scored (adjacency + word-start bonus, gap penalty); deterministic order,
+  ties keep registry order. Unit tests pin expected results for the queries
+  the offscreen smoke drives.
+- **Tab traversal boundary (decision).** Keyboard focus traversal (Tab/Backtab
+  between the nav rail buttons and back) is Qt's native
+  `activeFocusOnTab` handling — a presentation concern, NOT an action, so it
+  is not a registry entry (same as mouse hover). All app-level keys still
+  pass through the registry; unbound keys fall through QML naturally.
+- **Theme tokens via a Rust QML singleton.** cxx-qt-build 0.10 generates the
+  module `qmldir` without QML-file-singleton support (traced:
+  `src/qml_modules.rs` — no singleton emission), so `qml/theme/Theme.qml` +
+  hand-written qmldir would fight the generator. Instead the tokens live in a
+  Rust-side `Theme` QObject marked `#[qml_singleton]`
+  (`crates/hermes-app/src/theme.rs`), exposed as `QColor`/int/QString
+  properties consumed as `Theme.<token>` everywhere. Color literals exist
+  ONLY in `src/theme.rs`; QML carries none. `scripts/check-color-literals.sh`
+  greps for `#rgb…`/`Qt.rgba(` outside the theme file. Spacing/type tokens
+  follow mobile DESIGN.md's scale (xs 2 / sm 6 / md 12 / lg 18, radii 8/12,
+  type 12/14/20); the neutral dark values are T6 placeholders that T10's
+  preset engine replaces.
+- **Offscreen selftest (T6 extension of the T2 smoke).** `--selftest` loads
+  the real shell against `offscreen`; a `Selftest.qml` driver (instantiated
+  only when `App.selftest` is true) replays key events through the REAL
+  dispatch (`app.handleKey(...)` invokable with synthetic Qt codes) and
+  asserts bridge state (palette open/close/filter/index/commit, nav, scoped
+  focus-composer, quit via match-only `debugMatchAction` probe). It reports
+  through `App.finishSelftest(failed, report)` into Rust statics; main.rs
+  prints the report and exits non-zero on failures. What offscreen CANNOT
+  simulate (documented, not faked): real OS/wire key delivery, IME and layout
+  variations, focus-ring rendering, StackView transition animation (needs
+  event-loop turns), and the process teardown of an actual `quit()` — quit
+  is verified by matching only.
