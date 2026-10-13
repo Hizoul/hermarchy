@@ -1,0 +1,20 @@
+//! Build script for hermes-app.
+//!
+//! Pure-cargo build (no CMake) following the cxx-qt `cargo_without_cmake`
+//! pattern: every file with a `#[cxx_qt::bridge]` is listed here, and the QML
+//! module is registered exactly like Qt's `qt_add_qml_module`.
+//!
+//! Qt discovery happens through `qmake` (env `QMAKE`, else `qmake` on PATH —
+//! already true for Fedora's distro Qt); moc/rcc live under
+//! `/usr/lib64/qt6/libexec` and are located via the qmake query. Quirks are
+//! recorded in `docs/protocol-notes.md` (build-env section).
+
+use cxx_qt_build::{CxxQtBuilder, QmlModule};
+
+fn main() {
+    CxxQtBuilder::new_qml_module(
+        QmlModule::new("com.m57.rustyhermes").qml_file("qml/main.qml"),
+    )
+    .files(["src/qobjects.rs"])
+    .build();
+}

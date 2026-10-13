@@ -2,4 +2,19 @@
 name = "hermes-app"
 version.workspace = true
 edition.workspace = true
-description = "Qt (cxx-qt/QML) desktop control panel for the Hermes agent (UI shell lands with card T2)"
+description = "Qt (cxx-qt/QML) desktop control panel for the Hermes agent"
+
+[dependencies]
+# The generated code of #[cxx_qt::bridge] expands to a `#[cxx::bridge]` module,
+# so cxx must resolve in *this* crate (not only inside cxx-qt). Floor matches
+# cxx-qt 0.10.0's requirement; Cargo.lock pins the exact resolved version.
+cxx = "1.0.176"
+# cxx-qt ships its whole family in lockstep; pinning the two entry crates to
+# the exact release keeps cxx-qt-build / cxx-qt-gen / qt-build-utils on the
+# same 0.10.0 line (see docs/protocol-notes.md, build-env section).
+cxx-qt = "=0.10.0"
+# qt_gui provides QGuiApplication, qt_qml provides QQmlApplicationEngine.
+cxx-qt-lib = { version = "=0.10.0", features = ["qt_gui", "qt_qml"] }
+
+[build-dependencies]
+cxx-qt-build = "=0.10.0"

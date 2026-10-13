@@ -5,6 +5,8 @@
 # The cxx-qt toolchain needs: qt6-qtbase-devel (moc/qmake/headers),
 # qt6-qtbase-private-devel (Qt private headers cxx-qt includes),
 # gcc-c++ for the generated C++ bridge, and clang as fallback codegen.
+# lld: cxx-qt-build refuses GNU ld.bfd for the Qt initializer static libs
+# (QtPlatformLinker auto-passes -fuse-ld=lld when an lld binary is on PATH).
 #
 # Build with container/build.sh, run commands with container/run.sh.
 # Cargo state (registry + target) lives in the hermes-desktop-cache volume
@@ -18,6 +20,7 @@ RUN dnf -y install \
       gcc \
       gcc-c++ \
       git-core \
+      lld \
       make \
       pkgconf \
       qt6-qtbase-devel \
