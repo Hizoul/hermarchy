@@ -13,8 +13,10 @@
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActionId {
     NavChat,
+    NavSessions,
     NavConnect,
     FocusComposer,
+    FocusSearch,
     OpenPalette,
     Quit,
     PaletteMoveUp,
@@ -33,10 +35,14 @@ pub struct Screen {
     pub label: &'static str,
 }
 
-pub const SCREENS: [Screen; 2] = [
+pub const SCREENS: [Screen; 3] = [
     Screen {
         id: "chat",
         label: "Chat",
+    },
+    Screen {
+        id: "sessions",
+        label: "Sessions",
     },
     Screen {
         id: "connect",
@@ -150,7 +156,9 @@ const CTRL: i32 = qt::MOD_CTRL;
 // registry can live in a static without borrowing temporaries.
 const KEYS_CTRL_1: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'1'), CTRL)];
 const KEYS_CTRL_2: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'2'), CTRL)];
+const KEYS_CTRL_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), CTRL)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
+const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
 const KEYS_CTRL_Q: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Q'), CTRL)];
 const KEYS_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, 0)];
@@ -164,9 +172,10 @@ const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
 const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
 const SCOPE_PALETTE: [Scope; 1] = [Scope::Palette];
 const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
+const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 9] = [
+pub static REGISTRY: [ShortcutAction; 11] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -176,11 +185,19 @@ pub static REGISTRY: [ShortcutAction; 9] = [
         scopes: &SCOPE_MAIN,
     },
     ShortcutAction {
-        id: "nav.connect",
-        action_id: ActionId::NavConnect,
+        id: "nav.sessions",
+        action_id: ActionId::NavSessions,
         label: SCREENS[1].label,
         sequence: "Ctrl+2",
         keys: &KEYS_CTRL_2,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "nav.connect",
+        action_id: ActionId::NavConnect,
+        label: SCREENS[2].label,
+        sequence: "Ctrl+3",
+        keys: &KEYS_CTRL_3,
         scopes: &SCOPE_MAIN,
     },
     ShortcutAction {
@@ -190,6 +207,14 @@ pub static REGISTRY: [ShortcutAction; 9] = [
         sequence: "Ctrl+L",
         keys: &KEYS_CTRL_L,
         scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "sessions.focus_search",
+        action_id: ActionId::FocusSearch,
+        label: "Focus session search",
+        sequence: "Ctrl+F",
+        keys: &KEYS_CTRL_F,
+        scopes: &SCOPE_SCREEN_SESSIONS,
     },
     ShortcutAction {
         id: "app.open_palette",
@@ -459,19 +484,37 @@ mod tests {
     #[test]
     fn screen_scopes() {
         let l = qt::key_ascii(b'L');
+        let f = qt::key_ascii(b'F');
         // focus composer only on chat
         assert_eq!(
             dispatch(&ctx("chat"), &ev(l, qt::MOD_CTRL, "l")).map(|a| a.id),
             Some("chat.focus_composer")
         );
         assert!(dispatch(&ctx("connect"), &ev(l, qt::MOD_CTRL, "l")).is_none());
-        // nav works on any screen while the palette is closed...
-        assert!(dispatch(&ctx("connect"), &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")).is_some());
+        // focus search only on sessions
+        assert_eq!(
+            dispatch(&ctx("sessions"), &ev(f, qt::MOD_CTRL, "f")).map(|a| a.id),
+            Some("sessions.focus_search")
+        );
+        assert!(dispatch(&ctx("chat"), &ev(f, qt::MOD_CTRL, "f")).is_none());
+        assert!(dispatch(&ctx("connect"), &ev(f, qt::MOD_CTRL, "f")).is_none());
+        // nav works on any screen while the palette is closed (Ctrl+1/2/3)...
+        for (code, id) in [
+            (b'1', "nav.chat"),
+            (b'2', "nav.sessions"),
+            (b'3', "nav.connect"),
+        ] {
+            assert_eq!(
+                dispatch(&ctx("sessions"), &ev(qt::key_ascii(code), qt::MOD_CTRL, ""))
+                    .map(|a| a.id),
+                Some(id),
+            );
+        }
         // ...but not while it is open
         assert!(
             dispatch(
-                &ctx_open("connect"),
-                &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")
+                &ctx_open("sessions"),
+                &ev(qt::key_ascii(b'2'), qt::MOD_CTRL, "2")
             )
             .is_none()
         );
@@ -524,12 +567,18 @@ mod tests {
     #[test]
     fn command_listing_per_screen() {
         let chat = listed_actions("chat");
+        let sessions = listed_actions("sessions");
         let connect = listed_actions("connect");
-        assert_eq!(chat.len(), 5); // 2 nav + composer + palette + quit
-        assert_eq!(connect.len(), 4); // composer is chat-scoped
+        assert_eq!(chat.len(), 6); // 3 nav + composer + palette + quit
+        assert_eq!(sessions.len(), 6); // 3 nav + focus_search + palette + quit
+        assert_eq!(connect.len(), 5); // both screen-scoped actions absent
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
+        assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
+        assert!(chat.iter().any(|a| a.id == "nav.sessions"));
         assert!(!connect.iter().any(|a| a.id == "chat.focus_composer"));
+        assert!(!connect.iter().any(|a| a.id == "sessions.focus_search"));
         assert_eq!(fuzzy_filter("chat", "").len(), chat.len());
+        assert_eq!(fuzzy_filter("sessions", "").len(), sessions.len());
         assert_eq!(fuzzy_filter("connect", "").len(), connect.len());
     }
 
@@ -542,7 +591,12 @@ mod tests {
         assert_eq!(ids("ch"), vec!["nav.chat", "chat.focus_composer"]);
         assert_eq!(
             ids("na"),
-            vec!["nav.chat", "nav.connect", "app.open_palette"]
+            vec![
+                "nav.chat",
+                "nav.sessions",
+                "nav.connect",
+                "app.open_palette"
+            ]
         );
         assert_eq!(ids("zzz"), Vec::<&'static str>::new());
         // partial typing narrows deterministically

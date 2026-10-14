@@ -46,6 +46,8 @@ enum Step {
 #[derive(Debug, PartialEq, Eq)]
 enum Effect {
     ComposerFocus,
+    /// E1.2: the session search field takes focus (sessions.focus_search).
+    SearchFocus,
     Quit,
 }
 
@@ -78,6 +80,8 @@ pub mod qobject {
         #[qproperty(QStringList, palette_sequences, cxx_name = "paletteSequences", READ, NOTIFY = state_changed)]
         // ── composer focus (T8 observes the signal / counts the bumps) ──
         #[qproperty(i32, composer_focus_seq, cxx_name = "composerFocusSeq", READ, NOTIFY = state_changed)]
+        // ── sessions search focus (E1.2 mirror of the composer counter) ──
+        #[qproperty(i32, search_focus_seq, cxx_name = "searchFocusSeq", READ, NOTIFY = state_changed)]
         // ── offscreen selftest mode (the QML replay driver attaches on it) ──
         #[qproperty(bool, selftest, READ, NOTIFY = state_changed)]
         type Shell = super::ShellRust;
@@ -92,6 +96,12 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "composerFocusRequested"]
         fn composer_focus_requested(self: Pin<&mut Self>);
+
+        /// `sessions.focus_search` executed — the session search field
+        /// should take focus (E1.2 mirror of the composer signal).
+        #[qsignal]
+        #[cxx_name = "searchFocusRequested"]
+        fn search_focus_requested(self: Pin<&mut Self>);
 
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
@@ -151,6 +161,7 @@ pub struct ShellRust {
     palette_labels: QStringList,
     palette_sequences: QStringList,
     composer_focus_seq: i32,
+    search_focus_seq: i32,
     selftest: bool,
     /// Filtered action ids behind `palette_ids` (registry order or fuzzy
     /// ranked); index arithmetic and commits resolve through these.
@@ -171,6 +182,7 @@ impl Default for ShellRust {
             palette_labels: QStringList::default(),
             palette_sequences: QStringList::default(),
             composer_focus_seq: 0,
+            search_focus_seq: 0,
             selftest: std::env::args().any(|arg| arg == "--selftest"),
             filtered: Vec::new(),
         }
@@ -268,13 +280,21 @@ impl ShellRust {
                 self.set_screen(shortcuts::SCREENS[0].id);
                 Vec::new()
             }
-            ActionId::NavConnect => {
+            ActionId::NavSessions => {
                 self.set_screen(shortcuts::SCREENS[1].id);
+                Vec::new()
+            }
+            ActionId::NavConnect => {
+                self.set_screen(shortcuts::SCREENS[2].id);
                 Vec::new()
             }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
+            }
+            ActionId::FocusSearch => {
+                self.search_focus_seq += 1;
+                vec![Effect::SearchFocus]
             }
             ActionId::OpenPalette => {
                 self.open_palette();
@@ -411,6 +431,7 @@ impl qobject::Shell {
         for effect in effects {
             match effect {
                 Effect::ComposerFocus => self.as_mut().composer_focus_requested(),
+                Effect::SearchFocus => self.as_mut().search_focus_requested(),
                 Effect::Quit => self.as_mut().quit_requested(),
             }
         }
@@ -480,8 +501,10 @@ mod tests {
             shell.filtered,
             vec![
                 "nav.chat",
+                "nav.sessions",
                 "nav.connect",
                 "chat.focus_composer",
+                "sessions.focus_search",
                 "app.open_palette",
                 "app.quit"
             ]
@@ -496,16 +519,27 @@ mod tests {
         assert_eq!(shell.palette_query.to_string(), "n");
         let (step, _) = press(&mut shell, shortcuts::qt::key_ascii(b'A'), 0, "a");
         assert_eq!(step, Step::Consumed);
+        // "na" also fails on the Sessions screen (no 'a' follows an 'n').
         assert_eq!(
             shell.filtered,
-            vec!["nav.chat", "nav.connect", "app.open_palette"]
+            vec![
+                "nav.chat",
+                "nav.sessions",
+                "nav.connect",
+                "app.open_palette"
+            ]
         );
         // backspace pops exactly one character
         press(&mut shell, shortcuts::qt::KEY_BACKSPACE, 0, "");
         assert_eq!(shell.palette_query.to_string(), "n");
         assert_eq!(
             shell.filtered,
-            vec!["nav.chat", "nav.connect", "app.open_palette"]
+            vec![
+                "nav.chat",
+                "nav.sessions",
+                "nav.connect",
+                "app.open_palette"
+            ]
         );
     }
 
@@ -551,12 +585,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 5 rows
-        for _ in 0..6 {
+        let mut shell = shell_open(); // 6 rows on the chat screen
+        for _ in 0..8 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 4);
-        for _ in 0..6 {
+        assert_eq!(shell.palette_index, 5);
+        for _ in 0..8 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -620,6 +654,9 @@ mod tests {
         let (moved, effects) = shell.nav_to(1);
         assert!(moved);
         assert!(effects.is_empty());
+        assert_eq!(shell.current_screen.to_string(), "sessions");
+        let (moved, _) = shell.nav_to(2);
+        assert!(moved);
         assert_eq!(shell.current_screen.to_string(), "connect");
         let (moved, _) = shell.nav_to(9);
         assert!(!moved, "out-of-range rail index is rejected");

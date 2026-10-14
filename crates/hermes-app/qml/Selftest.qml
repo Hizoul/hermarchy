@@ -29,6 +29,7 @@ Item {
     readonly property int keyQuestion: 0x3f
     readonly property int keySlash: 0x2f
     readonly property int keyL: 0x4c
+    readonly property int keyF: 0x46
     readonly property int keyQ: 0x51
     readonly property int keyF5: 0x01000034
     readonly property int modShift: 0x02000000
@@ -46,8 +47,8 @@ Item {
             driver.baselineSeq = shell.composerFocusSeq
             driver.expect(shell.currentScreen === "chat",
                           "landing screen is chat", shell.currentScreen)
-            driver.expect(shell.screenIds.length === 2
-                          && shell.screenLabels.join(",") === "Chat,Connect",
+            driver.expect(shell.screenIds.length === 3
+                          && shell.screenLabels.join(",") === "Chat,Sessions,Connect",
                           "screens table surfaced from the registry")
         },
         // ── ? opens the palette with registry order + first row selected ──
@@ -60,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.connect,chat.focus_composer,app.open_palette,app.quit",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,chat.focus_composer,sessions.focus_search,app.open_palette,app.quit",
                 "registry order before filtering")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -92,12 +93,13 @@ Item {
         // ── the palette listing is screen-scoped ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            driver.expect(shell.paletteIds.length === 4,
-                          "connect screen lists 4 commands",
+            driver.expect(shell.paletteIds.length === 5,
+                          "connect screen lists 5 commands",
                           shell.paletteIds.length)
-            driver.expect(
-                shell.paletteIds.indexOf("chat.focus_composer") === -1,
-                "chat-scoped composer action is absent on connect")
+            driver.expect(shell.paletteIds.indexOf("chat.focus_composer") === -1,
+                          "chat-scoped composer action is absent on connect")
+            driver.expect(shell.paletteIds.indexOf("sessions.focus_search") === -1,
+                          "sessions-scoped focus action is absent on connect")
             driver.expect(shell.paletteIds.indexOf("app.quit") !== -1,
                           "quit stays listed (Always scope)")
         },
@@ -127,12 +129,12 @@ Item {
         // ── selection clamps at both ends; no rows keeps the palette sane ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            for (var i = 0; i < 5; i++)
+            for (var i = 0; i < 7; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 4,
-                          "Down clamps at the last of 5 rows",
+            driver.expect(shell.paletteIndex === 5,
+                          "Down clamps at the last of 6 rows",
                           shell.paletteIndex)
-            for (var j = 0; j < 5; j++)
+            for (var j = 0; j < 7; j++)
                 shell.handleKey(driver.keyUp, 0, "")
             driver.expect(shell.paletteIndex === 0,
                           "Up clamps back at the first row",
@@ -239,14 +241,36 @@ Item {
         // the key replay never touches; this pins the QML-visible invokable
         // name against a silent naming mismatch (see protocol-notes) ──
         function() {
-            shell.navTo(1)
+            shell.navTo(2)
             driver.expect(shell.currentScreen === "connect",
                           "rail invokable navTo executes nav.connect (mouse path)",
+                          shell.currentScreen)
+            shell.navTo(1)
+            driver.expect(shell.currentScreen === "sessions",
+                          "rail invokable navTo goes to the sessions screen",
                           shell.currentScreen)
             shell.navTo(0)
             driver.expect(shell.currentScreen === "chat",
                           "rail invokable navTo goes back to chat",
                           shell.currentScreen)
+        },
+        // ── E1.2: the sessions screen replay — screen-scoped focus search
+        // (Ctrl+F bumps the observable seq, chat focus_composer pattern) ──
+        function() {
+            var focusSearchBase = shell.searchFocusSeq
+            shell.navTo(1)
+            driver.expect(shell.currentScreen === "sessions", "on sessions (E1.2 replay)")
+            var ran = shell.handleKey(driver.keyF, driver.modCtrl, "")
+            driver.expect(ran === true, "Ctrl+F consumed on the sessions screen")
+            driver.expect(
+                shell.searchFocusSeq === focusSearchBase + 1,
+                "focus search bumped the observable seq", shell.searchFocusSeq)
+            shell.handleKey(driver.keyEscape, 0, "") // close the palette if open
+            shell.navTo(0)
+            // Off-chat: unbound — sessions.focus_search must not fire on chat
+            driver.expect(
+                shell.handleKey(driver.keyF, driver.modCtrl, "") === false,
+                "Ctrl+F falls through off the sessions screen")
         }
     ]
 
