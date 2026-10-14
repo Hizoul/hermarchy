@@ -1714,6 +1714,44 @@ Traced mobile sources (read-only): `ui/logs/LogsScreen.kt`, `ui/logs/LogsViewMod
   `lines` spelling, `gateway` → `logs` spelling, `errors` → neither (empty
   view), no sockets, no stores (T8 fixture discipline).
 
+### Execute-time facts (E1.4 implementation, 2026-10-14)
+
+- **Filter option tables are page presentation data.** The desktop chip
+  option lists live in `LogsScreen.qml` (mobile's live in `LogsScreen.kt`
+  82-108 the same way); the engine deliberately carries no option constants
+  (a first draft did and dead-code failed clippy).
+- **Desktop chips stay binding-only.** `LogChip` sets NO `checkable` — the
+  checked look binds ONLY to the engine's filter mirror; local toggle state
+  would fight the engine truth. A tap on an already-selected chip re-sends
+  its filter (mobile FilterChip parity).
+- **Auto-scroll re-anchor reads fresh layout via Qt.callLater**: the pump's
+  property write recreates the Repeater delegates synchronously, so
+  `contentHeight` is current inside a callLater callback — a direct
+  synchronous read risks the layout pass lagging one frame.
+- **A queued poll tick still lands after the flag flips** (desktop delta,
+  mobile cancels the autoRefreshJob): ops are fire-and-forget sends, so a
+  tick queued before `stopAutoRefresh` fetches once more. The smoke's
+  stillness leg therefore DRAINS one poll window before asserting
+  `refreshSeq` stable — a running poll would bump inside the next window,
+  which is what the assertion discriminates.
+- **The logs smoke instantiates the REAL page**: the driver arms the
+  fixture THEN activates a Loader with `LogsScreen {}`, so the page's own
+  auto-refresh Timer (interval from `pollIntervalMs`, running on the
+  `autoRefresh` flag) and chips run the production mechanics (the page's
+  `gotoScreen`/Connections bind an inert `Shell {}` instance the driver
+  provides). The page's Component.onCompleted runs against the fixture —
+  activate/refresh are fixture no-ops, so the flow stays hermetic.
+- **hermes-app gained the `wiremock = "0.6"` dev-dependency** (already
+  resolved for hermes-proto — same line), for the engine's
+  profile→REST-roundtrip and stale-token tests (`src/logs.rs`) against a
+  mock dashboard; the wire SHAPE tests stay under
+  `hermes-proto/tests/rest_auth.rs` (6 new there, 20 total).
+- **Smoke gate grew `logssmoke`** (`container/run.sh logssmoke`; inside
+  `smoke` after sessionsmoke) — 12 checks: default filter mirror + wire
+  order, cadence override surfacing, chip-tap refetch with fresh contents,
+  level reset, `logs`-spelling decode, neither-spelling empty view,
+  disarmed stillness, re-armed re-tick.
+
 ## Sessions screen (E1.2 — verification pass, 2026-10-14)
 
 Facts observed while landing the card's tests/smoke (run 24 committed the
