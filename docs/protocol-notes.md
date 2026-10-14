@@ -895,3 +895,117 @@ engine). Mobile sources traced (read-only): `data/ws/WsTransport.kt`,
   `LIVE_GW_URL=http://<host>:<port> LIVE_GW_TOKEN=<token> \
    container/run.sh cargo test -p hermes-proto --features live-gw -- --nocapture live_gateway`
   (or `LIVE_GW_AUTH=ticket` without a token — the client mints its own).
+
+## Omarchy theme state + adapter (card T10 — discovery before parsing)
+
+Traced live on THIS host + upstream sources fetched 2026-10-14: the Omarchy
+manual page (omarchy.org/manual/making-your-own-theme/), the repo tree +
+raw files of `omacom/omarchy` (branch `quattro`, ex-`basecamp/omarchy`),
+specifically `bin/omarchy-theme-color`, `bin/omarchy-theme-current`,
+`bin/omarchy-theme-dir`, `themes/catppuccin/colors.toml`,
+`config/omarchy/themed/alacritty.toml.tpl.sample`. Fact-per-bullet, source noted.
+
+- **This host is NOT Omarchy** (live discovery): GNOME/XDG_DESKTOP on a
+  Bazzite-class ostree image — `~/.config/omarchy`, `~/.local/state/omarchy`,
+  `$OMARCHY_PATH`, waybar/hyprland configs and the `omarchy`/`omarchy-theme-*`
+  binaries are ALL absent. Consequence: on THIS machine the adapter's real
+  runtime path IS the neutral fallback; the "Omarchy applied" surface can only
+  be exercised offscreen via state-dir fixtures (see below).
+- **Current-theme state path (binaries are the canonical consumer contract).**
+  `omarchy-theme-color` reads `"$HOME/.local/state/omarchy/current/theme/colors.toml"`
+  and `omarchy-theme-current` reads `"$HOME/.local/state/omarchy/current/theme.name"`
+  ("Unknown" when absent). Older write-ups describe a `~/.config/omarchy/current/…`
+  symlink dance — not what the consumer script reads today; the state dir is
+  authoritative. Shipped themes: `$OMARCHY_PATH/themes/<name>` (usually
+  `/usr/share/omarchy/themes`); user themes: `~/.config/omarchy/themes/<name>`.
+- **`colors.toml` is THE palette file.** The manual: it "defines the color set
+  that's then used to generate configurations for the terminal
+  (Foot/Alacritty/Ghostty/Kitty), btop, Chromium, Hyprland, Neovim, Helix,
+  VSCode, Obsidian, and the entire Omarchy shell (top bar, menu, notifications,
+  OSD, lock screen)". Schema (upstream `themes/catppuccin/colors.toml`):
+  leading `mode = "dark"|"light"`, then `accent`, `selection`, `muted`,
+  `background`/`dark_background`/`darker_background`/`lighter_background`,
+  `foreground`/`dark_foreground`/`light_foreground`/`bright_foreground`,
+  `red`/`yellow`/`orange`/`green`/`cyan`/`blue`/`magenta`/`brown` and
+  `bright_red`/`bright_yellow`/`bright_green`/`bright_cyan`/`bright_blue`/
+  `bright_magenta` — all as `"#RRGGBB"` strings. `light` themes set
+  `mode = "light"` at the TOP (legacy alternative: an empty `light.mode` file
+  beside colors.toml). Third-party templates consume the same palette via
+  `{{ background }}`, `{{ foreground }}`, `{{ accent }}`, `{{ red }}`,
+  `{{ color0..15 }}` placeholders (`config/omarchy/themed/*.tpl`,
+  `_strip`/`_rgb` modifiers exist).
+- **Upstream parse discipline (`omarchy-theme-color`)** — the desktop parser
+  mirrors this rather than "real toml": line-based `key = value`, strip quotes,
+  skip `#`-comments/empties (inline comments ignored for quoted values),
+  keys are `alnum_-` only, values restricted to
+  `[alnum#(),._+/% -]` (hex, rgb()/rgba() lists, gradient angles, decimals,
+  bare words both legal); keys/values outside the charset are ANNOUNCED and
+  skipped, never fatal.
+- **Alias + derivation cascade (upstream resolver, faithful subset ported).**
+  - Legacy short names alias both ways with canonical precedence:
+    `background↔bg`, `dark_background↔dark_bg`, `darker_background↔darker_bg`,
+    `lighter_background↔lighter_bg`, `foreground↔fg`,
+    `dark_foreground↔dark_fg`, `light_foreground↔light_fg`,
+    `bright_foreground↔bright_fg`.
+  - ANSI fallbacks both ways: `color0↔background`, `color1↔red`, `color2↔green`,
+    `color3↔yellow`, `color4↔blue`, `color5↔magenta`, `color6↔cyan`,
+    `color7↔foreground`, `color8↔muted`, `color9↔bright_red`,
+    `color10↔bright_green`, `color11↔bright_yellow`, `color12↔bright_blue`,
+    `color13↔bright_magenta`, `color14↔bright_cyan`,
+    `color15↔bright_foreground`; `purple↔magenta`, `bright_purple↔bright_magenta`.
+  - Derivations when a key is absent: `light_foreground = color7|foreground`,
+    `bright_foreground = color15|foreground`, `lighter_background =
+    color0|background`, `dark_foreground = color8|foreground`,
+    `muted = color8|dark_foreground`, `selection =
+    selection_background|color8|color0|background`,
+    `orange = yellow` (absent), `brown = mix(orange, black, 50%)`,
+    `dark_background = mix(background, black, 25%)`,
+    `darker_background = mix(background, black, 50%)`,
+    `bright_X = mix(X, white, 20%)` for red/yellow/green/cyan/blue/magenta.
+    `mix(start, end, amount)` is per-channel linear blend (percent or
+    fraction). NOT ported (never consumed): `cursor`, `selection_foreground`
+    (= bright_foreground).
+  - **Mode resolution precedence** (upstream order): `mode` key → legacy
+    `theme_type` key → a `light.mode` file in the colors.toml's directory →
+    background luminance auto-detect (sum of R+G+B channel ints > 382 ⇒ light)
+    → `dark`.
+- **Desktop adapter mapping (decisions, before code).** Detection =
+  `<state-root>/omarchy/current/theme/colors.toml` exists where state root =
+  `XDG_STATE_HOME` or `$HOME/.local/state` (state root override is the test
+  seam: the offscreen selftest seeds a fresh XDG_STATE_HOME with an
+  upstream-schema fixture). One omarchy value per token, own semantic role,
+  nothing invented: `background ← background`, `surface ← lighter_background`,
+  `surface_hover ← selection`, `surface_selected ← selection` (hover/selected
+  share the shell's highlight tier — matching omarchy shells where both look
+  alike), `border ← muted`, `text ← foreground`, `text_dim ← muted`,
+  `accent ← accent`, `scrim ← background with the preset's 0.45 veil alpha`
+  (alpha is structural, applied in theme code). Mode = omarchy's resolved
+  mode; light-mode themes map the same keys from their own file. **Status
+  colors are NEVER taken from the omarchy scheme** (card rule: semantic only,
+  never scheme): the DEFAULT preset's status set for the resolved mode stays
+  in force under Omarchy — foreign-surface contrast of those status colors is
+  a documented best-effort limitation (DESIGN.md: pair status colors with
+  icons/labels, never color alone). Graceful fallback: missing state dir,
+  missing/unparseable colors.toml, charset-skipped `background`/`foreground`,
+  invalid hex — ANY failure → DEFAULT preset for the same mode,
+  `themeSource = "default"`; the watcher keeps retrying on the next poll so a
+  broken file heals when the user fixes or switches it.
+- **Watcher design (before code).** mtime+size poll of `colors.toml` +
+  `theme.name` every 2 s: a dedicated QML `Timer` calls `Theme.poll()`
+  (invokable; Qt stays on the GUI thread, cxx-qt owning-thread rule). The
+  `notify`/inotify crate is deliberately NOT taken: theme state only changes
+  on an explicit user theme switch, poll cost is two `stat` calls.
+- **Token schema + module layout (before code).** `src/theme.rs` becomes the
+  `src/theme/` module: `mod.rs` = dynamic `Theme` QML singleton (properties
+  flip CONSTANT → shared `NOTIFY = paletteChanged`, T6's traced cxx-qt-0.10
+  constraint), the desktop `PaletteColors` equivalent (9 scheme tokens +
+  mobile HermesStatusColors port: success/warning/error/info + containers/on*
+  + neutral), numeric tokens unchanged, and the DEFAULT preset = Slate light/
+  dark ported verbatim from mobile `presets/DefaultScheme.kt` (mapping:
+  background=background, surface=surfaceContainer, hover=surfaceContainerHigh,
+  selected=surfaceContainerHighest, border=outlineVariant, text=onBackground,
+  text_dim=onSurfaceVariant, accent=primary, scrim=scrim@0.45). `omarchy.rs`
+  = detection + parse + cascade + adapter map. All color literals still live
+  ONLY in theme code; `scripts/check-color-literals.sh`'s exempt site widens
+  from `src/theme.rs` to `src/theme/` (the fixture hexes the parser tests pin
+  are also literals-in-theme-code).
