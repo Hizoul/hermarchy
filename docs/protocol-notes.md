@@ -587,10 +587,12 @@ sources (`grep` of vendored crates), mobile `DESIGN.md`.
   `crates/hermes-app/src/shortcuts.rs` (pure Rust, unit-tested). QML binds
   exactly one handler: the shell root item's `Keys.onPressed` forwards RAW
   key events (`event.key`, `event.modifiers`, `event.text`) to the bridge
-  invokable `App.handleKey(k, mods, text) -> bool`; nothing in QML maps a
-  key to an action, so the `?` palette always reflects reality. Mouse paths
-  (rail clicks) call `App.navTo(index)` which executes the same registry
-  action the keyboard would.
+  invokable `Shell.handleKey(k, mods, text) -> bool` (the Shell QObject lives
+  in `crates/hermes-app/src/shell.rs`, a sibling of T7's `App`, both declared
+  side by side in main.qml); nothing in QML maps a key to an action, so the
+  `?` palette always reflects reality. Mouse paths (rail clicks) call
+  `Shell.navTo(index)` which executes the same registry action the keyboard
+  would.
 - **Scope model.** `Always` (palette-open (`?`), quit), `Main` (screen
   navigation `Ctrl+1/2`), `Screen(id)` (focus composer `Ctrl+L` is
   `Screen("chat")`), `Palette` (Up/Down/Enter/Esc inside the palette).
@@ -644,16 +646,76 @@ sources (`grep` of vendored crates), mobile `DESIGN.md`.
   preset engine replaces.
 - **Offscreen selftest (T6 extension of the T2 smoke).** `--selftest` loads
   the real shell against `offscreen`; a `Selftest.qml` driver (instantiated
-  only when `App.selftest` is true) replays key events through the REAL
-  dispatch (`app.handleKey(...)` invokable with synthetic Qt codes) and
-  asserts bridge state (palette open/close/filter/index/commit, nav, scoped
-  focus-composer, quit via match-only `debugMatchAction` probe). It reports
-  through `App.finishSelftest(failed, report)` into Rust statics; main.rs
-  prints the report and exits non-zero on failures. What offscreen CANNOT
-  simulate (documented, not faked): real OS/wire key delivery, IME and layout
+  only when `Shell.selftest` is true) replays key events through the REAL
+  dispatch (`shell.handleKey(...)` invokable with synthetic Qt codes) one
+  Timer tick per step, and asserts bridge state (palette open/close/filter/
+  index/commit/nav, scoped focus-composer, quit via match-only
+  `debugMatchAction` probe). It reports through
+  `Shell.finishSelftest(failed, report)` into Rust statics; main.rs prints
+  the report and exits non-zero on failures. What offscreen CANNOT simulate
+  (documented, not faked): real OS/wire key delivery, IME and layout
   variations, focus-ring rendering, StackView transition animation (needs
   event-loop turns), and the process teardown of an actual `quit()` — quit
   is verified by matching only.
+
+### Implemented (card T6 — traces beyond the decisions above)
+
+- **Quit/selftest lifecycle arrive as Rust-emitted signals, not C++ static
+  calls.** cxx 1.0 has no static C++ member-function bindings (traced:
+  cxx-qt-lib's `src/core/qcoreapplication.rs` comment "These are all static,
+  so we need to create bindings until CXX supports statics" + hidden
+  `rust::cxxqtlib1` helper shims; its QCoreApplication/QGuiApplication
+  wrappers expose NO `quit()`). So `app.quit` emission is a `#[qsignal]
+  quitRequested` (Rust→QML), and main.qml's single `Connections` answers
+  `onQuitRequested`/`onSelftestDone` with `Qt.quit()` — QQmlApplicationEngine
+  automatically exits the app on QML `Qt.quit()`. Card T8: reuse this
+  pattern, do not hunt for a cxx static.
+- **Constant theme tokens are CONSTANT qproperties.** cxx-qt 0.10's
+  `#[qproperty(..., READ, CONSTANT)]` (traced:
+  `cxx-qt-gen-0.10.0/src/parser/property.rs` — CONSTANT may not combine with
+  setter or notify, and READ must stay explicit when any flag is passed) —
+  no never-emitted NOTIFY hack needed. T10 will make them dynamic when its
+  preset engine lands.
+- **The Rust QML singleton registration works via the standard metatype
+  path**: `#[qml_singleton]` (cxx-qt-gen parser supports it,
+  `parser/qobject.rs`; generator emits `QML_SINGLETON` + `QML_NAMED_ELEMENT`
+  into the C++ metaobject) and cxx-qt-build 0.10 → qt-build-utils
+  `register_qml_module` → Qt's qmltyperegistrar pick it up — verified live:
+  `Theme.colorBackground` resolves in the selftest (QML-file singletons are
+  indeed still unsupported in the generated qmldir, as noted above).
+- **Key-sink layout quirk (Qt Quick)**: `Keys` can only attach to Items, so
+  the sink is an `Item keyRoot { focus: true }` filling the
+  ApplicationWindow, not the window itself; events reach it directly while
+  the root holds focus and bubble from any focused item that does not
+  accept (e.g. TextFields keep their typed `?`; arrow keys on rail buttons
+  still dispatch). After a screen replace, the replaced page's focused child
+  dying leaves the window without active focus → `ensurePage` calls
+  `keyRoot.forceActiveFocus()` so the keyboard stays in command.
+- **Selection floor bug pattern**: clamping to zero is
+  `(index - 1).max(0)` — `i32::saturating_sub(1)` does NOT floor at 0 (it
+  saturates at i32::MIN, so 0−1 = −1) — caught by the clamp unit test, kept
+  as a regression pin.
+- **Shell runtime purity**: `ShellRust::key_step/execute_action
+  -> (Step, Effect)` keep ALL dispatch state (screen, palette buffer, rows,
+  selection) plain and unit-tested (12 shell tests; 23 per crate total with
+  registry/theme); the bridge wrapper only converts QString/QStringList,
+  emits `state_changed` once per public call, and surfaces `Effect`s as
+  typed signals. cxx-qt-lib's QStringList exposes no Rust-side read API
+  (traced: `qstringlist.rs` — FromIterator/From/remove_duplicates only), so
+  `filtered: Vec<&'static str>` mirrors the rows the invokables act on.
+- **Smoke gate**: `container/run.sh smoke` = (hermes-app scoped) fmt --
+  check + clippy -D warnings --all-targets + unit tests +
+  `scripts/check-color-literals.sh` + offscreen selftest; the guard greps
+  `#RRGGBB(BB)` (6/8 digits only — 3-digit issue refs like `#622` don't
+  match) + `Qt.rgba(`/`Qt.color(` outside `src/theme.rs`.
+- **T6 selftest results** (first green run, 2026-10-14): 34/34 checks in
+  the offscreen replay — open/filter/commit/nav both directions through the
+  real dispatch, modal `?` printing + Backspace, end-clamped selection,
+  empty-list behaviour, `Shift+/` text-variant opening, Ctrl+L seq bump
+  (observed via `composerFocusSeq`), unbound fall-through, and match-only
+  Ctrl+Q. Offscreen still cannot simulate: real key event chain through
+  widgets, IME/layout, focus-ring rendering, transition animation, real
+  quit() teardown.
 
 ## Connection profiles + connect screen (card T7 — hermes-store + QML)
 
