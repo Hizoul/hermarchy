@@ -1193,3 +1193,51 @@ payload `message`/`error`) and the contract fixture
 - New chat actions get NO shortcut registry entries (T6's palette pins
   hold); sessions picker + interrupt + new-session are Tab-navigable page
   controls (Tab traversal is a QML presentation concern per T6).
+
+## Chat streaming UI + persistence (card T8 — run 18 implementation facts)
+
+- `--chatsmoke` leg is green: `container/run.sh chatsmoke` (17/17 checks; also
+  inside `smoke` after the selftest). Report format: `ok/FAIL <name>` lines +
+  `<n> chat smoke checks, <m> failed` line; verdict rides the
+  `CHATSMOKE_DONE/FAILED/REPORT` statics consumed by main.rs (selftest
+  precedent). ChatSmoke.qml is loaded as the ROOT (no shell/App); its
+  Component.onCompleted asserts AFTER the first pumped fixture snapshot (a
+  pre-pump assert reads stale properties).
+- Stream-pointer correction (run 18, matches notes' wording): `tool.start`
+  REOPENS a fresh empty stream row immediately after sealing the partial
+  (#771) — the turn stays `turning` across tool runs (mobile
+  streamingMessage per-turn semantics); without it `turning` flickers false
+  mid-turn and Enter would submit instead of steer.
+- Reducer deltas of run 16 fixed in run 18: `fixture_tx` events were never
+  consumed (in-memory fixture flow dead — now a forwarder feeds the same
+  inbox as `Inbox::Fixture`); `can_submit`/`op_send` gated on
+  `profile.is_some()` which is never true in fixture mode; 0.5 s
+  identical-submission suppression (#3440) added at `op_send` before the
+  user row (steer path included).
+- qrc URL gotcha (cost a silent 45 min): qml_files keep their repo-relative
+  `qml/` path segment under the module URI — the load URL is
+  `qrc:/qt/qml/<uri>/qml/<file>`; a WRONG path is SILENT (no root object,
+  no diagnostics) — the `QML_READY`/watchdogs are the only alarms. Also:
+  cargo does NOT rerun build.rs on qml-file edits unless touched (the podman
+  "stale binary" trap — always `touch build.rs` after qml edits during
+  smoke bisects).
+- Engine tests run as PLAIN `#[test]` (NOT `#[tokio::test]`): the engine
+  owns its internal tokio Runtime and dropping it INSIDE a test runtime
+  context panics ("cannot drop a runtime in a context where blocking is not
+  allowed"). Persistence seam: `EngineConfig.fixture_persist` keeps the
+  OPEN temp store in fixture mode; override dirs must PRE-EXIST
+  (`Store::open` does not create parents — only the default flow does).
+- Store identity correction (run 18, new test messages_rekey.rs): desktop
+  confirmed identity = the `rest-` id prefix (canonical rows keep
+  `rest_id = NULL` by replaceCanonicalHistory parity), so
+  `rekey_message`/`delete_unconfirmed_message`-adjacent writes must NOT
+  treat `rest_id IS NULL` alone as unconfirmed — `rekey_message` now adds
+  `AND id NOT LIKE 'rest-%'` (canonical rows never re-key).
+- Live E2E (acceptance left to the operator, T5 precedent): the engine-level
+  test lives in `src/chat_engine.rs` tests as
+  `live_e2e_turn_streams_steer_interrupt_persists` behind
+  `--features live-e2e` + env `LIVE_GW_URL` (integration tests/ cannot import
+  this bin crate — recorded deviation from the notes' `tests/live_chat_gw.rs`
+  name). It skips green without the env. The host dashboard on :9119 is
+  GATED (`auth_required: true`, cookie login) — the live run needs an
+  operator session; T11's runbook executes it via the connect screen.
