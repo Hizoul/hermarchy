@@ -1886,4 +1886,223 @@ mod tests {
         task.sync_registry(&rows);
         assert_eq!(task.registry.len(), 2);
     }
+
+    // ── E1.5 live leg (feature `live-e2e`, env LIVE_GW_URL) ─────────────
+
+    #[cfg(feature = "live-e2e")]
+    use crate::chat::EngineConfig;
+    #[cfg(feature = "live-e2e")]
+    use crate::chat_engine::ChatEngine;
+
+    /// A REAL per-generation credential: SPA re-mint (mobile
+    /// `DashboardSessionTokenRefresher` parity — loopback dashboards
+    /// regenerate the token per server start; statics get stale).
+    #[cfg(feature = "live-e2e")]
+    fn spa_credential(endpoint: ServerEndpoint) -> Box<dyn CredentialSource> {
+        Box::new(CallbackSource::new(move |_generation| {
+            let endpoint = endpoint.clone();
+            Box::pin(async move {
+                let rest = RestClient::builder(endpoint)
+                    .build()
+                    .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+                let token = rest
+                    .refresh_spa_token()
+                    .await
+                    .map_err(credential_error_from_rest)?;
+                Ok(Credential {
+                    param: WsAuthParam::Token,
+                    value: token,
+                })
+            })
+        }))
+    }
+
+    /// The chat-side pump for the live leg: drain + probe WITHOUT a deadline
+    /// assert (`None` past the limit — live legs drive explicit triggers in
+    /// their own loops).
+    #[cfg(feature = "live-e2e")]
+    fn try_chat_snapshot(
+        rx: &Arc<Mutex<mpsc::Receiver<crate::chat::ChatSnapshot>>>,
+        probe: impl Fn(&crate::chat::ChatSnapshot) -> bool,
+        limit_ms: u64,
+    ) -> Option<crate::chat::ChatSnapshot> {
+        let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms);
+        let mut last = None;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("chat receiver poisoned");
+                let mut drained = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    drained = Some(snapshot);
+                }
+                drained
+            };
+            if let Some(snapshot) = got {
+                last = Some(snapshot);
+            }
+            if let Some(snapshot) = last.clone()
+                && probe(&snapshot)
+            {
+                return Some(snapshot);
+            }
+            if std::time::Instant::now() >= deadline {
+                // NONE — never a stale snapshot: the probe pass is the ONLY
+                // acceptance (a deadline hit turns into the caller's expect).
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// LIVE sessions leg: a real gateway list, `sessions.changed` arriving
+    /// and re-listing after real turns, and open → the chat engine resumes
+    /// the CHOSEN session via `session.resume`. The E1.2 surface's
+    /// engine-level live-e2e leg, added by the integration card.
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_sessions_list_changed_open_resumes() {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!(
+                    "SKIPPED: set LIVE_GW_URL (dashboard BASE url) to run the live sessions \
+                     end-to-end test"
+                );
+                return;
+            }
+        };
+        let dir = temp_root("live-e2e-sessions");
+        // The chat engine rides its OWN override dirs (distinct from the
+        // sessions engine's): Store::open's contract — override dirs exist.
+        std::fs::create_dir_all(dir.join("chat-store")).expect("chat store dir");
+        std::fs::create_dir_all(dir.join("chat-profiles")).expect("chat profiles dir");
+        let endpoint = ServerEndpoint::parse(&base_url).expect("LIVE_GW_URL parses");
+
+        let sessions_engine = SessionsEngine::with_config(SessionsEngineConfig {
+            store_dir: Some(dir.join("store")),
+            profiles_dir: Some(dir.join("profiles")),
+            ws_config: Some(WsConfig::new(base_url.clone())),
+            credential: Some(spa_credential(endpoint.clone())),
+            ..SessionsEngineConfig::default()
+        });
+        let chat_engine = ChatEngine::with_config(EngineConfig {
+            credential: Some(spa_credential(endpoint)),
+            ws_config: Some(WsConfig::new(base_url.clone())),
+            store_dir: Some(dir.join("chat-store")),
+            profiles_dir: Some(dir.join("chat-profiles")),
+            ..EngineConfig::default()
+        });
+        let chat_rx = chat_engine.receiver();
+        let sessions_rx = sessions_engine.receiver();
+        sessions_engine.activate("live-e2e");
+
+        // The connected landing fetched the first REAL list (no spinner
+        // left; a fresh instance may legitimately show zero rows here).
+        let landed = wait_snapshot(
+            &sessions_rx,
+            |s| s.gateway_label == "connected" && !s.loading && s.refresh_seq >= 1,
+            30_000,
+        );
+        assert_eq!(landed.error, "");
+        assert_eq!(landed.gateway_label, "connected");
+        let before: Vec<String> = landed.rows.iter().map(|r| r.id.clone()).collect();
+
+        chat_engine.activate("live-e2e");
+        try_chat_snapshot(&chat_rx, |s| s.can_submit, 30_000).expect("chat connected");
+        chat_engine.send("Reply with exactly: alpha", false);
+        let turn_a = try_chat_snapshot(
+            &chat_rx,
+            |s| {
+                !s.turning
+                    && s.rows.iter().any(|r| {
+                        r.kind == "agent" && r.status.is_empty() && r.text.contains("alpha")
+                    })
+            },
+            120_000,
+        )
+        .expect("turn A streamed and sealed");
+        let stored_a = turn_a.stored_id.clone();
+        if stored_a.is_empty() {
+            panic!(
+                "turn A bound no session — gateway: {} error: {:?} auth_stale: {} rows: {:?}",
+                turn_a.gateway_label,
+                turn_a.error,
+                turn_a.error_auth_stale,
+                turn_a
+                    .rows
+                    .iter()
+                    .map(|r| (
+                        r.kind,
+                        r.status,
+                        r.text.chars().take(60).collect::<String>()
+                    ))
+                    .collect::<Vec<_>>()
+            );
+        }
+        assert!(!stored_a.is_empty(), "turn A bound a session");
+
+        // `sessions.changed` (a real turn created a session) → the silent
+        // re-list: the counter advances past the landing fetch AND the new
+        // stored id renders.
+        let listed = wait_snapshot(
+            &sessions_rx,
+            |s| s.refresh_seq > landed.refresh_seq && s.rows.iter().any(|r| r.id == stored_a),
+            60_000,
+        );
+        assert!(
+            listed.rows.iter().any(|r| r.id == stored_a),
+            "sessions.changed re-listed the just-created session"
+        );
+
+        chat_engine.new_session();
+        chat_engine.send("Reply with exactly: beta", false);
+        let turn_b = try_chat_snapshot(
+            &chat_rx,
+            |s| {
+                !s.turning
+                    && s.rows.iter().any(|r| {
+                        r.kind == "agent" && r.status.is_empty() && r.text.contains("beta")
+                    })
+            },
+            120_000,
+        )
+        .expect("turn B streamed and sealed");
+        let stored_b = turn_b.stored_id.clone();
+        assert!(
+            !stored_b.is_empty() && stored_b != stored_a,
+            "the second turn bound a DIFFERENT session"
+        );
+
+        // Open → resume the CHOSEN session: switching off the current
+        // binding restores THAT session's history from the gateway.
+        chat_engine.resume_session(&stored_a);
+        let resumed = try_chat_snapshot(
+            &chat_rx,
+            |s| s.stored_id == stored_a && !s.turning && s.rows.iter().any(|r| r.kind == "user"),
+            60_000,
+        )
+        .expect("resume landed");
+        assert!(
+            resumed
+                .rows
+                .iter()
+                .any(|r| r.kind == "user" && r.text.contains("alpha")),
+            "the resumed transcript carries the chosen session's history"
+        );
+        assert!(
+            !resumed.rows.iter().any(|r| r.text.contains("beta")),
+            "the latest turn's session must not leak into the chosen one"
+        );
+
+        // The registry re-listed BOTH created sessions.
+        let final_list = wait_snapshot(
+            &sessions_rx,
+            |s| s.rows.iter().any(|r| r.id == stored_a) && s.rows.iter().any(|r| r.id == stored_b),
+            60_000,
+        );
+        assert!(
+            final_list.rows.len() >= before.len() + 2,
+            "the real list grew by the two created sessions"
+        );
+    }
 }

@@ -909,4 +909,286 @@ mod tests {
             snapshot.error
         );
     }
+
+    // ── E1.5 live leg (feature `live-e2e`, env LIVE_GW_URL) ─────────────
+
+    #[cfg(feature = "live-e2e")]
+    use hermes_proto::ws::{
+        CallbackSource, Credential, CredentialError, CredentialSource, WsAuthParam, WsConfig,
+    };
+    #[cfg(feature = "live-e2e")]
+    use hermes_store::ProfileStore;
+
+    /// The credential classification (mobile mapping; the app engines'
+    /// helper parity — private to each engine, so the leg owns one here):
+    /// 401/403 terminal, 408/429/5xx + transport transient, else rejected.
+    #[cfg(feature = "live-e2e")]
+    fn credential_error_from_rest(err: RestError) -> CredentialError {
+        match &err {
+            RestError::AuthExpired { .. } => CredentialError::AuthExpired(err.to_string()),
+            RestError::Connection { .. } => CredentialError::Transient(err.to_string()),
+            RestError::Http { code, .. } => {
+                if *code == 401 || *code == 403 {
+                    CredentialError::AuthExpired(err.to_string())
+                } else if *code == 408 || *code == 429 || *code >= 500 {
+                    CredentialError::Transient(err.to_string())
+                } else {
+                    CredentialError::Rejected(err.to_string())
+                }
+            }
+            _ => CredentialError::Rejected(err.to_string()),
+        }
+    }
+
+    /// A REAL per-generation credential: SPA re-mint (mobile
+    /// `DashboardSessionTokenRefresher` parity — loopback dashboards
+    /// regenerate the token per server start; statics get stale).
+    #[cfg(feature = "live-e2e")]
+    fn spa_credential(endpoint: ServerEndpoint) -> Box<dyn CredentialSource> {
+        Box::new(CallbackSource::new(move |_generation| {
+            let endpoint = endpoint.clone();
+            Box::pin(async move {
+                let rest = RestClient::builder(endpoint)
+                    .build()
+                    .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+                let token = rest
+                    .refresh_spa_token()
+                    .await
+                    .map_err(credential_error_from_rest)?;
+                Ok(Credential {
+                    param: WsAuthParam::Token,
+                    value: token,
+                })
+            })
+        }))
+    }
+
+    /// The live base URL must carry an explicit port (loopback test
+    /// dashboards always do; the profile validates host/port separately).
+    #[cfg(feature = "live-e2e")]
+    fn live_host_port(base_url: &str) -> (String, u16) {
+        let authority = base_url
+            .split_once("://")
+            .expect("LIVE_GW_URL has a scheme")
+            .1;
+        let authority = authority.split(['/', '?']).next().expect("authority");
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (
+                host.to_owned(),
+                port.parse().expect("LIVE_GW_URL carries an explicit port"),
+            ),
+            None => panic!("LIVE_GW_URL must carry an explicit port for the live logs leg"),
+        }
+    }
+
+    /// Chat-side pump WITHOUT a deadline assert — the log leg's growth turn
+    /// runs in a poll loop of its own (`None` past the limit).
+    #[cfg(feature = "live-e2e")]
+    fn try_chat_snapshot(
+        rx: &Arc<Mutex<mpsc::Receiver<crate::chat::ChatSnapshot>>>,
+        probe: impl Fn(&crate::chat::ChatSnapshot) -> bool,
+        limit_ms: u64,
+    ) -> Option<crate::chat::ChatSnapshot> {
+        let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms);
+        let mut last = None;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("chat receiver poisoned");
+                let mut drained = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    drained = Some(snapshot);
+                }
+                drained
+            };
+            if let Some(snapshot) = got {
+                last = Some(snapshot);
+            }
+            if let Some(snapshot) = last.clone()
+                && probe(&snapshot)
+            {
+                return Some(snapshot);
+            }
+            if std::time::Instant::now() >= deadline {
+                // NONE — the probe pass is the only acceptance path.
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Logs-side pump WITHOUT a deadline assert (the growth loop polls).
+    #[cfg(feature = "live-e2e")]
+    fn try_logs_snapshot(
+        rx: &Arc<Mutex<mpsc::Receiver<LogsSnapshot>>>,
+        probe: impl Fn(&LogsSnapshot) -> bool,
+        limit_ms: u64,
+    ) -> Option<LogsSnapshot> {
+        let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms);
+        let mut last = None;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("logs receiver poisoned");
+                let mut drained = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    drained = Some(snapshot);
+                }
+                drained
+            };
+            if let Some(snapshot) = got {
+                last = Some(snapshot);
+            }
+            if let Some(snapshot) = last.clone()
+                && probe(&snapshot)
+            {
+                return Some(snapshot);
+            }
+            if std::time::Instant::now() >= deadline {
+                // NONE — the probe pass is the only acceptance path.
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// LIVE logs leg: the REAL activation path (profile → SPA-mint → typed
+    /// REST client — no stored token, so a broken mint fails the leg), the
+    /// default file fetch, chip-driven filter refetches against the real
+    /// server, and an auto-refresh tick picking up NEW server lines after a
+    /// real chat turn writes the agent log.
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_logs_fetch_filters_and_refresh() {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!(
+                    "SKIPPED: set LIVE_GW_URL (dashboard BASE url) to run the live logs \
+                     end-to-end test"
+                );
+                return;
+            }
+        };
+        let root = temp_profiles("live-e2e-logs");
+        let (host, port) = live_host_port(&base_url);
+        let store = ProfileStore::open(&root).expect("open seed profiles");
+        store
+            .upsert(
+                ConnectionProfile {
+                    id: "p-live".to_owned(),
+                    name: "live".to_owned(),
+                    host,
+                    port,
+                    base_url: base_url.clone(),
+                    auth_mode: ProfileAuthMode::Token,
+                },
+                Some(ProfileSecrets {
+                    token: None, // the SPA mint owns the credential
+                    session_cookie: None,
+                }),
+            )
+            .expect("seed profile");
+        store.set_selected(Some("p-live")).expect("select");
+        drop(store);
+
+        let engine = LogsEngine::with_config(LogsEngineConfig {
+            profiles_dir: Some(root),
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        engine.refresh();
+        let first = wait_snapshot(
+            &rx,
+            |s| !s.lines.is_empty() && s.error.is_empty() && s.refresh_seq >= 1,
+            30_000,
+        );
+        assert_eq!(
+            first.filters,
+            LogFilters::default(),
+            "the chip mirror starts at the mobile defaults"
+        );
+        assert_eq!(first.poll_interval_ms, POLL_INTERVAL_MS);
+
+        // Chip tap #1 — lines window: a fresh server fetch serves the cap.
+        engine.set_lines(5);
+        engine.refresh();
+        let tail5 = wait_snapshot(
+            &rx,
+            |s| s.filters.lines == 5 && s.refresh_seq >= 2 && !s.lines.is_empty(),
+            30_000,
+        );
+        assert!(tail5.lines.len() <= 5, "the lines window is served");
+        let before: std::collections::HashSet<String> = tail5.lines.iter().cloned().collect();
+
+        // Chip tap #2 — level: the filter rides the wire (WARNING rows are
+        // the only content the level-WARNING tail returns; verified live
+        // against this dashboard's log format).
+        engine.set_level("WARNING");
+        engine.refresh();
+        let warned = wait_snapshot(
+            &rx,
+            |s| s.filters.level == "WARNING" && s.refresh_seq >= 3 && s.error.is_empty(),
+            30_000,
+        );
+        assert!(
+            warned.lines.iter().all(|line| line.contains("WARNING")),
+            "the level filter reached the server: {:?}",
+            warned.lines.get(0)
+        );
+        engine.set_level("ALL");
+
+        // Auto-refresh picks up NEW server lines: a real chat turn writes
+        // the agent log (conversation-loop lines), then bounded poll ticks
+        // must surface content the previous fetch did not carry. The
+        // chat engine rides its own pre-created override dirs (Store
+        // contract).
+        let chat_store = temp_profiles("live-e2e-logs-chat");
+        let chat_profiles = temp_profiles("live-e2e-logs-profiles");
+        let chat_engine = crate::chat_engine::ChatEngine::with_config(crate::chat::EngineConfig {
+            credential: Some(spa_credential(
+                ServerEndpoint::parse(&base_url).expect("parses"),
+            )),
+            ws_config: Some(WsConfig::new(base_url.clone())),
+            store_dir: Some(chat_store),
+            profiles_dir: Some(chat_profiles),
+            ..Default::default()
+        });
+        let chat_rx = chat_engine.receiver();
+        chat_engine.activate("live-e2e");
+        try_chat_snapshot(&chat_rx, |s| s.can_submit, 30_000).expect("chat connected");
+        chat_engine.send("Reply with exactly: ok", false);
+        try_chat_snapshot(
+            &chat_rx,
+            |s| {
+                !s.turning
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "agent" && r.status.is_empty() && r.text.contains("ok"))
+            },
+            120_000,
+        )
+        .expect("the growth turn streamed and sealed");
+
+        let mut grew = None;
+        for _ in 0..30 {
+            engine.refresh();
+            if let Some(pick) = try_logs_snapshot(
+                &rx,
+                |s| {
+                    s.refresh_seq >= 4
+                        && s.error.is_empty()
+                        && s.lines.iter().any(|l| !before.contains(l))
+                },
+                2_500,
+            ) && pick.lines.iter().any(|l| !before.contains(l))
+            {
+                grew = Some(pick);
+                break;
+            }
+        }
+        let pick = grew.expect("a poll tick fetched new server lines after the turn");
+        assert!(
+            pick.refresh_seq >= 4,
+            "the auto-refresh tick ran through the SAME refresh op the page Timer arms"
+        );
+    }
 }
