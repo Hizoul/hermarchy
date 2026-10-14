@@ -27,6 +27,9 @@ fn main() {
                 "qml/Selftest.qml",
             ]),
     )
+    // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /
+    // QTBUG-93443 panic on multiple rust_files dirs); the omarchy adapter
+    // submodule lives in src/theme/ as a plain (bridge-free) module.
     .files(["src/qobjects.rs", "src/shell.rs", "src/theme.rs"])
     .build();
 }

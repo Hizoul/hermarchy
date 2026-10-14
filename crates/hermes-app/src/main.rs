@@ -42,6 +42,10 @@ fn main() {
             // edition-2024 simply marks this operation unsafe.
             unsafe { std::env::set_var("QT_QPA_PLATFORM", "offscreen") };
         }
+        // Card T10: seed a fresh Omarchy state fixture (upstream schema +
+        // real state layout) behind XDG_STATE_HOME so the offscreen replay
+        // exercises the adapter path; the theme resolver reads it at load.
+        theme::seed_selftest_state();
     }
 
     // QGuiApplication must exist before the engine is created.

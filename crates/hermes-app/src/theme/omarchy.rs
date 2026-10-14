@@ -1,0 +1,541 @@
+//! Omarchy current-theme adapter (card T10, design recorded in
+//! docs/protocol-notes.md omarchy-theme section).
+//!
+//! Reads the host's live Omarchy theme state — the canonical consumer paths
+//! the upstream binaries themselves use — and maps it 1:1 into the desktop
+//! token schema. This is adaptation, never a clone: only the neutral scheme
+//! colors follow Omarchy; the semantic status set stays the DEFAULT preset's
+//! (success/warning/error/info are never derived from a scheme). ANY failure
+//! (no state dir, unparseable/missing keys, non-hex values) returns `None`
+//! and the caller falls back to the neutral DEFAULT preset for the same mode.
+//!
+//! Upstream sources traced 2026-10-14 (omacom/omarchy, branch `quattro`):
+//! `bin/omarchy-theme-color` (parse + alias + derivation + mode cascade),
+//! `themes/catppuccin/colors.toml` / `themes/catppuccin-latte/colors.toml`
+//! (schema), `config/omarchy/themed/alacritty.toml.tpl.sample` (template
+//! variables). The parser mirrors upstream's line discipline instead of
+//! "real TOML": line-based `key = value`, quotes stripped, `#`-comments and
+//! charset outcasts skipped (announced upstream, silent here — the fallback
+//! makes the outcome visible).
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+
+use super::{Mode, ModePalette, Palette, SchemeColors, col, default_preset, veiled};
+
+/// A resolved Omarchy theme: display name, resolved mode, mapped palette.
+pub(crate) struct OmarchyTheme {
+    pub name: String,
+    pub mode: Mode,
+    pub palette: ModePalette,
+}
+
+/// Canonical ↔ legacy short-name pairs (upstream `legacy_palette_alias`).
+/// Canonical names take precedence when a theme defines both forms.
+const LEGACY_PAIRS: [(&str, &str); 8] = [
+    ("background", "bg"),
+    ("dark_background", "dark_bg"),
+    ("darker_background", "darker_bg"),
+    ("lighter_background", "lighter_bg"),
+    ("foreground", "fg"),
+    ("dark_foreground", "dark_fg"),
+    ("light_foreground", "light_fg"),
+    ("bright_foreground", "bright_fg"),
+];
+
+/// Load the host's current Omarchy theme from `<state>/omarchy/current/theme`
+/// (`colors.toml` + `theme.name` sibling). `Ok(None)` = "not Omarchy (yet)" —
+/// the graceful fallback the caller applies.
+pub(crate) fn load(dir: &Path) -> Option<OmarchyTheme> {
+    let text = fs::read_to_string(dir.join("colors.toml")).ok()?;
+    let mut colors = parse(&text);
+    let palette = resolve_palette(&mut colors, dir)?;
+    let mode = resolve_mode(&colors, dir);
+    let name = theme_name(dir);
+    Some(OmarchyTheme {
+        name,
+        mode,
+        palette: map_tokens(&palette, mode),
+    })
+}
+
+/// Display name from the sibling `theme.name` state file (cosmetic only).
+fn theme_name(dir: &Path) -> String {
+    dir.parent()
+        .and_then(|parent| fs::read_to_string(parent.join("theme.name")).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
+}
+
+/// Parse upstream-style: quotes stripped, comments/empties/outcasts skipped.
+fn parse(text: &str) -> HashMap<String, String> {
+    let mut colors = HashMap::new();
+    for line in text.lines() {
+        let Some((raw_key, raw_value)) = line.split_once('=') else {
+            continue;
+        };
+        // Upstream strips quotes/spaces from the key wholesale.
+        let key: String = raw_key
+            .chars()
+            .filter(|c| !matches!(c, '"' | '\'' | ' '))
+            .collect();
+        if key.is_empty() || key.starts_with('#') {
+            continue;
+        }
+        if !key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            // Announced upstream; the desktop fallback makes it visible.
+            continue;
+        }
+        let Some(value) = extract_value(raw_value) else {
+            continue;
+        };
+        if !value_charset_ok(&value) {
+            continue;
+        }
+        colors.insert(key, value);
+    }
+    colors
+}
+
+/// Quoted values take the span between the first quote char and the next one
+/// (inline comments ignored); bare values are whitespace-trimmed (upstream
+/// discipline — an unquoted tail comment survives too, matching upstream).
+fn extract_value(raw: &str) -> Option<String> {
+    let quotes = ['"', '\''];
+    if let Some(quote_pos) = raw.find(quotes) {
+        let after = &raw[quote_pos + 1..];
+        let end = after.find(quotes)?;
+        return Some(after[..end].to_string());
+    }
+    Some(raw.trim().to_string())
+}
+
+/// Upstream value charset (accepted, then only hex is mapped).
+fn value_charset_ok(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "#(),._+/% -".contains(c))
+}
+
+/// Upstream chain semantics: first PRESENT key of `keys` (after the
+/// legacy/ANSI alias fills ran).
+fn chain(colors: &HashMap<String, String>, keys: &[&str]) -> Option<String> {
+    keys.iter().find_map(|key| colors.get(*key).cloned())
+}
+
+/// Resolve the consumed subset of the upstream alias/derivation cascade.
+/// `None` = incomplete palette (background/foreground/accent required).
+fn resolve_palette(colors: &mut HashMap<String, String>, _dir: &Path) -> Option<Palette> {
+    // Canonical ← legacy short names.
+    for (canonical, legacy) in LEGACY_PAIRS {
+        if !colors.contains_key(canonical)
+            && let Some(value) = colors.get(legacy)
+        {
+            colors.insert(canonical.to_string(), value.clone());
+        }
+    }
+    // Old pre-semantic palettes define ANSI names only; background/foreground
+    // fall back to color0/color7 (upstream same order).
+    for (key, ansi) in [("background", "color0"), ("foreground", "color7")] {
+        if !colors.contains_key(key)
+            && let Some(value) = colors.get(ansi)
+        {
+            colors.insert(key.to_string(), value.clone());
+        }
+    }
+
+    let background = parse_hex3(colors.get("background")?)?;
+    let foreground = parse_hex3(colors.get("foreground")?)?;
+    let accent = parse_hex3(colors.get("accent")?)?;
+
+    // Derivations when a consumed key is absent (upstream cascade order).
+    let lighter_background =
+        parse_hex3(chain(colors, &["lighter_background", "color0", "background"])?.as_str())?;
+    // `dark_foreground` fills the CHAIN KEY itself (upstream order: color8 |
+    // foreground) so the muted derivation below can fall through to it.
+    if !colors.contains_key("dark_foreground")
+        && let Some(value) = colors.get("color8").or_else(|| colors.get("foreground"))
+    {
+        colors.insert(String::from("dark_foreground"), value.clone());
+    }
+    let muted = parse_hex3(chain(colors, &["muted", "color8", "dark_foreground"])?.as_str())?;
+    let selection = parse_hex3(
+        chain(
+            colors,
+            &[
+                "selection",
+                "selection_background",
+                "color8",
+                "color0",
+                "background",
+            ],
+        )?
+        .as_str(),
+    )?;
+
+    Some(Palette {
+        background,
+        foreground,
+        accent,
+        muted,
+        selection,
+        lighter_background,
+    })
+}
+
+/// Mode precedence (upstream): `mode` key → legacy `theme_type` key →
+/// `light.mode` file beside colors.toml → background luminance (> 382 total
+/// of the R/G/B channel ints ⇒ light) → `dark`. Anything non-"light"
+/// resolves dark, matching upstream's literal consumers.
+fn resolve_mode(colors: &HashMap<String, String>, dir: &Path) -> Mode {
+    let declared = colors
+        .get("mode")
+        .or_else(|| colors.get("theme_type"))
+        .map(String::as_str)
+        .unwrap_or("");
+    if declared.is_empty() {
+        if dir.join("light.mode").is_file() {
+            return Mode::Light;
+        }
+        if let Some((r, g, b, _)) = colors.get("background").and_then(|v| parse_hex(v)) {
+            return if u16::from(r) + u16::from(g) + u16::from(b) > 382 {
+                Mode::Light
+            } else {
+                Mode::Dark
+            };
+        }
+        return Mode::Dark;
+    }
+    if declared == "light" {
+        Mode::Light
+    } else {
+        Mode::Dark
+    }
+}
+
+/// Map a resolved Omarchy palette into desktop tokens — one upstream value
+/// per token, own semantic role, nothing invented. Status colors are NEVER
+/// from the scheme: the DEFAULT preset's semantic set for the resolved mode.
+fn map_tokens(p: &Palette, mode: Mode) -> ModePalette {
+    ModePalette {
+        scheme: SchemeColors {
+            background: col(p.background),
+            surface: col(p.lighter_background),
+            surface_hover: col(p.selection),
+            surface_selected: col(p.selection),
+            border: col(p.muted),
+            text: col(p.foreground),
+            text_dim: col(p.muted),
+            accent: col(p.accent),
+            scrim: veiled(p.background),
+        },
+        status: default_preset().palette(mode).status.clone(),
+    }
+}
+
+/// Parse `#RRGGBB` / `#RRGGBBAA` (case-insensitive); anything else → `None`
+/// (a non-hex Omarchy value — like the rgba() lists the charset accepts —
+/// counts as absent for this adapter; every upstream theme uses hex).
+pub(crate) fn parse_hex(s: &str) -> Option<(u8, u8, u8, u8)> {
+    let hex = s.strip_prefix('#')?;
+    if hex.len() != 6 && hex.len() != 8 {
+        return None;
+    }
+    let byte = |span: &str| u8::from_str_radix(span, 16).ok();
+    let r = byte(&hex[0..2])?;
+    let g = byte(&hex[2..4])?;
+    let b = byte(&hex[4..6])?;
+    let a = if hex.len() == 8 {
+        byte(&hex[6..8])?
+    } else {
+        0xff
+    };
+    Some((r, g, b, a))
+}
+
+/// The token schema carries opaque colors — an explicit `#RRGGBBAA` alpha is
+/// accepted but dropped (the only translucency in the token set is the
+/// structural scrim veil).
+fn parse_hex3(s: &str) -> Option<(u8, u8, u8)> {
+    parse_hex(s).map(|(r, g, b, _)| (r, g, b))
+}
+
+/// Upstream catppuccin colors.toml, verbatim — the selftest fixture so the
+/// offscreen replay exercises the real upstream schema and the real state
+/// layout (`<XDG_STATE_HOME>/omarchy/current/theme/colors.toml`).
+pub(crate) const SELFTEST_FIXTURE: &str = concat!(
+    "mode = \"dark\"\n",
+    "\n",
+    "accent = \"#89b4fa\"\n",
+    "selection = \"#45475a\"\n",
+    "muted = \"#585b70\"\n",
+    "\n",
+    "background = \"#1e1e2e\"\n",
+    "dark_background = \"#161622\"\n",
+    "darker_background = \"#101019\"\n",
+    "lighter_background = \"#313244\"\n",
+    "\n",
+    "foreground = \"#cdd6f4\"\n",
+    "dark_foreground = \"#6c7086\"\n",
+    "light_foreground = \"#bac2de\"\n",
+    "bright_foreground = \"#cdd6f4\"\n",
+    "\n",
+    "red = \"#f38ba8\"\n",
+    "yellow = \"#f9e2af\"\n",
+    "orange = \"#f6b6ab\"\n",
+    "green = \"#a6e3a1\"\n",
+    "cyan = \"#94e2d5\"\n",
+    "blue = \"#89b4fa\"\n",
+    "magenta = \"#f5c2e7\"\n",
+    "brown = \"#7b5b55\"\n",
+    "\n",
+    "bright_red = \"#f38ba8\"\n",
+    "bright_yellow = \"#f9e2af\"\n",
+    "bright_green = \"#a6e3a1\"\n",
+    "bright_cyan = \"#94e2d5\"\n",
+    "bright_blue = \"#89b4fa\"\n",
+    "bright_magenta = \"#f5c2e7\"\n",
+);
+
+/// Upstream-schema latte fixture for the selftest watcher step: only the
+/// keys a modern light theme carries (subset chosen from upstream
+/// catppuccin-latte's real swatches; `color8` exercises the muted chain).
+pub(crate) const SELFTEST_FIXTURE_LIGHT: &str = concat!(
+    "mode = \"light\"\n",
+    "\n",
+    "accent = \"#1e66f5\"\n",
+    "selection = \"#ccd0da\"\n",
+    "muted = \"#acb0be\"\n",
+    "\n",
+    "background = \"#eff1f5\"\n",
+    "lighter_background = \"#dce0e8\"\n",
+    "\n",
+    "foreground = \"#4c4f69\"\n",
+    "\n",
+    "color8 = \"#9ca0b0\"\n",
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write_state(
+        name: &str,
+        toml: &str,
+        theme_name: Option<&str>,
+        light_mode: bool,
+    ) -> std::path::PathBuf {
+        // The REAL upstream state layout: <state>/omarchy/current/{theme/,
+        // theme.name}; light.mode lives in the theme dir (beside colors.toml).
+        let current = std::env::temp_dir()
+            .join(format!("rusty-hermes-theme-{name}"))
+            .join("omarchy/current");
+        let dir = current.join("theme");
+        let _ = fs::remove_dir_all(&current);
+        fs::create_dir_all(&dir).expect("fixture state dir");
+        fs::write(dir.join("colors.toml"), toml).expect("fixture toml");
+        if let Some(n) = theme_name {
+            fs::write(current.join("theme.name"), n).expect("fixture theme.name");
+        }
+        if light_mode {
+            fs::write(dir.join("light.mode"), "").expect("fixture light.mode");
+        }
+        dir
+    }
+
+    fn hex(c: &cxx_qt_lib::QColor) -> String {
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            (c.red_f().abs() * 255.0).round() as u8,
+            (c.green_f().abs() * 255.0).round() as u8,
+            (c.blue_f().abs() * 255.0).round() as u8
+        )
+    }
+
+    /// Upstream catppuccin colors.toml parses and maps onto the token schema.
+    #[test]
+    fn upstream_dark_theme_maps_to_tokens() {
+        let dir = write_state("catppuccin", SELFTEST_FIXTURE, Some("catppuccin"), false);
+        let theme = load(&dir).expect("upstream fixture resolves");
+        assert_eq!(theme.name, "catppuccin");
+        assert!(matches!(theme.mode, Mode::Dark));
+        let s = &theme.palette.scheme;
+        assert_eq!(hex(&s.background), "#1e1e2e");
+        assert_eq!(hex(&s.surface), "#313244", "surface = lighter_background");
+        assert_eq!(hex(&s.surface_hover), "#45475a", "hover = selection");
+        assert_eq!(hex(&s.surface_selected), "#45475a");
+        assert_eq!(hex(&s.border), "#585b70", "border = muted");
+        assert_eq!(hex(&s.text), "#cdd6f4");
+        assert_eq!(hex(&s.text_dim), "#585b70", "dim = muted");
+        assert_eq!(hex(&s.accent), "#89b4fa");
+        assert_eq!(hex(&s.scrim), "#1e1e2e", "scrim = background + veil alpha");
+    }
+
+    /// Status colors stay SEMANTIC under Omarchy — the DEFAULT preset's set,
+    /// never the omarchy scheme (card rule "never a clone" on status).
+    #[test]
+    fn status_colors_stay_semantic_under_omarchy() {
+        let dir = write_state("status", SELFTEST_FIXTURE, None, false);
+        let theme = load(&dir).expect("resolves");
+        let slate_pair = default_preset();
+        let slate_status = slate_pair.palette(Mode::Dark);
+        assert_eq!(
+            theme.palette.status.success, slate_status.status.success,
+            "dark slate success (#81d692) survives the omarchy adapter"
+        );
+        assert_ne!(
+            theme.palette.status.success, theme.palette.scheme.accent,
+            "status must not mirror the scheme accent color"
+        );
+    }
+
+    /// Upstream light theme: `mode = "light"` header drives the mode.
+    #[test]
+    fn latte_resolves_light() {
+        let toml = concat!(
+            "mode = \"light\"\n",
+            "accent = \"#1e66f5\"\n",
+            "selection = \"#ccd0da\"\n",
+            "muted = \"#acb0be\"\n",
+            "background = \"#eff1f5\"\n",
+            "lighter_background = \"#dce0e8\"\n",
+            "foreground = \"#4c4f69\"\n",
+            "color8 = \"#9ca0b0\"\n",
+        );
+        let dir = write_state("latte", toml, None, false);
+        let theme = load(&dir).expect("latte resolves");
+        assert!(matches!(theme.mode, Mode::Light));
+        let s = &theme.palette.scheme;
+        assert_eq!(hex(&s.background), "#eff1f5");
+        assert_eq!(hex(&s.surface), "#dce0e8");
+        assert_eq!(hex(&s.border), "#acb0be", "muted explicitly defined");
+        assert_eq!(hex(&s.text_dim), "#acb0be");
+        assert_eq!(hex(&s.accent), "#1e66f5");
+        // Light mode keeps the LIGHT slate status set (semantic pairs hold).
+        assert_eq!(
+            theme.palette.status.error,
+            default_preset().palette(Mode::Light).status.error,
+            "light slate status set under a light omarchy theme"
+        );
+    }
+
+    /// Mode precedence: `theme_type` (legacy) → `light.mode` file →
+    /// background luminance → dark, in that order.
+    #[test]
+    fn mode_fallback_cascade() {
+        let toml = "background = \"#eff1f5\"\naccent = \"#1e66f5\"\nforeground = \"#4c4f69\"\n";
+        // No mode key, light.mode file present → light.
+        let with_file = write_state("light-mode", toml, None, true);
+        let theme = load(&with_file).expect("resolves");
+        assert!(matches!(theme.mode, Mode::Light), "light.mode file wins");
+        // No mode key, no file, light background (239+241+245 = 725 > 382).
+        let bare = write_state("lum-light", toml, None, false);
+        assert!(matches!(load(&bare).expect("resolves").mode, Mode::Light));
+        // Dark background (sum 106) → dark without any declaration.
+        let dark_toml =
+            "background = \"#1e1e2e\"\naccent = \"#89b4fa\"\nforeground = \"#cdd6f4\"\n";
+        let bare_dark = write_state("lum-dark", dark_toml, None, false);
+        assert!(matches!(
+            load(&bare_dark).expect("resolves").mode,
+            Mode::Dark
+        ));
+        // Legacy theme_type key still honored.
+        let legacy = "theme_type = \"light\"\nbackground = \"#1e1e2e\"\naccent = \"#89b4fa\"\nforeground = \"#cdd6f4\"\n";
+        let legacy_dir = write_state("legacy-mode", legacy, None, false);
+        assert!(matches!(
+            load(&legacy_dir).expect("resolves").mode,
+            Mode::Light
+        ));
+    }
+
+    /// Legacy short names (bg/fg/…) fill the canonical keys.
+    #[test]
+    fn legacy_names_alias() {
+        let toml = "bg = \"#0f1416\"\nfg = \"#cdd6f4\"\naccent = \"#89b4fa\"\ncolor8 = \"#585b70\"\nselection = \"#252b2d\"\n";
+        let dir = write_state("legacy-names", toml, None, false);
+        let theme = load(&dir).expect("legacy palette resolves");
+        let s = &theme.palette.scheme;
+        assert_eq!(hex(&s.background), "#0f1416");
+        assert_eq!(hex(&s.text), "#cdd6f4");
+        assert_eq!(hex(&s.border), "#585b70");
+    }
+
+    /// Old ANSI-only palettes (pre colors.toml era) have no `accent` — they
+    /// fall back instead of producing a wrong palette.
+    #[test]
+    fn ansi_only_palette_falls_back() {
+        let toml = "color0 = \"#0f1416\"\ncolor7 = \"#cdd6f4\"\ncolor1 = \"#ff0000\"\n";
+        let dir = write_state("ansi-only", toml, None, false);
+        assert!(load(&dir).is_none(), "no accent → fallback to DEFAULT");
+    }
+
+    /// Charset outcasts are skipped, not fatal: a broken value makes the key
+    /// absent, an incomplete palette then falls back.
+    #[test]
+    fn charset_outcasts_and_quoted_comments() {
+        // Inline comment after a quoted value is ignored (upstream quoted
+        // extraction), so accent stays valid below:
+        let good = "accent = \"#89b4fa\" # upstream catppuccin blue\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\ncolor8 = \"#585b70\"\n";
+        let dir = write_state("comments", good, None, false);
+        let theme = load(&dir).expect("quoted inline comment ignored");
+        assert_eq!(hex(&theme.palette.scheme.accent), "#89b4fa");
+
+        // A `;` in the value is outside the upstream charset → skipped →
+        // accent missing → fallback (never a raw wrong color).
+        let outcast = "accent = \"#1;2c\"\nbackground = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\n";
+        let bad = write_state("outcast", outcast, None, false);
+        assert!(load(&bad).is_none(), "charset outcast key counts as absent");
+    }
+
+    /// Non-hex legal values (rgb()/rgba()/bare words) count as absent →
+    /// fallback rather than a wrong parse.
+    #[test]
+    fn non_hex_values_fall_back() {
+        let toml = "background = \"rgba(30, 30, 46, 0.9)\"\naccent = \"#89b4fa\"\nforeground = \"#cdd6f4\"\n";
+        let dir = write_state("nonhex", toml, None, false);
+        assert!(load(&dir).is_none());
+    }
+
+    /// Missing colors.toml entirely is just "not Omarchy" (the everyday case
+    /// on a non-Omarchy host — the fallback IS the live path there).
+    #[test]
+    fn missing_state_is_none() {
+        let dir = std::env::temp_dir().join("rusty-hermes-no-such-state");
+        assert!(load(&dir).is_none());
+    }
+
+    /// Derivations chain exactly like upstream when consumed keys are absent
+    /// (this theme defines only color8 — muted/selection derive from it).
+    #[test]
+    fn minimal_theme_derives_tiers() {
+        let toml = "background = \"#1e1e2e\"\nforeground = \"#cdd6f4\"\naccent = \"#89b4fa\"\ncolor8 = \"#585b70\"\n";
+        let dir = write_state("minimal", toml, None, false);
+        let theme = load(&dir).expect("minimal resolves");
+        let s = &theme.palette.scheme;
+        assert_eq!(hex(&s.border), "#585b70", "muted ← color8");
+        assert_eq!(hex(&s.surface_selected), "#585b70", "selection ← color8");
+        assert_eq!(hex(&s.surface), "#1e1e2e", "lighter ← color0 ← background");
+    }
+
+    // Upstream `mix_color` rounding is NOT in the ported subset: the
+    // cascade's shade derivations cover only chains `first()` can resolve;
+    // bright-*/brown/darker_background mixes are never consumed by the
+    // token map (see protocol-notes).
+
+    /// Hex grammar: 6/8 digits only, both cases, junk rejected.
+    #[test]
+    fn hex_grammar() {
+        assert_eq!(parse_hex("#1e1e2E"), Some((0x1e, 0x1e, 0x2e, 0xff)));
+        assert_eq!(parse_hex("#DEE3E5"), Some((0xde, 0xe3, 0xe5, 0xff)));
+        assert_eq!(parse_hex("#81d69280"), Some((0x81, 0xd6, 0x92, 0x80)));
+        assert_eq!(parse_hex("#12345"), None);
+        assert_eq!(parse_hex("rgb(10,20,30)"), None);
+        assert_eq!(parse_hex(""), None);
+        assert_eq!(parse_hex("#"), None);
+        assert_eq!(parse_hex("#zzzzzz"), None);
+    }
+}

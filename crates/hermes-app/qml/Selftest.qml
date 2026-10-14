@@ -181,6 +181,59 @@ Item {
             driver.expect(
                 shell.debugMatchAction(driver.keyF5, 0, "") === "",
                 "unbound keys match nothing")
+        },
+        // ── T10: the seeded Omarchy fixture applied ALREADY AT LOAD ──
+        function() {
+            driver.expect(Theme.themeSource === "omarchy:catppuccin",
+                          "seeded omarchy state applied at load", Theme.themeSource)
+            driver.expect(Theme.isDark === true, "mode key resolved dark",
+                          String(Theme.isDark))
+            driver.expect(driver.hexOf(Theme.colorBackground) === "#1e1e2e",
+                          "background from colors.toml",
+                          driver.hexOf(Theme.colorBackground))
+            driver.expect(driver.hexOf(Theme.colorSurface) === "#313244",
+                          "surface maps lighter_background",
+                          driver.hexOf(Theme.colorSurface))
+            driver.expect(driver.hexOf(Theme.colorAccent) === "#89b4fa",
+                          "accent from colors.toml", driver.hexOf(Theme.colorAccent))
+        },
+        // ── watcher + palette-swap: rewritten state file, real poll loop ──
+        function() {
+            Theme.debugLightFixture()
+            Theme.poll()
+            driver.expect(Theme.themeSource === "omarchy:latte",
+                          "poll picked up the rewritten state file", Theme.themeSource)
+            driver.expect(Theme.isDark === false, "light mode from the latte fixture",
+                          String(Theme.isDark))
+            driver.expect(driver.hexOf(Theme.colorBackground) === "#eff1f5",
+                          "palette-swap updated the dynamic property",
+                          driver.hexOf(Theme.colorBackground))
+            driver.expect(driver.hexOf(Theme.colorTextDim) === "#acb0be",
+                          "dim maps the muted/color8 chain",
+                          driver.hexOf(Theme.colorTextDim))
+        },
+        // ── fallback: forced DEFAULT preset (neutral slate, semantic status) ──
+        function() {
+            Theme.debugApplyDefault()
+            driver.expect(Theme.themeSource === "default",
+                          "graceful fallback applies the DEFAULT preset",
+                          Theme.themeSource)
+            driver.expect(driver.hexOf(Theme.colorBackground) === "#0f1416",
+                          "fallback background is the neutral slate dark",
+                          driver.hexOf(Theme.colorBackground))
+            driver.expect(driver.hexOf(Theme.colorSuccess) === "#81d692",
+                          "status stays semantic (DEFAULT set) under omarchy too",
+                          driver.hexOf(Theme.colorSuccess))
+        },
+        // ── re-resolve: back to the current state (dynamic properties again) ──
+        function() {
+            Theme.debugApplyCurrent()
+            driver.expect(Theme.themeSource === "omarchy:latte",
+                          "re-resolve re-applies the current host theme",
+                          Theme.themeSource)
+            driver.expect(driver.hexOf(Theme.colorBackground) === "#eff1f5",
+                          "palette-swap goes both directions",
+                          driver.hexOf(Theme.colorBackground))
         }
     ]
 
@@ -208,6 +261,16 @@ Item {
             var ch = text[i]
             shell.handleKey(ch.charCodeAt(0), 0, ch)
         }
+    }
+
+    // Render a QML color value type as #rrggbb (r/g/b/a are 0..1 floats).
+    // Plain JS math on the accessors — Qt.rgba/Qt.color constructors are
+    // banned outside theme code (the color-literal guard).
+    function hexOf(c) {
+        var n = function(v) {
+            return ("0" + Math.round(v * 255).toString(16)).slice(-2)
+        }
+        return "#" + n(c.r) + n(c.g) + n(c.b)
     }
 
     function runStep() {

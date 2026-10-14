@@ -1,33 +1,290 @@
-//! Theme tokens — every color/font/spacing/radius the QML UI may use
-//! (card T6; card T10's preset engine replaces/extends the palette later).
+//! Theme tokens + resolution engine (cards T6/T10).
 //!
-//! Color literals live ONLY in this file (AGENTS.md, mobile issue #622
-//! parity): QML sees tokens exclusively, consumed as the `Theme` QML
-//! singleton. The tokens are a Rust `#[qml_singleton]` because cxx-qt-build
-//! 0.10's generated qmldir has no QML-*file*-singleton support (traced in
-//! docs/protocol-notes.md, card T6); a Rust singleton object goes through
-//! Qt's standard `QML_SINGLETON` metatype registration instead.
+//! Every color the QML UI may use lives behind the `Theme` QML singleton;
+//! color literals live ONLY in this module (AGENTS.md, mobile issue #622
+//! parity). The engine follows card T10's design stance, recorded in
+//! docs/protocol-notes.md (omarchy-theme section):
 //!
-//! Numeric tokens follow mobile DESIGN.md's scale; the neutral dark palette
-//! below is a T6 placeholder (not an Omarchy clone — neutral, modern,
-//! Linux-first) that the preset engine of card T10 retunes.
+//! - The DEFAULT preset is the neutral, modern Linux-first palette ported
+//!   1:1 from mobile's Slate (`../mobile/.../theme/presets/DefaultScheme.kt`)
+//!   with its semantic `HermesStatusColors` (success/warning/error/info are
+//!   ALWAYS semantic tokens — never derived from any scheme, not even under
+//!   the Omarchy adapter).
+//! - When the host runs Omarchy, the adapter in [`omarchy`] reads the live
+//!   current-theme state (`<XDG_STATE_HOME>/omarchy/current/theme/colors.toml`,
+//!   the exact paths the upstream consumer binaries read) and maps it into
+//!   the same token schema — one upstream value per token, nothing invented,
+//!   graceful DEFAULT fallback on ANY failure.
+//! - A mtime/size poll (QML `Timer` → `Theme.poll()`) hot-reloads the
+//!   palette when the user switches their Omarchy theme. The resolver reads
+//!   the state dir through the standard `XDG_STATE_HOME` (or `$HOME/.local/
+//!   state`) — the selftest seeds that with an upstream-schema fixture.
+//!
+//! The numeric tokens (spacing/type/radius) follow mobile DESIGN.md's scale
+//! and never change at runtime (CONSTANT properties).
 
-use cxx_qt_lib::QColor;
+mod omarchy;
 
-// Spacing scale (mobile DESIGN.md Spacing.kt: xs/sm/md/lg).
+use core::pin::Pin;
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::{QColor, QString};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+// ── numeric scale (pinned by tests; mobile DESIGN.md Spacing/Shapes/Type) ──
+
 pub const SPACE_XS: i32 = 2;
 pub const SPACE_SM: i32 = 6;
 pub const SPACE_MD: i32 = 12;
 pub const SPACE_LG: i32 = 18;
 
-// Corner radii (mobile DESIGN.md Shapes.kt small/medium).
 pub const RADIUS_SM: i32 = 8;
 pub const RADIUS_MD: i32 = 12;
 
-// Type scale (mobile DESIGN.md Typography: metadata 12, default 14, titles 20).
 pub const FONT_SMALL: i32 = 12;
 pub const FONT_DEFAULT: i32 = 14;
 pub const FONT_HEADING: i32 = 20;
+
+/// The modal-scrim veil alpha baked into every preset's scrim token (T6's
+/// scrim behaviour carried over; the color behind is per-preset now).
+const SCRIM_ALPHA: f32 = 0.45;
+
+// ── token schema (the desktop equivalent of mobile's PaletteColors) ──
+
+/// Which mode a palette renders; every preset ships both.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    Dark,
+    Light,
+}
+
+#[derive(Clone)]
+pub(crate) struct SchemeColors {
+    pub background: QColor,
+    pub surface: QColor,
+    pub surface_hover: QColor,
+    pub surface_selected: QColor,
+    pub border: QColor,
+    pub text: QColor,
+    pub text_dim: QColor,
+    pub accent: QColor,
+    pub scrim: QColor,
+}
+
+/// Port of mobile `HermesStatusColors` (semantic model, `on*` on fills).
+#[derive(Clone)]
+pub(crate) struct StatusColors {
+    pub success: QColor,
+    pub success_container: QColor,
+    pub on_success: QColor,
+    pub warning: QColor,
+    pub warning_container: QColor,
+    pub on_warning: QColor,
+    pub error: QColor,
+    pub error_container: QColor,
+    pub on_error: QColor,
+    pub on_error_container: QColor,
+    pub info: QColor,
+    pub info_container: QColor,
+    pub on_info: QColor,
+    pub neutral: QColor,
+}
+
+#[derive(Clone)]
+pub(crate) struct ModePalette {
+    pub scheme: SchemeColors,
+    pub status: StatusColors,
+}
+
+/// The adapter's resolved Omarchy scheme (channel triples; `hex` forms).
+pub(crate) struct Palette {
+    pub background: (u8, u8, u8),
+    pub foreground: (u8, u8, u8),
+    pub accent: (u8, u8, u8),
+    pub muted: (u8, u8, u8),
+    pub selection: (u8, u8, u8),
+    pub lighter_background: (u8, u8, u8),
+}
+
+fn col(c: (u8, u8, u8)) -> QColor {
+    QColor::from_rgb(i32::from(c.0), i32::from(c.1), i32::from(c.2))
+}
+
+/// A color with the scrim veil alpha applied (only token that carries one).
+fn veiled(c: (u8, u8, u8)) -> QColor {
+    QColor::from_rgba_f(
+        f32::from(c.0) / 255.0,
+        f32::from(c.1) / 255.0,
+        f32::from(c.2) / 255.0,
+        SCRIM_ALPHA,
+    )
+}
+
+// ── DEFAULT preset: port of mobile Slate (presets/DefaultScheme.kt) ──
+
+/// The DEFAULT preset — neutral slate surfaces with teal accent notes, both
+/// modes, ported verbatim from mobile's `DefaultScheme.kt` swatches (values
+/// commented with their mobile names). Desktop token mapping:
+/// background=background, surface=surfaceContainer, surface_hover=
+/// surfaceContainerHigh, surface_selected=surfaceContainerHighest,
+/// border=outlineVariant, text=onBackground, text_dim=onSurfaceVariant,
+/// accent=primary, scrim=scrim slot at SCRIM_ALPHA. Status colors are the
+/// preset's own `HermesStatusColors` port (semantic, never scheme-derived).
+pub(crate) fn default_preset() -> ModePalettePair {
+    // Dark (Slate Dark — "bright" high-visibility accents on dark surfaces).
+    let dark = ModePalette {
+        scheme: SchemeColors {
+            background: col((0x0f, 0x14, 0x16)),       // SlateDarkBg0
+            surface: col((0x1b, 0x20, 0x22)),          // surfaceContainer = SlateDarkBg2
+            surface_hover: col((0x25, 0x2b, 0x2d)),    // surfaceContainerHigh = bg3
+            surface_selected: col((0x30, 0x36, 0x38)), // containerHighest = bg4
+            border: col((0x25, 0x2b, 0x2d)),           // outlineVariant = SlateDarkBg3
+            text: col((0xde, 0xe3, 0xe5)),             // onBackground = SlateDarkFg1
+            text_dim: col((0xbe, 0xc8, 0xca)),         // onSurfaceVariant = SlateDarkFg3
+            accent: col((0x80, 0xd5, 0xd2)),           // primary = SlateBrightTeal
+            scrim: veiled((0x0f, 0x14, 0x16)),         // scheme scrim slot (bg0)
+        },
+        status: StatusColors {
+            success: col((0x81, 0xd6, 0x92)),           // SlateBrightGreen
+            success_container: col((0x25, 0x2b, 0x2d)), // SlateDarkBg3
+            on_success: col((0x0f, 0x14, 0x16)),        // SlateDarkBg0
+            warning: col((0xec, 0xc2, 0x48)),           // SlateBrightYellow
+            warning_container: col((0x25, 0x2b, 0x2d)),
+            on_warning: col((0x0f, 0x14, 0x16)),
+            error: col((0xff, 0xb4, 0xab)), // SlateBrightRed
+            error_container: col((0x25, 0x2b, 0x2d)),
+            on_error: col((0x0f, 0x14, 0x16)),
+            on_error_container: col((0xff, 0xb4, 0xab)), // SlateBrightRed
+            info: col((0x8e, 0xce, 0xff)),               // SlateBrightInfo
+            info_container: col((0x25, 0x2b, 0x2d)),
+            on_info: col((0x0f, 0x14, 0x16)),
+            neutral: col((0x9e, 0x9e, 0x9e)), // mobile StatusGrey default
+        },
+    };
+
+    // Light (Slate Light — "faded" muted accents for light-surface contrast).
+    let light = ModePalette {
+        scheme: SchemeColors {
+            background: col((0xf5, 0xfa, 0xfc)),       // SlateLightBg0
+            surface: col((0xe9, 0xee, 0xf0)),          // surfaceContainer = SlateLightBg2
+            surface_hover: col((0xe3, 0xe8, 0xea)),    // surfaceContainerHigh = bg3
+            surface_selected: col((0xde, 0xe3, 0xe5)), // containerHighest = bg4
+            border: col((0xe3, 0xe8, 0xea)),           // outlineVariant = SlateLightBg3
+            text: col((0x17, 0x1c, 0x1e)),             // onBackground = SlateLightFg1
+            text_dim: col((0x3f, 0x48, 0x4a)),         // onSurfaceVariant = SlateLightFg3
+            accent: col((0x00, 0x6a, 0x68)),           // primary = SlateFadedTeal
+            scrim: veiled((0xf5, 0xfa, 0xfc)),         // scheme scrim slot (bg0)
+        },
+        status: StatusColors {
+            success: col((0x12, 0x6d, 0x2b)),           // SlateFadedGreen
+            success_container: col((0xe3, 0xe8, 0xea)), // SlateLightBg3
+            on_success: col((0xf5, 0xfa, 0xfc)),        // SlateLightBg0
+            warning: col((0x72, 0x5c, 0x00)),           // SlateFadedYellow
+            warning_container: col((0xe3, 0xe8, 0xea)),
+            on_warning: col((0xf5, 0xfa, 0xfc)),
+            error: col((0xba, 0x1a, 0x1a)), // SlateFadedRed
+            error_container: col((0xe3, 0xe8, 0xea)),
+            on_error: col((0xf5, 0xfa, 0xfc)),
+            on_error_container: col((0xba, 0x1a, 0x1a)), // SlateFadedRed
+            info: col((0x00, 0x63, 0x93)),               // SlateFadedInfo
+            info_container: col((0xe3, 0xe8, 0xea)),
+            on_info: col((0xf5, 0xfa, 0xfc)),
+            neutral: col((0x9e, 0x9e, 0x9e)), // mobile StatusGrey default
+        },
+    };
+
+    ModePalettePair { dark, light }
+}
+
+pub(crate) struct ModePalettePair {
+    pub dark: ModePalette,
+    pub light: ModePalette,
+}
+
+impl ModePalettePair {
+    pub(crate) fn palette(&self, mode: Mode) -> &ModePalette {
+        match mode {
+            Mode::Dark => &self.dark,
+            Mode::Light => &self.light,
+        }
+    }
+}
+
+// ── resolution (adapter → fallback) ──
+
+/// What the resolver produced: the palette to render plus where it came from.
+pub(crate) struct Resolution {
+    pub palette: ModePalette,
+    pub source: String,
+    pub is_dark: bool,
+}
+
+/// The Omarchy current-theme state dir: `<XDG_STATE_HOME>/omarchy/current/
+/// theme` (state root defaults to `$HOME/.local/state` — the exact paths the
+/// upstream `omarchy-theme-*` binaries read; missing HOME degrades to a
+/// relative path that cannot exist, i.e. the DEFAULT fallback).
+pub(crate) fn omarchy_state_dir() -> PathBuf {
+    let root = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(|home| PathBuf::from(home).join(".local/state"))
+                .unwrap_or_default()
+        });
+    root.join("omarchy/current/theme")
+}
+
+/// Default-mode override for TESTS AND DEBUGGING ONLY (`RUSTY_HERMES_THEME=
+/// light|dark`): how the DEFAULT preset renders when there is no Omarchy
+/// state (or it fails). An active Omarchy theme always decides its own mode.
+fn default_mode() -> Mode {
+    match std::env::var("RUSTY_HERMES_THEME").as_deref() {
+        Ok("light") => Mode::Light,
+        _ => Mode::Dark,
+    }
+}
+
+/// Resolve a theme against an explicit state dir (`None` = force the
+/// DEFAULT preset — the tests and the selftest fallback probe use this).
+pub(crate) fn resolve(dir: Option<&Path>, default_mode: Mode) -> Resolution {
+    if let Some(path) = dir
+        && let Some(theme) = omarchy::load(path)
+    {
+        return Resolution {
+            palette: theme.palette,
+            source: format!("omarchy:{}", theme.name),
+            is_dark: matches!(theme.mode, Mode::Dark),
+        };
+    }
+    let pair = default_preset();
+    Resolution {
+        palette: pair.palette(default_mode).clone(),
+        source: String::from("default"),
+        is_dark: matches!(default_mode, Mode::Dark),
+    }
+}
+
+/// The production resolution: the host's live Omarchy state, else DEFAULT.
+pub(crate) fn resolve_current() -> Resolution {
+    resolve(Some(&omarchy_state_dir()), default_mode())
+}
+
+/// Selftest only: point `XDG_STATE_HOME` at a fresh state dir holding an
+/// upstream-schema Omarchy fixture (real catppuccin swatches + the real
+/// `theme.name` sibling) so the offscreen replay exercises the adapter path.
+pub fn seed_selftest_state() {
+    let dir = std::env::temp_dir().join("rusty-hermes-selftest-state");
+    let theme_dir = dir.join("omarchy/current/theme");
+    let _ = fs::create_dir_all(&theme_dir);
+    fs::write(theme_dir.join("colors.toml"), omarchy::SELFTEST_FIXTURE)
+        .expect("selftest fixture colors.toml");
+    fs::write(dir.join("omarchy/current/theme.name"), "catppuccin")
+        .expect("selftest fixture theme.name");
+    // SAFETY: single-threaded startup, before any Qt object reads the env.
+    unsafe { std::env::set_var("XDG_STATE_HOME", &dir) };
+}
+
+// ── QML singleton bridge ──
 
 #[cxx_qt::bridge]
 pub mod qobject {
@@ -35,54 +292,177 @@ pub mod qobject {
         include!("cxx-qt-lib/qcolor.h");
         /// A Qt Gui color value.
         type QColor = cxx_qt_lib::QColor;
+        include!("cxx-qt-lib/qstring.h");
+        /// A Qt Core UTF-16 string.
+        type QString = cxx_qt_lib::QString;
     }
 
     extern "RustQt" {
-        /// Theme tokens exposed to QML as the `Theme` singleton. All tokens
-        /// are CONSTANT (never change at runtime): card T10's preset engine
-        /// will make them dynamic properties instead when it lands.
+        /// Theme tokens exposed to QML as the `Theme` singleton. Every color
+        /// re-resolves when the host's Omarchy theme switches: the shared
+        /// `paletteChanged` NOTIFY (T7's single-explicit-signal pattern)
+        /// makes ALL bindings re-read; the numeric tokens never change
+        /// (CONSTANT, no notify needed).
         #[qobject]
         #[qml_element]
         #[qml_singleton]
-        // ── colors (the ONLY color literals in the repo live behind these) ──
-        #[qproperty(QColor, color_background, cxx_name = "colorBackground", READ, CONSTANT)]
-        #[qproperty(QColor, color_surface, cxx_name = "colorSurface", READ, CONSTANT)]
+        // ── scheme (the ONLY color literals live in this module) ──
+        #[qproperty(QColor, color_background, cxx_name = "colorBackground", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_surface, cxx_name = "colorSurface", READ, NOTIFY = palette_changed)]
         #[qproperty(
             QColor,
             color_surface_hover,
             cxx_name = "colorSurfaceHover",
             READ,
-            CONSTANT
+            NOTIFY = palette_changed
         )]
         #[qproperty(
             QColor,
             color_surface_selected,
             cxx_name = "colorSurfaceSelected",
             READ,
-            CONSTANT
+            NOTIFY = palette_changed
         )]
-        #[qproperty(QColor, color_border, cxx_name = "colorBorder", READ, CONSTANT)]
-        #[qproperty(QColor, color_text, cxx_name = "colorText", READ, CONSTANT)]
-        #[qproperty(QColor, color_text_dim, cxx_name = "colorTextDim", READ, CONSTANT)]
-        #[qproperty(QColor, color_accent, cxx_name = "colorAccent", READ, CONSTANT)]
-        #[qproperty(QColor, color_scrim, cxx_name = "colorScrim", READ, CONSTANT)]
-        // ── type scale ──
+        #[qproperty(QColor, color_border, cxx_name = "colorBorder", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_text, cxx_name = "colorText", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_text_dim, cxx_name = "colorTextDim", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_accent, cxx_name = "colorAccent", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_scrim, cxx_name = "colorScrim", READ, NOTIFY = palette_changed)]
+        // ── semantic status (never scheme-derived, card rule) ──
+        #[qproperty(QColor, color_success, cxx_name = "colorSuccess", READ, NOTIFY = palette_changed)]
+        #[qproperty(
+            QColor,
+            color_success_container,
+            cxx_name = "colorSuccessContainer",
+            READ,
+            NOTIFY = palette_changed
+        )]
+        #[qproperty(QColor, color_on_success, cxx_name = "colorOnSuccess", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_warning, cxx_name = "colorWarning", READ, NOTIFY = palette_changed)]
+        #[qproperty(
+            QColor,
+            color_warning_container,
+            cxx_name = "colorWarningContainer",
+            READ,
+            NOTIFY = palette_changed
+        )]
+        #[qproperty(QColor, color_on_warning, cxx_name = "colorOnWarning", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_error, cxx_name = "colorError", READ, NOTIFY = palette_changed)]
+        #[qproperty(
+            QColor,
+            color_error_container,
+            cxx_name = "colorErrorContainer",
+            READ,
+            NOTIFY = palette_changed
+        )]
+        #[qproperty(QColor, color_on_error, cxx_name = "colorOnError", READ, NOTIFY = palette_changed)]
+        #[qproperty(
+            QColor,
+            color_on_error_container,
+            cxx_name = "colorOnErrorContainer",
+            READ,
+            NOTIFY = palette_changed
+        )]
+        #[qproperty(QColor, color_info, cxx_name = "colorInfo", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_info_container, cxx_name = "colorInfoContainer", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_on_info, cxx_name = "colorOnInfo", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_neutral, cxx_name = "colorNeutral", READ, NOTIFY = palette_changed)]
+        // ── numeric scale (CONSTANT — never change) ──
         #[qproperty(i32, font_small, cxx_name = "fontSmall", READ, CONSTANT)]
         #[qproperty(i32, font_default, cxx_name = "fontDefault", READ, CONSTANT)]
         #[qproperty(i32, font_heading, cxx_name = "fontHeading", READ, CONSTANT)]
-        // ── spacing scale ──
         #[qproperty(i32, space_xs, cxx_name = "spaceXs", READ, CONSTANT)]
         #[qproperty(i32, space_sm, cxx_name = "spaceSm", READ, CONSTANT)]
         #[qproperty(i32, space_md, cxx_name = "spaceMd", READ, CONSTANT)]
         #[qproperty(i32, space_lg, cxx_name = "spaceLg", READ, CONSTANT)]
-        // ── radii ──
         #[qproperty(i32, radius_sm, cxx_name = "radiusSm", READ, CONSTANT)]
         #[qproperty(i32, radius_md, cxx_name = "radiusMd", READ, CONSTANT)]
+        // ── resolution state (what is currently applied) ──
+        #[qproperty(QString, theme_source, cxx_name = "themeSource", READ, NOTIFY = palette_changed)]
+        #[qproperty(bool, is_dark, cxx_name = "isDark", READ, NOTIFY = palette_changed)]
         type Theme = super::ThemeRust;
+
+        /// Shared property-change notification for the resolved palette.
+        #[qsignal]
+        #[cxx_name = "paletteChanged"]
+        fn palette_changed(self: Pin<&mut Self>);
+
+        /// Watcher tick: re-stat the Omarchy state files and re-resolve when
+        /// either changed (main.qml's 2 s Timer; keep Qt on the GUI thread).
+        #[qinvokable]
+        fn poll(self: Pin<&mut Self>);
+
+        /// Selftest probe (T6 debugMatchAction precedent): force the DEFAULT
+        /// preset regardless of host state — the fallback path.
+        #[qinvokable]
+        #[cxx_name = "debugApplyDefault"]
+        fn debug_apply_default(self: Pin<&mut Self>);
+
+        /// Selftest probe: rewrite the seeded state fixture to the light
+        /// upstream theme so a following `poll()` exercises the REAL
+        /// watcher loop (stat change → re-resolve → notify).
+        #[qinvokable]
+        #[cxx_name = "debugLightFixture"]
+        fn debug_light_fixture(self: Pin<&mut Self>);
+
+        /// Selftest probe: re-resolve from the current host state dir.
+        #[qinvokable]
+        #[cxx_name = "debugApplyCurrent"]
+        fn debug_apply_current(self: Pin<&mut Self>);
     }
 }
 
-/// Rust state behind the `Theme` QML singleton — pure constant tokens.
+/// File stamp pair for the watcher (mtime+size of one state file).
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    mtime: (i64, u32),
+    size: u64,
+}
+
+impl Stamp {
+    fn of(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        let mtime = meta
+            .modified()
+            .ok()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        Some(Stamp {
+            mtime: (mtime.as_secs() as i64, mtime.subsec_nanos()),
+            size: meta.len(),
+        })
+    }
+}
+
+/// mtime+size watcher over the two Omarchy state files. Poll-only by design
+/// (no inotify dep): theme state changes only when a user switches themes.
+struct WatchState {
+    dir: PathBuf,
+    colors: Option<Stamp>,
+    name: Option<Stamp>,
+}
+
+impl WatchState {
+    fn fresh(dir: PathBuf) -> Self {
+        let colors = Stamp::of(&dir.join("colors.toml"));
+        let name = Stamp::of(&dir.parent().unwrap_or(&dir).join("theme.name"));
+        Self { dir, colors, name }
+    }
+
+    /// Re-stat both files; true when anything changed since last time
+    /// (first call settles the cache without reporting a false change).
+    fn refresh(&mut self) -> bool {
+        let colors = Stamp::of(&self.dir.join("colors.toml"));
+        let name = Stamp::of(&self.dir.parent().unwrap_or(&self.dir).join("theme.name"));
+        let changed = self.colors != colors || self.name != name;
+        self.colors = colors;
+        self.name = name;
+        changed
+    }
+}
+
+/// Rust state behind the `Theme` QML singleton — resolved tokens + watcher.
+/// Field names mirror the Q_PROPERTY declarations (property storage).
 pub struct ThemeRust {
     color_background: QColor,
     color_surface: QColor,
@@ -93,6 +473,20 @@ pub struct ThemeRust {
     color_text_dim: QColor,
     color_accent: QColor,
     color_scrim: QColor,
+    color_success: QColor,
+    color_success_container: QColor,
+    color_on_success: QColor,
+    color_warning: QColor,
+    color_warning_container: QColor,
+    color_on_warning: QColor,
+    color_error: QColor,
+    color_error_container: QColor,
+    color_on_error: QColor,
+    color_on_error_container: QColor,
+    color_info: QColor,
+    color_info_container: QColor,
+    color_on_info: QColor,
+    color_neutral: QColor,
     font_small: i32,
     font_default: i32,
     font_heading: i32,
@@ -102,22 +496,48 @@ pub struct ThemeRust {
     space_lg: i32,
     radius_sm: i32,
     radius_md: i32,
+    theme_source: QString,
+    is_dark: bool,
+    watch: WatchState,
 }
 
 impl Default for ThemeRust {
     fn default() -> Self {
-        // Neutral dark palette: low-chrome surfaces, one restrained accent.
-        // All literals live HERE; QML references names only.
+        let resolution = resolve_current();
+        let mut theme = Self::from_resolution(&resolution);
+        theme.watch = WatchState::fresh(omarchy_state_dir());
+        theme
+    }
+}
+
+impl ThemeRust {
+    fn from_resolution(resolution: &Resolution) -> Self {
+        let s = &resolution.palette.scheme;
+        let status = &resolution.palette.status;
         Self {
-            color_background: QColor::from_rgb(0x1b, 0x1e, 0x24),
-            color_surface: QColor::from_rgb(0x23, 0x28, 0x30),
-            color_surface_hover: QColor::from_rgb(0x2b, 0x31, 0x3a),
-            color_surface_selected: QColor::from_rgb(0x33, 0x3a, 0x45),
-            color_border: QColor::from_rgb(0x3a, 0x41, 0x50),
-            color_text: QColor::from_rgb(0xe8, 0xea, 0xed),
-            color_text_dim: QColor::from_rgb(0x9a, 0xa4, 0xb2),
-            color_accent: QColor::from_rgb(0x5a, 0xa2, 0xff),
-            color_scrim: QColor::from_rgba_f(0.0, 0.0, 0.0, 0.45),
+            color_background: s.background.clone(),
+            color_surface: s.surface.clone(),
+            color_surface_hover: s.surface_hover.clone(),
+            color_surface_selected: s.surface_selected.clone(),
+            color_border: s.border.clone(),
+            color_text: s.text.clone(),
+            color_text_dim: s.text_dim.clone(),
+            color_accent: s.accent.clone(),
+            color_scrim: s.scrim.clone(),
+            color_success: status.success.clone(),
+            color_success_container: status.success_container.clone(),
+            color_on_success: status.on_success.clone(),
+            color_warning: status.warning.clone(),
+            color_warning_container: status.warning_container.clone(),
+            color_on_warning: status.on_warning.clone(),
+            color_error: status.error.clone(),
+            color_error_container: status.error_container.clone(),
+            color_on_error: status.on_error.clone(),
+            color_on_error_container: status.on_error_container.clone(),
+            color_info: status.info.clone(),
+            color_info_container: status.info_container.clone(),
+            color_on_info: status.on_info.clone(),
+            color_neutral: status.neutral.clone(),
             font_small: FONT_SMALL,
             font_default: FONT_DEFAULT,
             font_heading: FONT_HEADING,
@@ -127,13 +547,115 @@ impl Default for ThemeRust {
             space_lg: SPACE_LG,
             radius_sm: RADIUS_SM,
             radius_md: RADIUS_MD,
+            theme_source: QString::from(resolution.source.as_str()),
+            is_dark: resolution.is_dark,
+            watch: WatchState {
+                dir: PathBuf::new(),
+                colors: None,
+                name: None,
+            },
         }
+    }
+
+    /// Copy a resolution onto the property storage (GUI thread).
+    fn apply(&mut self, resolution: &Resolution) {
+        let next = Self::from_resolution(resolution);
+        self.color_background = next.color_background;
+        self.color_surface = next.color_surface;
+        self.color_surface_hover = next.color_surface_hover;
+        self.color_surface_selected = next.color_surface_selected;
+        self.color_border = next.color_border;
+        self.color_text = next.color_text;
+        self.color_text_dim = next.color_text_dim;
+        self.color_accent = next.color_accent;
+        self.color_scrim = next.color_scrim;
+        self.color_success = next.color_success;
+        self.color_success_container = next.color_success_container;
+        self.color_on_success = next.color_on_success;
+        self.color_warning = next.color_warning;
+        self.color_warning_container = next.color_warning_container;
+        self.color_on_warning = next.color_on_warning;
+        self.color_error = next.color_error;
+        self.color_error_container = next.color_error_container;
+        self.color_on_error = next.color_on_error;
+        self.color_on_error_container = next.color_on_error_container;
+        self.color_info = next.color_info;
+        self.color_info_container = next.color_info_container;
+        self.color_on_info = next.color_on_info;
+        self.color_neutral = next.color_neutral;
+        self.theme_source = next.theme_source;
+        self.is_dark = next.is_dark;
+    }
+}
+
+impl qobject::Theme {
+    /// Mutate the Rust state in one borrow (T7's pattern; plain data is Unpin).
+    fn rust_set(mut self: Pin<&mut Self>, f: impl FnOnce(&mut ThemeRust)) {
+        f(self.as_mut().rust_mut().get_mut());
+    }
+
+    /// Watcher tick (2 s Timer in main.qml; selftest calls it directly too).
+    pub fn poll(mut self: Pin<&mut Self>) {
+        let mut changed = false;
+        self.as_mut().rust_set(|rust| {
+            if rust.watch.refresh() {
+                changed = true;
+                let resolution = resolve(Some(&rust.watch.dir.clone()), default_mode());
+                rust.apply(&resolution);
+            }
+        });
+        if changed {
+            self.as_mut().palette_changed();
+        }
+    }
+
+    pub fn debug_apply_default(mut self: Pin<&mut Self>) {
+        let resolution = resolve(None, default_mode());
+        self.as_mut().rust_set(|rust| rust.apply(&resolution));
+        self.as_mut().palette_changed();
+    }
+
+    pub fn debug_light_fixture(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_set(|rust| {
+            fs::write(
+                rust.watch.dir.join("colors.toml"),
+                omarchy::SELFTEST_FIXTURE_LIGHT,
+            )
+            .expect("selftest light fixture colors.toml");
+            // theme.name lives in the PARENT (omarchy/current/), upstream
+            // layout — the reader resolves it from the theme dir's parent.
+            fs::write(
+                rust.watch
+                    .dir
+                    .parent()
+                    .unwrap_or(&rust.watch.dir)
+                    .join("theme.name"),
+                "latte",
+            )
+            .expect("selftest light fixture theme.name");
+        });
+    }
+
+    pub fn debug_apply_current(mut self: Pin<&mut Self>) {
+        let dir = self.as_ref().rust().watch.dir.clone();
+        let resolution = resolve(Some(&dir), default_mode());
+        self.as_mut().rust_set(|rust| rust.apply(&resolution));
+        self.as_mut().palette_changed();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn hex(c: &QColor) -> String {
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            (c.red_f().abs() * 255.0).round() as u8,
+            (c.green_f().abs() * 255.0).round() as u8,
+            (c.blue_f().abs() * 255.0).round() as u8
+        )
+    }
 
     /// Pins the mobile DESIGN.md scale this port commits to.
     #[test]
@@ -143,19 +665,151 @@ mod tests {
         assert_eq!((FONT_SMALL, FONT_DEFAULT, FONT_HEADING), (12, 14, 20));
     }
 
-    /// The singleton's default is constructible without a running Qt app
-    /// (QColor is a plain value type) and carries the pinned numeric tokens.
+    /// The DEFAULT preset = the mobile Slate port, both modes; values from
+    /// mobile presets/DefaultScheme.kt verbatim.
     #[test]
-    fn defaults_carry_the_scale() {
-        let t = ThemeRust::default();
-        assert_eq!(t.space_xs, SPACE_XS);
-        assert_eq!(t.space_sm, SPACE_SM);
-        assert_eq!(t.space_md, SPACE_MD);
-        assert_eq!(t.space_lg, SPACE_LG);
-        assert_eq!(t.radius_sm, RADIUS_SM);
-        assert_eq!(t.radius_md, RADIUS_MD);
-        assert_eq!(t.font_small, FONT_SMALL);
-        assert_eq!(t.font_default, FONT_DEFAULT);
-        assert_eq!(t.font_heading, FONT_HEADING);
+    fn default_is_the_mobile_slate_port() {
+        let pair = default_preset();
+        let dark = &pair.dark.scheme;
+        assert_eq!(hex(&dark.background), "#0f1416", "SlateDarkBg0");
+        assert_eq!(hex(&dark.surface), "#1b2022", "surfaceContainer");
+        assert_eq!(hex(&dark.surface_hover), "#252b2d", "surfaceContainerHigh");
+        assert_eq!(
+            hex(&dark.surface_selected),
+            "#303638",
+            "surfaceContainerHighest"
+        );
+        assert_eq!(hex(&dark.border), "#252b2d", "outlineVariant");
+        assert_eq!(hex(&dark.text), "#dee3e5", "onBackground fg1");
+        assert_eq!(hex(&dark.text_dim), "#bec8ca", "onSurfaceVariant fg3");
+        assert_eq!(hex(&dark.accent), "#80d5d2", "SlateBrightTeal");
+
+        let light = &pair.light.scheme;
+        assert_eq!(hex(&light.background), "#f5fafc", "SlateLightBg0");
+        assert_eq!(hex(&light.surface), "#e9eef0");
+        assert_eq!(hex(&light.surface_hover), "#e3e8ea");
+        assert_eq!(hex(&light.surface_selected), "#dee3e5");
+        assert_eq!(hex(&light.border), "#e3e8ea");
+        assert_eq!(hex(&light.text), "#171c1e", "SlateLightFg1");
+        assert_eq!(hex(&light.text_dim), "#3f484a", "SlateLightFg3");
+        assert_eq!(hex(&light.accent), "#006a68", "SlateFadedTeal");
+    }
+
+    /// The status sets are the mobile HermesStatusColors port, per mode.
+    #[test]
+    fn default_status_sets_are_the_mobile_port() {
+        let pair = default_preset();
+        assert_eq!(
+            hex(&pair.dark.status.success),
+            "#81d692",
+            "SlateBrightGreen"
+        );
+        assert_eq!(
+            hex(&pair.dark.status.warning),
+            "#ecc248",
+            "SlateBrightYellow"
+        );
+        assert_eq!(hex(&pair.dark.status.error), "#ffb4ab", "SlateBrightRed");
+        assert_eq!(hex(&pair.dark.status.error_container), "#252b2d", "bg3");
+        assert_eq!(hex(&pair.dark.status.on_error), "#0f1416", "bg0");
+        assert_eq!(hex(&pair.dark.status.on_error_container), "#ffb4ab");
+        assert_eq!(hex(&pair.dark.status.info), "#8eceff", "SlateBrightInfo");
+        assert_eq!(
+            hex(&pair.light.status.success),
+            "#126d2b",
+            "SlateFadedGreen"
+        );
+        assert_eq!(
+            hex(&pair.light.status.warning),
+            "#725c00",
+            "SlateFadedYellow"
+        );
+        assert_eq!(hex(&pair.light.status.error), "#ba1a1a", "SlateFadedRed");
+        assert_eq!(hex(&pair.light.status.info), "#006393", "SlateFadedInfo");
+        assert_eq!(hex(&pair.light.status.neutral), "#9e9e9e", "StatusGrey");
+    }
+
+    /// The scrim carries the veil alpha (T6 behavior carried into the token).
+    /// QColor quantizes channels to 16 bits — allow that precision.
+    #[test]
+    fn scrim_carries_the_veil_alpha() {
+        let pair = default_preset();
+        assert!((pair.dark.scheme.scrim.alpha_f() - SCRIM_ALPHA).abs() < 1e-3);
+        assert_eq!(
+            hex(&pair.dark.scheme.scrim),
+            hex(&pair.dark.scheme.background),
+            "scrim color = the scheme scrim slot (bg0 for slate)"
+        );
+    }
+
+    /// `resolve(None)` forces the DEFAULT preset (fallback path), for the
+    /// requested mode, marked with the generic source.
+    #[test]
+    fn resolve_none_is_the_default_preset() {
+        let resolution = resolve(None, Mode::Dark);
+        assert_eq!(resolution.source, "default");
+        assert!(resolution.is_dark);
+        assert_eq!(hex(&resolution.palette.scheme.background), "#0f1416");
+        let light = resolve(None, Mode::Light);
+        assert!(!light.is_dark);
+        assert_eq!(hex(&light.palette.scheme.background), "#f5fafc");
+        assert_ne!(
+            light.palette.status.error,
+            resolve(None, Mode::Dark).palette.status.error,
+            "modes keep their own status sets"
+        );
+    }
+
+    /// The watcher reports a created/removed state file, but not an
+    /// unchanged second stat (poll discipline).
+    #[test]
+    fn watch_detects_state_appearance() {
+        let dir = std::env::temp_dir().join(format!("rusty-hermes-watch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("watch fixture dir");
+        let mut watch = WatchState {
+            dir: dir.clone(),
+            colors: None,
+            name: None,
+        };
+
+        assert!(!watch.refresh(), "first refresh settles the cache");
+        fs::write(dir.join("colors.toml"), omarchy::SELFTEST_FIXTURE).expect("fixture");
+        assert!(watch.refresh(), "a created colors.toml is a change");
+        assert!(!watch.refresh(), "unchanged files are not re-reported");
+        fs::remove_file(dir.join("colors.toml")).expect("fixture gone");
+        assert!(watch.refresh(), "a removed colors.toml is a change");
+    }
+
+    /// The THEME state dir resolves from XDG_STATE_HOME (the selftest seam);
+    /// this only checks the layout of the returned path, never the env
+    /// value of THIS machine (parallel tests must not touch it).
+    #[test]
+    fn state_dir_layout_is_omarchy_current_theme() {
+        let dir = omarchy_state_dir();
+        assert_eq!(
+            dir.file_name().and_then(|f| f.to_str()),
+            Some("theme"),
+            "current theme dir …/omarchy/current/theme"
+        );
+        assert_eq!(
+            dir.parent()
+                .and_then(|p| p.file_name())
+                .and_then(|f| f.to_str()),
+            Some("current")
+        );
+    }
+
+    /// from_resolution applies everything the singleton exposes.
+    #[test]
+    fn from_resolution_populates_the_singleton_fields() {
+        let resolution = resolve(None, Mode::Light);
+        let theme = ThemeRust::from_resolution(&resolution);
+        assert_eq!(hex(&theme.color_background), "#f5fafc");
+        assert_eq!(hex(&theme.color_error), "#ba1a1a");
+        assert!(!theme.is_dark);
+        assert_eq!(theme.theme_source.to_string(), "default");
+        assert_eq!(theme.space_md, SPACE_MD);
+        assert_eq!(theme.font_default, FONT_DEFAULT);
     }
 }

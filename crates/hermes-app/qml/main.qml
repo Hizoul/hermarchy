@@ -38,6 +38,18 @@ ApplicationWindow {
         onTriggered: app.pumpEvents()
     }
 
+    // Card-T10 theme watcher: re-stat the Omarchy state files every 2 s and
+    // re-resolve when they changed (one paletteChanged emission re-reads
+    // every token binding). Offscreen selftest drives swaps through the
+    // debug invokables instead — the seeded fixture state must not be
+    // racy against the replay.
+    Timer {
+        interval: 2000
+        running: !shell.selftest
+        repeat: true
+        onTriggered: Theme.poll()
+    }
+
     // Key sink: raw key events reach here from any focused item that does
     // not consume them (bubble), or directly while the shell root holds
     // focus. Consumed events must be marked accepted so nothing else acts.
