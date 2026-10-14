@@ -39,8 +39,8 @@ use std::time::Duration;
 use hermes_proto::rest::RestError;
 use hermes_proto::ws::{CallbackSource, Credential, CredentialError, WsAuthParam};
 use hermes_proto::{
-    ConnectionStatus, CredentialSource, RestClient, ServerEndpoint, StaticTokenSource, TicketSource,
-    WsClient, WsConfig,
+    ConnectionStatus, CredentialSource, RestClient, ServerEndpoint, StaticTokenSource,
+    TicketSource, WsClient, WsConfig,
 };
 
 const HANDSHAKE_WAIT: Duration = Duration::from_secs(20);
