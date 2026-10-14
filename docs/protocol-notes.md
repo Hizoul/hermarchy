@@ -1476,3 +1476,106 @@ gateway's own `tui_gateway/methods_session.py` + `tui_gateway/server.py`
   snapshot) inside the engine; SessionSmoke.qml drives search/open through
   bridge invokables and asserts parallel-array bridge state; the store stays
   None (hermetic — sockets off, config-dir untouched).
+
+## Processes panel (E1.3 — chat-attached port, decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `data/model/ProcessInfo.kt`,
+`ui/chat/ChatProcessesDelegate.kt`, `data/ws/contract/ProcessStop.kt`,
+`ui/chat/components/SubagentInspectionSheet.kt` (`ProcessInspectionCard` +
+`formatProcessUptime`), `ui/chat/SlashCommandDispatcher.kt` (`/stop` →
+`SlashResult.Stop`), `ui/chat/ChatViewModel.kt`
+(`stopSessionAndProcesses` 4999-5034, `killBackgroundProcess`/
+`refreshBackgroundProcesses` 5119-5126), `ui/chat/ChatScreen.kt`
+(`BACKGROUND_PROCESS_POLL_MS` + sheet entry) and
+`ui/chat/components/TaskProgressChip.kt` (the mobile open affordance).
+One bullet per fact.
+
+- **Model ground truth is mobile `ProcessInfo.kt` field-for-field**
+  (carried verbatim by E1.1's `ProcessEntry`): a row's `session_id` is the
+  STABLE PROCESS id — the value `process.kill.process_id` carries (doc:
+  "Stable process id used by process.kill as process_id"), NOT the owning
+  session; `process.list` is addressed to the OWNING session.
+- **Title derivation** (mobile `ProcessInfo.title`): the command's FIRST
+  line, trimmed, fallback `"background process"` when the command is absent
+  or blank; the wire `command` itself = first 200 chars of the command line.
+- **Mobile keeps only RUNNING rows** (`ChatProcessesDelegate.refresh`:
+  `filter { it.isRunning }`, `isRunning` = `status != "exited"` — finished
+  entries drop out on the next snapshot). **Desktop delta (card Display
+  spec)**: the E1.3 panel keeps exited rows — status plus the
+  `exit_code` — and adds the expanded `output_tail` view (last 4000
+  chars). Mobile's UI never renders `output_tail` (model-only field) or the
+  `session_scoped` cue; the panel renders the "possibly-forgotten" cue
+  (ProcessInfo doc: "a possibly-forgotten long-lived process") per the card
+  ("if the desktop panel can carry it" — QML can).
+- **Subtitle + uptime** (mobile `ProcessInspectionCard.subtitle` /
+  `formatProcessUptime`): `"pid <n>` · `<uptime>` · `<cwd>` joined with
+  `" · "`, only the parts the gateway reported; uptime text — `Ns` under a
+  minute, `Nm Ms` under an hour, `Nh Mm` past. Desktop appends
+  `" · exit <code>"` on exited rows (unreachable on mobile: exited rows are
+  filtered out).
+- **Suppress + fail-soft** (`ChatProcessesDelegate` companion): list + kill
+  are sent with `suppressErrorEvent = true`; failures keep the last list
+  (refresh catch logs and keeps; kill catch logs and ALWAYS re-syncs via
+  the finally-refresh). Desktop mirrors this with the T5 client's
+  `call_with_options(..., suppress_error_event = true)`: a failed
+  list/kill/stop keeps the last panel state — there is NO error surface for
+  process ops (mobile parity; log-only on mobile).
+- **Kill flow** (delegate `kill`): one in-flight kill at a time
+  (`killingProcessId != null` guard) with an in-row spinner, completion →
+  `refresh(sessionId)` — the "kill → ack → re-sync" ordering. **Desktop
+  delta**: the serial chat engine cannot pump a mid-op marker (the pump
+  only sees post-op snapshots — T8 pump precedent), so there is no killing
+  spinner; the single-kill guarantee falls out of the serial op handling
+  and the kill→refresh ordering is kept as the op's tail.
+- **The gateway has NO push event for process start/exit** (delegate doc),
+  so mobile polls every `BACKGROUND_PROCESS_POLL_MS` = 5 s while the chat
+  screen is visible. **Locked desktop decision**: no cadence — explicit
+  triggers only (panel open, `storedId` change, kill/stop-completion
+  refresh, `background.complete`); a panel open across a session switch
+  with none of those may show a stale list until the next trigger
+  (recorded; mobile's visible-screen poll is intentionally not ported).
+- **`/stop` = interrupt + `process.stop` `{}`** (mobile
+  `ChatViewModel.stopSessionAndProcesses`): the interrupt goes through the
+  same composer-Stop path, then `process.stop` with the PARAMS OBJECT `{}`
+  (`ProcessStop.kt`: "the backend call is global" — no `session_id`), the
+  result read as `killed ?: 0`, landing as a system message with the exact
+  copy `"Stopped N background processes."` (N=0 →
+  `"No background processes to stop."`, failure →
+  `"Could not stop background processes: <error>"`). **Desktop deltas**: no
+  slash dispatcher exists (T8 has none) — the panel's Stop-all button IS
+  the `/stop` affordance and carries the full semantics; the outcome
+  notice PERSISTS (the desktop reducer's notice rows always persist;
+  mobile's `addSystemMessage` defaults to the non-persisted, transient
+  path).
+- **`background.complete`** (mobile `WsEvent.kt:448-456` — "scheduled/
+  background job finished", #527, surfaced as a snackbar): the desktop
+  re-classifies it in `parse_gateway_event` (it was in the recorded MVP
+  "ignored" subset) as the event-driven re-list trigger — no transcript
+  row, no snackbar (mobile's snackbar is not ported, recorded here); the
+  seq watermark advances like every classified event.
+- **Timeouts**: list/kill ride the 30 s fast-RPC timeout (the
+  `prompt.submit` shape); `process.stop` rides 120 s — mobile parity
+  (`HermesWsClient.REQUEST_TIMEOUT_MS`, the `call()` default), it may stop
+  many processes server-side.
+- **Panel shape**: mobile = the progress chip opens
+  `SubagentInspectionSheet` (header "Background processes", row cards with
+  kill `ToolButton`s, kill → `killTarget` CONFIRM DIALOG —
+  "Kill process?" / `Stop "<title>"? This cannot be undone.` / Kill).
+  Desktop: a right-anchored Drawer attached to ChatScreen (the card allows
+  sheet-or-side-list; the drawer chrome is the desktop-native shape), rows
+  from the panel's OWN parallel QStringList properties (procIds/procTitles/
+  procStatuses/procDetails/procTails/procScoped — never the transcript row
+  vectors), row click expands the tail box, per-row kill after the confirm
+  dialog (mobile parity — one click must not kill a process), Stop-all in
+  the footer; every control Tab-navigable; NO shortcut-registry entries
+  (T6/T8 rule for new chat actions).
+- **Fixture registry (tests + smoke)**: `start_fixture` seeds a canned
+  three-row registry (two running + one pre-exited, one `session_scoped`);
+  canned kill flips the row to exited (`exit 143`), canned stop flips every
+  running row (`killed` = the running count) — and canned results flow
+  through the SAME decode→apply path as the live wire. Fixture ops record
+  `(method, params)` in the engine's fixture-op log so the
+  fixture-channel-unit tests AND the offscreen smoke prove the exact wire
+  shapes (`process.list {"session_id":…}`, `process.kill {"process_id":…,
+  "session_id":…}`, `process.stop {}`) with no sockets (T8 fixture
+  discipline: fixture mode is deliberately transport-free).
