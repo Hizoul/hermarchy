@@ -1009,6 +1009,44 @@ specifically `bin/omarchy-theme-color`, `bin/omarchy-theme-current`,
   ONLY in theme code; `scripts/check-color-literals.sh`'s exempt site widens
   from `src/theme.rs` to `src/theme/` (the fixture hexes the parser tests pin
   are also literals-in-theme-code).
+- **Adapter subset (post-implementation note).** Only `background`,
+  `foreground`, `accent`, `muted`, `selection`, `lighter_background` +
+  `color0/color7` ANSI fallbacks and the `dark_foreground` chain-fill are
+  resolved/derived; upstream's `mix_color` derivations (bright_* accents,
+  brown, dark/darker_background shades, cursor, selection_foreground) are
+  NOT ported — nothing in the token map consumes them. Non-hex but
+  charset-legal values (rgb()/rgba() lists, gradient angles, bare words)
+  count as ABSENT for this adapter → neutral fallback; all upstream themes
+  use hex. An explicit `#RRGGBBAA` alpha is accepted but dropped (the only
+  token-level translucency is the structural scrim veil). Old ANSI-only
+  palettes fall back too (no `accent` key — the modern colors.toml consumer
+  contract requires it).
+- **cxx-qt 0.10: QML method names are case-sensitive and NOT auto-camelCased
+  without an explicit `cxx_name`** (traced: cxx-qt-gen 0.10
+  `naming/name.rs` — "the identifier is used for the part not specified
+  explicitly"; no default auto_case). Caught LIVE: T6's `nav_to` invokable
+  had no `cxx_name`, NavRail.qml calls `shell.navTo(...)` — offscreen probe
+  error "Property 'navTo' … is not a function"; mouse-visible path was
+  silently broken (the T6 replay only drove `handleKey`). Fixed with
+  `#[cxx_name = "navTo"]` (shell.rs); future invokables: always give the
+  QML-facing `cxx_name`.
+- **cxx-qt-build 0.10: bridge rust files must sit in ONE directory** (panic
+  "Only one directory is supported per QmlModule", QTBUG-93443): the theme
+  bridge lives in `src/theme.rs` with the adapter as the sibling-dir
+  submodule `src/theme/omarchy.rs` (plain Rust, no bridge).
+- **T10 selftest results** (first green run, 2026-10-14): smoke exit 0 —
+  50/50 replay checks: the 34 T6 shell checks + 16 new — the seeded fixture
+  (upstream catppuccin schema, real `<XDG_STATE_HOME>/omarchy/current/theme`
+  layout) applied AT LOAD; watcher `poll()` picked up a mid-run rewrite to
+  the latte light fixture (mtimes changed → re-resolve → one
+  `paletteChanged` → QML re-read); forced DEFAULT fallback applied the
+  neutral slate dark; status colors stayed the DEFAULT preset's semantic set
+  under the omarchy scheme; re-resolve swapped back; numeric scale
+  unchanged. Unit suite: 40 in hermes-app (theme + shell + shortcuts), 202
+  workspace-wide, clippy --all-targets -D warnings clean. Offscreen cannot
+  simulate: a REAL running Omarchy session (this host runs GNOME — no omarchy
+  state), so "applies the host palette on a desktop" remains verified only
+  at the adapter/resolver level until this binary runs on an Omarchy box.
 
 ## Chat streaming UI + persistence (card T8 — decisions before code)
 
