@@ -34,8 +34,14 @@ pub struct Screen {
 }
 
 pub const SCREENS: [Screen; 2] = [
-    Screen { id: "chat", label: "Chat" },
-    Screen { id: "connect", label: "Connect" },
+    Screen {
+        id: "chat",
+        label: "Chat",
+    },
+    Screen {
+        id: "connect",
+        label: "Connect",
+    },
 ];
 
 // Qt int constants mirrored from Qt 6 (cxx-qt-lib 0.10 has no QKeySequence
@@ -84,13 +90,21 @@ pub struct KeyCombo {
 impl KeyCombo {
     /// Strict combo: requires `mods`, rejects any other relevant modifier.
     pub const fn key(key: i32, mods: i32) -> Self {
-        Self { key, mods, alt_text: None }
+        Self {
+            key,
+            mods,
+            alt_text: None,
+        }
     }
 
     /// Lenient text combo: matches the key code OR the printable text with
     /// Ctrl/Alt/Meta absent; Shift unrestricted (needed for `?`).
     pub const fn text(key: i32, alt_text: &'static str) -> Self {
-        Self { key, mods: 0, alt_text: Some(alt_text) }
+        Self {
+            key,
+            mods: 0,
+            alt_text: Some(alt_text),
+        }
     }
 }
 
@@ -134,8 +148,10 @@ const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
 const KEYS_CTRL_Q: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Q'), CTRL)];
 const KEYS_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, 0)];
 const KEYS_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_DOWN, 0)];
-const KEYS_COMMIT: [KeyCombo; 2] =
-    [KeyCombo::key(qt::KEY_RETURN, 0), KeyCombo::key(qt::KEY_ENTER, 0)];
+const KEYS_COMMIT: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_RETURN, 0),
+    KeyCombo::key(qt::KEY_ENTER, 0),
+];
 const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
 const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
@@ -250,9 +266,7 @@ pub struct MatchCtx<'a> {
 pub fn is_edit_char(ev: &KeyEvent) -> bool {
     let mut chars = ev.text.chars();
     let single = matches!((chars.next(), chars.next()), (Some(_), None));
-    single
-        && ev.text.chars().all(|c| !c.is_control())
-        && ev.mods & qt::FORBIDDEN_EDIT_MODS == 0
+    single && ev.text.chars().all(|c| !c.is_control()) && ev.mods & qt::FORBIDDEN_EDIT_MODS == 0
 }
 
 /// Is this event a palette query edit erasing the last character?
@@ -300,7 +314,10 @@ pub fn dispatch(ctx: &MatchCtx, ev: &KeyEvent) -> Option<&'static ShortcutAction
 /// `Always`, `Main` and `Screen(current)` scopes. `Palette`-scope bindings
 /// (the palette-internal Up/Down/Enter/Esc) are never listed.
 pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
-    let ctx = MatchCtx { palette_open: false, current_screen };
+    let ctx = MatchCtx {
+        palette_open: false,
+        current_screen,
+    };
     registry()
         .iter()
         .filter(|a| {
@@ -377,11 +394,17 @@ mod tests {
     }
 
     fn ctx(screen: &str) -> MatchCtx<'_> {
-        MatchCtx { palette_open: false, current_screen: screen }
+        MatchCtx {
+            palette_open: false,
+            current_screen: screen,
+        }
     }
 
     fn ctx_open(screen: &str) -> MatchCtx<'_> {
-        MatchCtx { palette_open: true, current_screen: screen }
+        MatchCtx {
+            palette_open: true,
+            current_screen: screen,
+        }
     }
 
     #[test]
@@ -439,10 +462,20 @@ mod tests {
         assert!(dispatch(&ctx("connect"), &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")).is_some());
         // ...but not while it is open
         assert!(
-            dispatch(&ctx_open("connect"), &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")).is_none()
+            dispatch(
+                &ctx_open("connect"),
+                &ev(qt::key_ascii(b'1'), qt::MOD_CTRL, "1")
+            )
+            .is_none()
         );
         // quit stays available over the palette
-        assert!(dispatch(&ctx_open("chat"), &ev(qt::key_ascii(b'Q'), qt::MOD_CTRL, "q")).is_some());
+        assert!(
+            dispatch(
+                &ctx_open("chat"),
+                &ev(qt::key_ascii(b'Q'), qt::MOD_CTRL, "q")
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -500,7 +533,10 @@ mod tests {
         };
         assert_eq!(ids("conn"), vec!["nav.connect"]);
         assert_eq!(ids("ch"), vec!["nav.chat", "chat.focus_composer"]);
-        assert_eq!(ids("na"), vec!["nav.chat", "nav.connect", "app.open_palette"]);
+        assert_eq!(
+            ids("na"),
+            vec!["nav.chat", "nav.connect", "app.open_palette"]
+        );
         assert_eq!(ids("zzz"), Vec::<&'static str>::new());
         // partial typing narrows deterministically
         let n = ids("n");
