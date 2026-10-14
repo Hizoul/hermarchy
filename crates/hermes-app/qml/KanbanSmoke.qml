@@ -23,6 +23,15 @@
 // 7. collapse toggles are engine state (no REST trip: refresh_seq moves
 //    by 0 while the visible cards change);
 // 8. nudge bursts coalesce into exactly one dispatcher nudge.
+// 9. E2.5 drill-in task detail (steps 18+): the canned blocked card t_k5
+//    pushes the REAL KanbanTaskDetail page — the block question leads,
+//    the comment POST rides the exact {body, author} wire, Answer&unblock
+//    sends the exact {"status":"ready"} PATCH field-for-field with the
+//    comment, the board re-snapshots and exactly one dispatcher nudge
+//    arms, the gate sets render per status (blocked/ready/todo/running/
+//    done) with Complete demanding the summary dialog and Block/Archive
+//    the confirm, the empty/illegal local moves never reach the wire,
+//    the worker-log tail loads, and pop returns to the intact board.
 import QtQuick
 import QtQuick.Controls
 
@@ -78,6 +87,7 @@ ApplicationWindow {
     property int lastSeq: 0
     property int baselineReloads: 0
     property int stableTicks: 0
+    property int answerNudges: 0
 
     Timer {
         id: driver
@@ -353,6 +363,259 @@ ApplicationWindow {
                 return
             check(kanban.fixtureNudges === 2,
                   "the next nudge fired after its window", kanban.fixtureNudges)
+            root.step = 18
+            return
+        }
+        case 18: {
+            // ── E2.5: the board card affordance pushes the drill-in detail
+            // (the REAL KanbanTaskDetail page opens its own task) ──
+            pageLoader.item.openTaskDetail("t_k5")
+            root.step = 19
+            return
+        }
+        case 19: {
+            if (pageLoader.item.drillDepth !== 2
+                    || kanban.detailTaskId !== "t_k5"
+                    || kanban.detailTitle.length === 0)
+                return
+            check(kanban.detailTitle === "Blocked card"
+                  && kanban.detailStatus === "blocked"
+                  && kanban.detailAssignee === "ops"
+                  && kanban.detailPriority === "3",
+                  "the drill-in opens the typed detail (meta renders)",
+                  kanban.detailTitle + "/" + kanban.detailStatus)
+            check(kanban.detailQuestion ===
+                  "Which schema should the store use - v1 or v2?",
+                  "the block_reason LEADS (newest reasoned block wins)",
+                  kanban.detailQuestion)
+            check(kanban.detailBlockKind === "needs_input"
+                  && kanban.detailRecurrences === "2",
+                  "the block-kind chips render current while blocked",
+                  kanban.detailBlockKind + "/" + kanban.detailRecurrences)
+            check(kanban.detailActionLabels.join(",") ===
+                  "Triage,Unblock,Complete,Archive",
+                  "the blocked gate set hides every illegal action",
+                  kanban.detailActionLabels.join(","))
+            check(kanban.detailActionNeedsConfirm.join(",") ===
+                  "false,false,true,true"
+                  && kanban.detailActionNeedsSummary.join(",") ===
+                  "false,false,true,false",
+                  "the gate flags carry the dialog rules",
+                  kanban.detailActionNeedsConfirm.join(",") + "/"
+                  + kanban.detailActionNeedsSummary.join(","))
+            check(kanban.detailEventLabels.indexOf("Blocked") >= 0
+                  && kanban.detailEventLabels.join("|")
+                         .indexOf("Unblocked") >= 0,
+                  "the timeline renders blocked + the past unblocked",
+                  kanban.detailEventLabels.join("|"))
+            check(kanban.detailEventDetails.join("|")
+                          .indexOf("Which schema should the store use") >= 0,
+                  "the reasoned block carries the question detail",
+                  kanban.detailEventDetails.join("|"))
+            root.step = 20
+        }
+        case 20: {
+            // ── the worker-log expander: deferred fetch through the op ──
+            kanban.loadTaskLog()
+            root.step = 21
+            return
+        }
+        case 21: {
+            if (kanban.detailLog.length === 0)
+                return
+            check(kanban.detailLog.indexOf("loop: tick") > 0
+                  && kanban.detailLogHint.indexOf("truncated") > 0
+                  && kanban.detailLogState.indexOf("truncated=true") > 0,
+                  "the worker-log tail loads (truncated header noted)",
+                  kanban.detailLogState)
+            root.step = 22
+        }
+        case 22: {
+            // ── comment submit: EXACT wire shape, no board trip ──
+            root.lastSeq = kanban.refreshSeq
+            root.baselineReloads = kanban.fixtureReloads
+            kanban.submitComment("the answer rides a comment")
+            root.step = 23
+            return
+        }
+        case 23: {
+            if (kanban.detailCommentWire.length === 0)
+                return
+            check(kanban.detailCommentWire ===
+                  '{"author":"desktop","body":"the answer rides a comment"}',
+                  "the comment POST rides the exact {body, author} wire",
+                  kanban.detailCommentWire)
+            root.stableTicks = 0
+            root.step = 24
+        }
+        case 24: {
+            if (kanban.refreshSeq !== root.lastSeq) {
+                check(false, "a comment must NOT reload the board",
+                      root.lastSeq + " -> " + kanban.refreshSeq)
+                root.step = 25
+                return
+            }
+            root.stableTicks++
+            if (root.stableTicks < 5)
+                return
+            check(kanban.fixtureReloads === root.baselineReloads
+                  && kanban.detailCommentAuthors.lastIndexOf("desktop")
+                     === kanban.detailCommentAuthors.length - 1,
+                  "the comment re-fetches the detail only (row rides in)",
+                  kanban.detailCommentAuthors.join("|"))
+            root.step = 25
+        }
+        case 25: {
+            // ── page-level dialog gates: no wire either way ──
+            const page = pageLoader.item.detailPage
+            page.pressAction("Complete")
+            check(page.summaryOpen,
+                  "Complete demands the summary dialog (blank never PATCHes)")
+            page.summaryOpen = false
+            page.pressAction("Archive")
+            check(page.confirmAction === "Archive",
+                  "Archive demands the confirm dialog", page.confirmAction)
+            page.confirmAction = ""
+            // An illegal local move from a stale binding: engine-refused,
+            // nothing on the wire, everything left as-is.
+            kanban.applyAction("Ready", "")
+            root.step = 26
+            return
+        }
+        case 26: {
+            if (kanban.detailError.indexOf("not offered") < 0)
+                return
+            check(kanban.detailActionWire.length === 0
+                  && kanban.detailStatus === "blocked"
+                  && kanban.detailActionLabels.join(",") ===
+                  "Triage,Unblock,Complete,Archive",
+                  "the local gate refused the illegal move BEFORE the wire",
+                  kanban.detailError)
+            root.step = 27
+            return
+        }
+        case 27: {
+            // ── the needs_input ANSWER: comment + UNBLOCK pair ──
+            root.lastSeq = kanban.refreshSeq
+            root.answerNudges = kanban.fixtureNudges
+            kanban.applyAnswer("The store keeps the typed v1 client.")
+            root.step = 28
+            return
+        }
+        case 28: {
+            if (kanban.detailStatus !== "ready")
+                return
+            check(kanban.detailCommentWire ===
+                  '{"author":"desktop","body":"The store keeps the typed v1 client."}'
+                  && kanban.detailActionWire === '{"status":"ready"}',
+                  "Answer&unblock sends the comment then the EXACT unblock PATCH",
+                  kanban.detailCommentWire + " -> " + kanban.detailActionWire)
+            check(kanban.refreshSeq === root.lastSeq + 1,
+                  "the action re-snapshots the board exactly once",
+                  root.lastSeq + " -> " + kanban.refreshSeq)
+            root.step = 29
+            return
+        }
+        case 29: {
+            if (kanban.fixtureNudges < root.answerNudges + 1)
+                return
+            check(kanban.fixtureNudges === root.answerNudges + 1,
+                  "the freed task arms exactly one dispatcher nudge",
+                  kanban.fixtureNudges)
+            root.step = 30
+            return
+        }
+        case 30: {
+            // ── the board moved the card; the detail shows the next set ──
+            const k5 = root.cardIndex("t_k5")
+            if (k5 === -1)
+                return
+            check(kanban.cardStatuses[k5] === "READY",
+                  "the board re-snapshot moved the unblocked card to ready",
+                  kanban.cardStatuses[k5])
+            check(kanban.detailActionLabels.join(",") ===
+                  "Triage,Block,Complete,Archive"
+                  && kanban.detailActionLabels.indexOf("Unblock") < 0,
+                  "the ready gate set replaced the blocked one",
+                  kanban.detailActionLabels.join(","))
+            check(kanban.detailEventLabels.lastIndexOf("Unblocked (Ready)")
+                  === kanban.detailEventLabels.length - 1,
+                  "the unblock event renders the suffixed landing status",
+                  kanban.detailEventLabels.join("|"))
+            root.step = 31
+            return
+        }
+        case 31: {
+            // ── Complete WITH the summary (result = summary, same string) ──
+            root.lastSeq = kanban.refreshSeq
+            root.answerNudges = kanban.fixtureNudges
+            kanban.applyAction("Complete", "the detail surface landed")
+            root.step = 32
+            return
+        }
+        case 32: {
+            if (kanban.detailStatus !== "done")
+                return
+            check(kanban.detailActionWire ===
+                  '{"status":"done","result":"the detail surface landed","summary":"the detail surface landed"}',
+                  "the completion PATCH rides status+summary+result (same string)",
+                  kanban.detailActionWire)
+            check(kanban.refreshSeq === root.lastSeq + 1
+                  && kanban.detailActionLabels.join(",") ===
+                  "Triage,Ready,Archive",
+                  "the done gate set renders after completion",
+                  kanban.detailActionLabels.join(","))
+            root.step = 33
+            return
+        }
+        case 33: {
+            if (kanban.fixtureNudges < root.answerNudges + 1)
+                return
+            check(kanban.fixtureNudges === root.answerNudges + 1,
+                  "the completion arms its own single nudge",
+                  kanban.fixtureNudges)
+            root.step = 34
+            return
+        }
+        case 34: {
+            // ── Esc/Back pops to the intact board ──
+            pageLoader.item.popDetail()
+            root.step = 35
+            return
+        }
+        case 35: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(kanban.detailOpen === false
+                  && kanban.detailTaskId.length === 0,
+                  "popping closes the detail state back to the board")
+            const k5 = root.cardIndex("t_k5")
+            check(k5 !== -1 && root.cardIndex("t_k1") !== -1
+                  && kanban.cardIds.length === 6,
+                  "the board survived the drill-in round trip",
+                  kanban.cardIds.join(","))
+            // ── the todo + running gate sets (engine fetch, no push) ──
+            kanban.openTask("t_k1")
+            root.step = 36
+            return
+        }
+        case 36: {
+            if (kanban.detailTaskId !== "t_k1" || kanban.detailBusy)
+                return
+            check(kanban.detailActionLabels.join(",") === "Triage,Ready,Archive",
+                  "the todo gate set renders",
+                  kanban.detailActionLabels.join(","))
+            kanban.openTask("t_k4")
+            root.step = 37
+            return
+        }
+        case 37: {
+            if (kanban.detailTaskId !== "t_k4" || kanban.detailBusy)
+                return
+            check(kanban.detailActionLabels.join(",") ===
+                  "Triage,Ready,Block,Complete,Archive",
+                  "the running gate set renders (dispatcher moves stay hidden)",
+                  kanban.detailActionLabels.join(","))
             root.finish()
             return
         }
@@ -372,7 +635,13 @@ ApplicationWindow {
         interval: 20000
         running: true
         onTriggered: {
-            root.report.push("FAIL watchdog timeout — the kanban smoke never finished (step " + root.step + ")")
+            root.failures++
+            root.report.push(
+                "FAIL watchdog timeout — the kanban smoke never finished (step "
+                + root.step + ") — depth=" + pageLoader.item.drillDepth
+                + " dbusy=" + pageLoader.item.drillBusy
+                + " id=" + kanban.detailTaskId + " busy=" + kanban.detailBusy
+                + " status=" + kanban.detailStatus + " seq=" + kanban.refreshSeq)
             root.finish()
         }
     }

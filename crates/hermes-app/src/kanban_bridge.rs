@@ -241,6 +241,187 @@ pub mod qobject {
             READ,
             NOTIFY = kanban_changed
         )]
+        // ── E2.5 task detail (the drill-in page; "" members hide) ──
+        #[qproperty(bool, detail_open, cxx_name = "detailOpen", READ, NOTIFY = kanban_changed)]
+        #[qproperty(bool, detail_busy, cxx_name = "detailBusy", READ, NOTIFY = kanban_changed)]
+        #[qproperty(
+            QString,
+            detail_task_id,
+            cxx_name = "detailTaskId",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_title,
+            cxx_name = "detailTitle",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(QString, detail_body, cxx_name = "detailBody", READ, NOTIFY = kanban_changed)]
+        #[qproperty(
+            QString,
+            detail_status,
+            cxx_name = "detailStatus",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_status_slot,
+            cxx_name = "detailStatusSlot",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_assignee,
+            cxx_name = "detailAssignee",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_priority,
+            cxx_name = "detailPriority",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(QString, detail_links, cxx_name = "detailLinks", READ, NOTIFY = kanban_changed)]
+        #[qproperty(
+            QString,
+            detail_summary,
+            cxx_name = "detailSummary",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_result,
+            cxx_name = "detailResult",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_block_kind,
+            cxx_name = "detailBlockKind",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_recurrences,
+            cxx_name = "detailRecurrences",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_question,
+            cxx_name = "detailQuestion",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_failure,
+            cxx_name = "detailFailure",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_error,
+            cxx_name = "detailError",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // Comment/event rows: parallel vectors (comment authors+bodies,
+        // event labels+details). Mobile comments/events render author/body
+        // and label/detail rows only.
+        #[qproperty(
+            QStringList,
+            detail_comment_authors,
+            cxx_name = "detailCommentAuthors",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            detail_comment_bodies,
+            cxx_name = "detailCommentBodies",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            detail_event_labels,
+            cxx_name = "detailEventLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            detail_event_details,
+            cxx_name = "detailEventDetails",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // The exposed actions for the DETAIL status (= the QML button
+        // truth; parallel label + needsConfirm/needsSummary flags).
+        #[qproperty(
+            QStringList,
+            detail_action_labels,
+            cxx_name = "detailActionLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            detail_action_needs_confirm,
+            cxx_name = "detailActionNeedsConfirm",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            detail_action_needs_summary,
+            cxx_name = "detailActionNeedsSummary",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(QString, detail_log, cxx_name = "detailLog", READ, NOTIFY = kanban_changed)]
+        #[qproperty(
+            QString,
+            detail_log_state,
+            cxx_name = "detailLogState",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_log_hint,
+            cxx_name = "detailLogHint",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // Fixture-only wire introspection ("" in real mode; E2.3
+        // save_wire pattern).
+        #[qproperty(
+            QString,
+            detail_action_wire,
+            cxx_name = "detailActionWire",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            detail_comment_wire,
+            cxx_name = "detailCommentWire",
+            READ,
+            NOTIFY = kanban_changed
+        )]
         #[qproperty(
             i32,
             fixture_reloads,
@@ -322,6 +503,41 @@ pub mod qobject {
         #[cxx_name = "debugClose1008"]
         fn debug_close_1008(self: Pin<&mut Self>);
 
+        /// ── E2.5 task detail + actions ──
+        /// Open the drill-in detail (typed `get_task`, engine-own truth).
+        #[qinvokable]
+        #[cxx_name = "openTask"]
+        fn open_task(self: Pin<&mut Self>, task_id: &QString);
+
+        /// Pop the drill-in page (the board snapshot is untouched).
+        #[qinvokable]
+        #[cxx_name = "closeDetail"]
+        fn close_detail(self: Pin<&mut Self>);
+
+        /// The composer submit: comment POST, then detail re-fetch (no
+        /// board reload, no nudge — mobile addComment parity).
+        #[qinvokable]
+        #[cxx_name = "submitComment"]
+        fn submit_comment(self: Pin<&mut Self>, text: &QString);
+
+        /// The FIRST-CLASS needs-input answer: comment POST then UNBLOCK
+        /// (`{"status": "ready"}`), then board re-snapshot + detail
+        /// re-fetch + nudge.
+        #[qinvokable]
+        #[cxx_name = "applyAnswer"]
+        fn apply_answer(self: Pin<&mut Self>, text: &QString);
+
+        /// A detail action button by ENGINE label; `summary` rides ONLY
+        /// the Complete action (the dialog enforces non-blank).
+        #[qinvokable]
+        #[cxx_name = "applyAction"]
+        fn apply_action(self: Pin<&mut Self>, action: &QString, summary: &QString);
+
+        /// The log expander's deferred fetch (one tail per open).
+        #[qinvokable]
+        #[cxx_name = "loadTaskLog"]
+        fn load_task_log(self: Pin<&mut Self>);
+
         /// Drive one backstop tick NOW (the real task ticks every 60 s;
         /// the smoke drives the same handler deterministically).
         #[qinvokable]
@@ -376,6 +592,35 @@ pub struct KanbanRust {
     fixture_reloads: i32,
     fixture_nudges: i32,
     fixture_events: i32,
+    detail_open: bool,
+    detail_busy: bool,
+    detail_task_id: QString,
+    detail_title: QString,
+    detail_body: QString,
+    detail_status: QString,
+    detail_status_slot: QString,
+    detail_assignee: QString,
+    detail_priority: QString,
+    detail_links: QString,
+    detail_summary: QString,
+    detail_result: QString,
+    detail_block_kind: QString,
+    detail_recurrences: QString,
+    detail_question: QString,
+    detail_failure: QString,
+    detail_error: QString,
+    detail_comment_authors: QStringList,
+    detail_comment_bodies: QStringList,
+    detail_event_labels: QStringList,
+    detail_event_details: QStringList,
+    detail_action_labels: QStringList,
+    detail_action_needs_confirm: QStringList,
+    detail_action_needs_summary: QStringList,
+    detail_log: QString,
+    detail_log_state: QString,
+    detail_log_hint: QString,
+    detail_action_wire: QString,
+    detail_comment_wire: QString,
     kanbansmoke: bool,
     /// Owned kanban engine (tokio sidecar + mpsc snapshot endpoint).
     engine: KanbanEngine,
@@ -427,6 +672,35 @@ impl KanbanRust {
             fixture_reloads: 0,
             fixture_nudges: 0,
             fixture_events: 0,
+            detail_open: false,
+            detail_busy: false,
+            detail_task_id: QString::default(),
+            detail_title: QString::default(),
+            detail_body: QString::default(),
+            detail_status: QString::default(),
+            detail_status_slot: QString::default(),
+            detail_assignee: QString::default(),
+            detail_priority: QString::default(),
+            detail_links: QString::default(),
+            detail_summary: QString::default(),
+            detail_result: QString::default(),
+            detail_block_kind: QString::default(),
+            detail_recurrences: QString::default(),
+            detail_question: QString::default(),
+            detail_failure: QString::default(),
+            detail_error: QString::default(),
+            detail_comment_authors: QStringList::default(),
+            detail_comment_bodies: QStringList::default(),
+            detail_event_labels: QStringList::default(),
+            detail_event_details: QStringList::default(),
+            detail_action_labels: QStringList::default(),
+            detail_action_needs_confirm: QStringList::default(),
+            detail_action_needs_summary: QStringList::default(),
+            detail_log: QString::default(),
+            detail_log_state: QString::default(),
+            detail_log_hint: QString::default(),
+            detail_action_wire: QString::default(),
+            detail_comment_wire: QString::default(),
             kanbansmoke: std::env::args().any(|arg| arg == "--kanbansmoke"),
             engine,
             engine_rx,
@@ -501,6 +775,58 @@ impl qobject::Kanban {
             rust.fixture_reloads = i32::try_from(snapshot.fixture_reloads).unwrap_or(i32::MAX);
             rust.fixture_nudges = i32::try_from(snapshot.fixture_nudges).unwrap_or(i32::MAX);
             rust.fixture_events = i32::try_from(snapshot.fixture_events_seen).unwrap_or(i32::MAX);
+            rust.detail_open = snapshot.detail_open;
+            rust.detail_busy = snapshot.detail_busy;
+            rust.detail_task_id = QString::from(snapshot.detail_task_id.as_str());
+            rust.detail_title = QString::from(snapshot.detail_title.as_str());
+            rust.detail_body = QString::from(snapshot.detail_body.as_str());
+            rust.detail_status = QString::from(snapshot.detail_status.as_str());
+            rust.detail_status_slot = QString::from(snapshot.detail_status_slot);
+            rust.detail_assignee = QString::from(snapshot.detail_assignee.as_str());
+            rust.detail_priority = QString::from(snapshot.detail_priority.as_str());
+            rust.detail_links = QString::from(snapshot.detail_links.as_str());
+            rust.detail_summary = QString::from(snapshot.detail_summary.as_str());
+            rust.detail_result = QString::from(snapshot.detail_result.as_str());
+            rust.detail_block_kind = QString::from(snapshot.detail_block_kind.as_str());
+            rust.detail_recurrences = QString::from(snapshot.detail_recurrences.as_str());
+            rust.detail_question = QString::from(snapshot.detail_question.as_str());
+            rust.detail_failure = QString::from(snapshot.detail_failure.as_str());
+            rust.detail_error = QString::from(snapshot.detail_error.as_str());
+            rust.detail_comment_authors = qsl_snap(
+                snapshot
+                    .detail_comments
+                    .iter()
+                    .map(|row| row.author.clone()),
+            );
+            rust.detail_comment_bodies =
+                qsl_snap(snapshot.detail_comments.iter().map(|row| row.body.clone()));
+            rust.detail_event_labels =
+                qsl_snap(snapshot.detail_events.iter().map(|row| row.label.clone()));
+            rust.detail_event_details =
+                qsl_snap(snapshot.detail_events.iter().map(|row| row.detail.clone()));
+            rust.detail_action_labels = qsl_snap(
+                snapshot
+                    .detail_actions
+                    .iter()
+                    .map(|action| action.label().to_owned()),
+            );
+            rust.detail_action_needs_confirm = qsl_snap(
+                snapshot
+                    .detail_actions
+                    .iter()
+                    .map(|action| action.needs_confirm().to_string()),
+            );
+            rust.detail_action_needs_summary = qsl_snap(
+                snapshot
+                    .detail_actions
+                    .iter()
+                    .map(|action| action.needs_summary().to_string()),
+            );
+            rust.detail_log = QString::from(snapshot.detail_log.as_str());
+            rust.detail_log_state = QString::from(snapshot.detail_log_state.as_str());
+            rust.detail_log_hint = QString::from(snapshot.detail_log_hint.as_str());
+            rust.detail_action_wire = QString::from(snapshot.detail_action_wire.as_str());
+            rust.detail_comment_wire = QString::from(snapshot.detail_comment_wire.as_str());
         });
         self.as_mut().kanban_changed();
     }
@@ -553,6 +879,44 @@ impl qobject::Kanban {
 
     pub fn debug_nudge(mut self: Pin<&mut Self>) {
         self.as_ref().rust().engine.nudge();
+        self.as_mut().kanban_changed();
+    }
+
+    // ── E2.5 task detail + actions ───────────────────────────────────────
+
+    pub fn open_task(mut self: Pin<&mut Self>, task_id: &QString) {
+        self.as_ref().rust().engine.open_task(&task_id.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn close_detail(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.close_detail();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn submit_comment(mut self: Pin<&mut Self>, text: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .submit_comment(&text.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn apply_answer(mut self: Pin<&mut Self>, text: &QString) {
+        self.as_ref().rust().engine.apply_answer(&text.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn apply_action(mut self: Pin<&mut Self>, action: &QString, summary: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .apply_action(&action.to_string(), &summary.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn load_task_log(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.fetch_task_log();
         self.as_mut().kanban_changed();
     }
 

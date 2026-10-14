@@ -37,6 +37,75 @@ Item {
         }
     }
 
+    // ── the E2.5 drill-in: a StackView INSIDE the kanban surface (NOT a
+    // SCREENS-table entry — the table stays at 6; no shortcuts/shell
+    // placement). Cards push the detail page; Esc / the Back affordance
+    // pops back to the board (the detail page owns the Esc key). ──
+    // The two-arg push form (component, properties-as-initial-values) —
+    // the object form ({item, properties}) silently fails to push on this
+    // Qt, and a REQUIRED property would destroy the incubated item, so the
+    // page takes taskId as a plain property and backRequested rides the
+    // Connections below.
+    function openTaskDetail(taskId) {
+        drill.push(taskDetailComponent, {taskId: taskId})
+        root.boardRefocus()
+    }
+
+    function popDetail() {
+        drill.pop()
+        kanban.closeDetail()
+        root.boardRefocus()
+    }
+
+    function boardRefocus() {
+        // The focus stays inside the surface after a push/pop (main.qml's
+        // key-sink handback convention, page-local). At depth 0 the board
+        // has no forced focus — harmless.
+        if (drill.currentItem)
+            drill.currentItem.forceActiveFocus()
+    }
+
+    Component {
+        id: taskDetailComponent
+        KanbanTaskDetail {}
+    }
+
+    // The stack rides OVER the intact board (no initialItem): it renders
+    // nothing at depth 0, covers it while a detail is pushed, and pops to
+    // reveal the board untouched (one writer to board state — its own
+    // snapshot only; the engine keeps board state in one place).
+    StackView {
+        id: drill
+        anchors.fill: parent
+        // The board IS the stack's base (Quint-rule: a stack can never pop
+        // its only item — the base must exist for pop() to return to) —
+        // the drill-in detail pushes on top and pops back to the board.
+        initialItem: boardPage
+        // Zero-length transitions: under an invisible/offscreen window the
+        // enter animation never delivers frames, which would leave the
+        // stack BUSY forever (pop() no-ops while busy). The desktop
+        // drill-in swaps instantly — a deliberately static drill-in.
+        pushEnter: Transition {}
+        pushExit: Transition {}
+        popEnter: Transition {}
+        popExit: Transition {}
+        replaceEnter: Transition {}
+        replaceExit: Transition {}
+    }
+
+    // The pushed page's back path (Esc / the Back affordance): connected
+    // to whichever page is current — the board page has no backRequested,
+    // the drill-in detail owns it.
+    Connections {
+        target: drill.currentItem
+        function onBackRequested() { root.popDetail() }
+    }
+
+    // The smoke's drill-in assertions (KanbanSmoke) read + drive these.
+    readonly property int drillDepth: drill.depth
+    readonly property bool drillBusy: drill.busy
+    readonly property var detailPage: drill.currentItem
+
     // The sync chip's slot token maps to the theme status colors (mobile
     // LiveStatusPill with the coordinator's full status set — the card
     // mandates the superset).
@@ -97,7 +166,7 @@ Item {
     }
 
     ColumnLayout {
-        anchors.fill: parent
+        id: boardPage
         spacing: 0
 
         // ── header: title + sync chip + refresh ──
@@ -344,6 +413,17 @@ Item {
                                             color: Theme.colorSurface
                                             border.width: 1
                                             border.color: Theme.colorBorder
+
+                                            // The card affordance: tap opens
+                                            // the drill-in detail (mobile
+                                            // card tap parity).
+                                            MouseArea {
+                                                anchors.fill: parent
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: root.openTaskDetail(
+                                                    kanban.cardIds[
+                                                        cardDelegate.flatIndex])
+                                            }
 
                                             ColumnLayout {
                                                 id: cardCol

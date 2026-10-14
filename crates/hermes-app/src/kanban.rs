@@ -47,15 +47,16 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use hermes_proto::rest::{
-    AuthMode, KanbanBoard, KanbanBoardResponse, KanbanBoardsResponse, KanbanColumn, KanbanTask,
-    RestClient, RestError, ServerEndpoint,
+    AuthMode, KanbanBoard, KanbanBoardResponse, KanbanBoardsResponse, KanbanColumn, KanbanComment,
+    KanbanDetailEvent, KanbanTask, KanbanTaskDetailResponse, RestClient, RestError, ServerEndpoint,
+    UpdateTaskBody, UpdateTaskResponse,
 };
 use hermes_proto::ws::{
     Credential, CredentialError, CredentialSource, KanbanEventsEnvelope, WsAuthParam,
     parse_kanban_events_frame,
 };
 use hermes_store::{ProfileAuthMode, ProfileSecrets, ProfileStore};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tio_mpsc;
 
@@ -367,6 +368,477 @@ pub fn board_view(columns: &[KanbanColumn], collapse: &HashMap<String, bool>) ->
     view
 }
 
+// ── Task actions + detail (E2.5) — still pure, unit-tested here ──────────────
+
+/// The task transitions the backend PATCH route accepts (mobile
+/// `KanbanTaskAction`, KanbanViewModel.kt:92-103): no action ever targets
+/// `running` (dispatcher-only — the backend rejects it with 400) or `review`
+/// (not in the dashboard whitelist). Confirm/summary gates mirror the enum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KanbanTaskAction {
+    Triage,
+    Ready,
+    Unblock,
+    Block,
+    Complete,
+    Archive,
+}
+
+impl KanbanTaskAction {
+    /// The PATCH body's `status` member.
+    pub fn target_status(self) -> &'static str {
+        match self {
+            Self::Triage => "triage",
+            Self::Ready | Self::Unblock => "ready",
+            Self::Block => "blocked",
+            Self::Complete => "done",
+            Self::Archive => "archived",
+        }
+    }
+
+    pub fn needs_confirm(self) -> bool {
+        matches!(self, Self::Block | Self::Complete | Self::Archive)
+    }
+
+    pub fn needs_summary(self) -> bool {
+        self == Self::Complete
+    }
+
+    /// Button label (mobile `labelRes` strings).
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Triage => "Triage",
+            Self::Ready => "Ready",
+            Self::Unblock => "Unblock",
+            Self::Block => "Block",
+            Self::Complete => "Complete",
+            Self::Archive => "Archive",
+        }
+    }
+
+    /// Parse a QML action row back (labels are engine copy — exact match,
+    /// ASCII-case-tolerant like the status compares).
+    pub fn parse(label: &str) -> Option<Self> {
+        const ALL: [(KanbanTaskAction, &str); 6] = [
+            (KanbanTaskAction::Triage, "triage"),
+            (KanbanTaskAction::Ready, "ready"),
+            (KanbanTaskAction::Unblock, "unblock"),
+            (KanbanTaskAction::Block, "block"),
+            (KanbanTaskAction::Complete, "complete"),
+            (KanbanTaskAction::Archive, "archive"),
+        ];
+        ALL.iter()
+            .find(|(_, verb)| label.eq_ignore_ascii_case(verb))
+            .map(|(action, _)| *action)
+    }
+}
+
+/// Mobile `kanbanActionsForStatus` (KanbanViewModel.kt:106-163) ported
+/// VERBATIM: the local gate never offers a move the backend would refuse
+/// (`running` dispatcher-only, `review` not whitelisted), so an illegal
+/// action can only arrive from a stale QML binding.
+///
+/// | status      | actions                                  |
+/// |-------------|------------------------------------------|
+/// | triage      | READY, ARCHIVE                           |
+/// | todo        | TRIAGE, READY, ARCHIVE                   |
+/// | scheduled   | TRIAGE, READY, ARCHIVE                   |
+/// | ready       | TRIAGE, BLOCK, COMPLETE, ARCHIVE         |
+/// | running     | TRIAGE, READY, BLOCK, COMPLETE, ARCHIVE  |
+/// | blocked     | TRIAGE, UNBLOCK, COMPLETE, ARCHIVE       |
+/// | review      | TRIAGE, READY, ARCHIVE                   |
+/// | done        | TRIAGE, READY, ARCHIVE                   |
+/// | archived    | TRIAGE, READY                            |
+/// | other/empty | none                                     |
+pub fn actions_for_status(status: &str) -> Vec<KanbanTaskAction> {
+    use KanbanTaskAction::*;
+    match status.to_ascii_lowercase().as_str() {
+        "triage" => vec![Ready, Archive],
+        "todo" | "scheduled" => vec![Triage, Ready, Archive],
+        "ready" => vec![Triage, Block, Complete, Archive],
+        "running" => vec![Triage, Ready, Block, Complete, Archive],
+        "blocked" => vec![Triage, Unblock, Complete, Archive],
+        "review" | "done" => vec![Triage, Ready, Archive],
+        "archived" => vec![Triage, Ready],
+        _ => Vec::new(),
+    }
+}
+
+/// The exact PATCH body an action sends (mobile `moveTask`, 933-939):
+/// `status` always; `summary`+`result` ride ONLY the needsSummary action
+/// with a non-blank summary (both set to the SAME string); `encodeDefaults =
+/// false` parity — unset members never serialize.
+pub fn action_body(action: KanbanTaskAction, summary: Option<&str>) -> UpdateTaskBody {
+    let summary = if action.needs_summary() {
+        summary
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
+    UpdateTaskBody {
+        status: Some(action.target_status().to_owned()),
+        summary: summary.clone(),
+        result: summary,
+        ..UpdateTaskBody::default()
+    }
+}
+
+/// The tolerant payload map view (mobile `KanbanEventFormatter
+/// .extractPayloadMap`): the object form, or a JSON-STRING form parsed
+/// (legacy server payloads arrive stringified), everything else → None.
+fn payload_map_view(
+    payload: Option<&serde_json::Value>,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
+    match payload {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Object(map)) => Some(map.clone()),
+        Some(serde_json::Value::String(text)) => {
+            let text = text.trim();
+            if text.starts_with('{') && text.ends_with('}') {
+                serde_json::from_str(text).ok()
+            } else {
+                None
+            }
+        }
+        Some(_) => None,
+    }
+}
+
+/// The payload-string reader (mobile `KanbanEventFormatter.str`): a
+/// primitive member (string OR number — mobile's `content` covers both),
+/// non-blank.
+fn payload_str(payload: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    let value = payload_map_view(payload)?.get(key)?.clone();
+    match value {
+        serde_json::Value::String(text) => {
+            let text = text.trim();
+            (!text.is_empty()).then(|| text.to_owned())
+        }
+        serde_json::Value::Number(_) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+/// Mobile `col()` over the payload: the status label Title-Cased.
+fn payload_column(payload: Option<&serde_json::Value>, key: &str) -> Option<String> {
+    let raw = payload_str(payload, key)?;
+    Some(column_label_from_status(&raw))
+}
+
+/// Mobile `KanbanEventFormatter.col`: known statuses Title-Cased, unknown
+/// raw first-char-uppercased.
+fn column_label_from_status(raw: &str) -> String {
+    match raw.to_ascii_lowercase().as_str() {
+        "triage" => "Triage".to_owned(),
+        "todo" => "Todo".to_owned(),
+        "scheduled" => "Scheduled".to_owned(),
+        "ready" => "Ready".to_owned(),
+        "running" => "Running".to_owned(),
+        "blocked" => "Blocked".to_owned(),
+        "review" => "Review".to_owned(),
+        "done" => "Done".to_owned(),
+        "archived" => "Archived".to_owned(),
+        _ => {
+            let mut chars = raw.chars();
+            chars
+                .next()
+                .map(|first| first.to_ascii_uppercase().to_string() + chars.as_str())
+                .unwrap_or_else(|| raw.to_owned())
+        }
+    }
+}
+
+/// One formatted task-event row (mobile
+/// `FormattedKanbanEvent`; detail = the muted second line, "" = hidden).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DetailEventView {
+    pub label: String,
+    pub detail: String,
+}
+
+/// The mobile `KanbanEventFormatter` subset (KanbanEventFormatter.kt:45-204)
+/// with its English copy — the event timeline's one formatter.
+pub fn event_view(kind: &str, payload: Option<&serde_json::Value>) -> DetailEventView {
+    let kind_lowercase = kind.to_ascii_lowercase();
+    match kind_lowercase.as_str() {
+        "created" => {
+            let status = payload_column(payload, "status").unwrap_or_else(|| "Todo".to_owned());
+            match payload_str(payload, "assignee") {
+                Some(assignee) => DetailEventView {
+                    label: format!("Created in {status} by {assignee}"),
+                    detail: String::new(),
+                },
+                None => DetailEventView {
+                    label: format!("Created in {status}"),
+                    detail: String::new(),
+                },
+            }
+        }
+        "status" => {
+            let target = payload_column(payload, "status").unwrap_or_else(|| "?".to_owned());
+            let detail = match payload_str(payload, "reason").as_deref() {
+                Some("parent_reopened") => match payload_str(payload, "parent") {
+                    Some(parent) => format!("Parent {parent} reopened"),
+                    None => "Parent reopened".to_owned(),
+                },
+                Some(reason) => reason.to_owned(),
+                None => String::new(),
+            };
+            DetailEventView {
+                label: format!("Moved to {target}"),
+                detail,
+            }
+        }
+        "assigned" => match payload_str(payload, "assignee") {
+            Some(assignee) => DetailEventView {
+                label: format!("Assigned to {assignee}"),
+                detail: String::new(),
+            },
+            None => DetailEventView {
+                label: "Unassigned".to_owned(),
+                detail: String::new(),
+            },
+        },
+        "commented" => {
+            let author = payload_str(payload, "author").unwrap_or_else(|| "someone".to_owned());
+            DetailEventView {
+                label: format!("Comment by {author}"),
+                detail: String::new(),
+            }
+        }
+        "claimed" => {
+            let review = payload_str(payload, "source_status").as_deref() == Some("review");
+            DetailEventView {
+                label: if review {
+                    "Claimed for review".to_owned()
+                } else {
+                    "Claimed by worker".to_owned()
+                },
+                detail: String::new(),
+            }
+        }
+        "spawned" => {
+            let pid = match payload_str(payload, "pid").as_deref() {
+                Some("null") | None => None,
+                Some(pid) => Some(pid.to_owned()),
+            };
+            DetailEventView {
+                label: "Worker started".to_owned(),
+                detail: pid.map(|pid| format!("PID {pid}")).unwrap_or_default(),
+            }
+        }
+        "completed" => DetailEventView {
+            label: "Completed".to_owned(),
+            detail: String::new(),
+        },
+        "blocked" | "block_loop_detected" => DetailEventView {
+            label: if kind_lowercase == "blocked" {
+                "Blocked".to_owned()
+            } else {
+                "Block loop detected".to_owned()
+            },
+            detail: payload_str(payload, "reason").unwrap_or_default(),
+        },
+        "unblocked" => {
+            let label = match payload_column(payload, "status") {
+                Some(status) => format!("Unblocked ({status})"),
+                None => "Unblocked".to_owned(),
+            };
+            DetailEventView {
+                label,
+                detail: String::new(),
+            }
+        }
+        "reclaimed" => DetailEventView {
+            label: "Reclaimed".to_owned(),
+            detail: payload_str(payload, "reason").unwrap_or_default(),
+        },
+        "specified" => DetailEventView {
+            label: "Specified".to_owned(),
+            detail: String::new(),
+        },
+        "promoted" => DetailEventView {
+            label: "Promoted to ready".to_owned(),
+            detail: String::new(),
+        },
+        "scheduled" => DetailEventView {
+            label: "Scheduled".to_owned(),
+            detail: payload_str(payload, "reason").unwrap_or_default(),
+        },
+        "archived" => DetailEventView {
+            label: "Archived".to_owned(),
+            detail: String::new(),
+        },
+        "reprioritized" => {
+            let priority = payload_str(payload, "priority").unwrap_or_else(|| "?".to_owned());
+            DetailEventView {
+                label: format!("Priority set to {priority}"),
+                detail: String::new(),
+            }
+        }
+        _ => {
+            // Mobile unknown-kind rendering: kind Title-Cased (underscores
+            // broken), detail = the primitive payload members joined "k=v".
+            let label = {
+                let mut label = kind.replace('_', " ");
+                if let Some(first) = label.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                label
+            };
+            let detail = payload_map_view(payload)
+                .map(|map| {
+                    map.iter()
+                        .filter(|(_, value)| {
+                            matches!(
+                                value,
+                                serde_json::Value::String(_)
+                                    | serde_json::Value::Number(_)
+                                    | serde_json::Value::Bool(_)
+                            )
+                        })
+                        .map(|(key, value)| {
+                            let value = match value {
+                                serde_json::Value::String(text) => text.clone(),
+                                other => other.to_string(),
+                            };
+                            format!("{key}={value}")
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .unwrap_or_default();
+            DetailEventView { label, detail }
+        }
+    }
+}
+
+/// The detail lead's block question: the NEWEST `blocked` /
+/// `block_loop_detected` / `dependency_wait` event carrying a non-blank
+/// string `reason` (server-side the reason rides the block EVENT payload —
+/// see protocol-notes E2.5 §block fields). Older events win only when the
+/// newer ones are `reason: null` (legacy un-typed blocks). None → the QML
+/// hides the lead (no invented text).
+pub fn blocked_question(events: &[KanbanDetailEvent]) -> Option<String> {
+    events
+        .iter()
+        .rev()
+        .filter(|event| {
+            matches!(
+                event.kind.to_ascii_lowercase().as_str(),
+                "blocked" | "block_loop_detected" | "dependency_wait"
+            )
+        })
+        .find_map(|event| payload_str(event.payload.as_ref(), "reason"))
+}
+
+/// One comment row (author + body; mobile renders no timestamps).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DetailCommentView {
+    pub author: String,
+    pub body: String,
+}
+
+/// The open task's detail view (E2.1 typed `get_task` — engine-own truth,
+/// never the board snapshot's vectors). "" members hide their element (the
+/// E2.4 card-view convention); `log` stays empty until the deferred log
+/// fetch runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct TaskDetailView {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    pub status: String,
+    pub status_slot: &'static str,
+    pub assignee: String,
+    pub priority: String,
+    /// The DETAIL response's `links` id lists (server get_task truth: the
+    /// counts ride the id rows; the card-level `link_counts` pair is a
+    /// board-response field) — parents+children count when > 0 ("" = hidden).
+    pub links: String,
+    pub latest_summary: String,
+    pub result: String,
+    /// Typed block kind (`needs_input`/…; "" = none) + the recurrence count
+    /// ("" = 0) — rendered current-only while `status == "blocked"`.
+    pub block_kind: String,
+    pub block_recurrences: String,
+    /// Crash evidence meta row ("" = hidden) — NOT the human question.
+    pub last_failure_error: String,
+    /// The composed lead question ([`blocked_question`]; "" = hidden).
+    pub block_question: String,
+    pub comments: Vec<DetailCommentView>,
+    pub events: Vec<DetailEventView>,
+    /// The detail-surface error row (fetch/mutation/gate refusals; "" =
+    /// none). Board-level errors keep their own surface.
+    pub error: String,
+    /// A comment/answer/action fetch in flight (buttons disable).
+    pub busy: bool,
+    /// The deferred task-log tail + its tail_state-style debug line
+    /// (`exists=<bool> truncated=<bool> size=<n>`). `log_loaded` gates a
+    /// second fetch.
+    pub log: String,
+    pub log_state: String,
+    /// The expander's user hint: the empty copy when the log is absent,
+    /// the truncation note when the tail was cut, "" otherwise.
+    pub log_hint: String,
+    pub log_loaded: bool,
+}
+
+/// Map a typed detail response into the view (the ONLY mapper both fixture
+/// and real fetches run through — wire-shape honesty).
+pub fn detail_view_from(response: KanbanTaskDetailResponse) -> TaskDetailView {
+    let Some(task) = response.task else {
+        return TaskDetailView::default();
+    };
+    let links = response.links.parents.len() + response.links.children.len();
+    let recurrences = task.block_recurrences;
+    let mut view = TaskDetailView {
+        id: task.id.clone(),
+        title: task.title.clone(),
+        body: task.body.clone().unwrap_or_default(),
+        status: task.status.clone(),
+        status_slot: status_slot(&task.status),
+        assignee: task.assignee.clone().unwrap_or_default(),
+        priority: task
+            .priority
+            .filter(|priority| *priority > 0)
+            .map(|priority| priority.to_string())
+            .unwrap_or_default(),
+        links: if links > 0 {
+            links.to_string()
+        } else {
+            String::new()
+        },
+        latest_summary: task.latest_summary.clone().unwrap_or_default(),
+        result: task.result.clone().unwrap_or_default(),
+        block_kind: task.block_kind.clone().unwrap_or_default(),
+        block_recurrences: if recurrences > 0 {
+            recurrences.to_string()
+        } else {
+            String::new()
+        },
+        last_failure_error: task.last_failure_error.clone().unwrap_or_default(),
+        comments: response
+            .comments
+            .iter()
+            .map(|comment| DetailCommentView {
+                author: comment.author.clone(),
+                body: comment.body.clone(),
+            })
+            .collect(),
+        ..TaskDetailView::default()
+    };
+    view.events = response
+        .events
+        .iter()
+        .map(|event| event_view(&event.kind, event.payload.as_ref()))
+        .collect();
+    view.block_question = blocked_question(&response.events).unwrap_or_default();
+    view
+}
+
 // ── Engine ───────────────────────────────────────────────────────────────────
 
 /// Engine ops (GUI → engine, fire-and-forget over the inbox).
@@ -386,6 +858,25 @@ pub enum KanbanOp {
     BackstopTick,
     /// Arm the dispatcher nudge (400 ms debounce; E2.5's action cards).
     Nudge,
+    /// ── E2.5 task detail + actions ──
+    /// Open the drill-in detail (typed `get_task` — engine-own truth).
+    Open { task_id: String },
+    /// Pop the drill-in page (state drop; the board snapshot is untouched).
+    CloseDetail,
+    /// The composer's submit: comment POST, then detail re-fetch (mobile
+    /// KanbanTaskViewModel.addComment parity — no board reload, no nudge).
+    SubmitComment { text: String },
+    /// The FIRST-CLASS needs-input answer: comment POST then the UNBLOCK
+    /// action (`{"status": "ready"}`), then board re-snapshot + detail
+    /// re-fetch + nudge.
+    ApplyAnswer { text: String },
+    /// A detail action button: gate-checked PATCH with the mobile wire
+    /// body (`summary` rides Complete only), then board re-snapshot +
+    /// detail re-fetch + nudge. Empty `summary` for Complete is refused
+    /// locally (gate) — the wire never sees it.
+    ApplyAction { action: String, summary: String },
+    /// The log expander's deferred fetch (tail 16384, E1.3 read-only).
+    TaskLog,
     /// --kanbansmoke: canned boards/board/event batches, no sockets, no
     /// stores.
     StartFixture,
@@ -451,6 +942,37 @@ pub struct KanbanSnapshot {
     pub fixture_reloads: u64,
     pub fixture_nudges: u64,
     pub fixture_events_seen: u64,
+    // ── E2.5 task detail (the drill-in page; parallel vectors on the bridge) ──
+    pub detail_open: bool,
+    pub detail_task_id: String,
+    pub detail_title: String,
+    pub detail_body: String,
+    pub detail_status: String,
+    pub detail_status_slot: &'static str,
+    pub detail_assignee: String,
+    pub detail_priority: String,
+    pub detail_links: String,
+    pub detail_summary: String,
+    pub detail_result: String,
+    pub detail_block_kind: String,
+    pub detail_recurrences: String,
+    pub detail_question: String,
+    pub detail_failure: String,
+    pub detail_error: String,
+    pub detail_busy: bool,
+    pub detail_comments: Vec<DetailCommentView>,
+    pub detail_events: Vec<DetailEventView>,
+    /// The exposed actions for the DETAIL STATUS (the QML buttons' truth).
+    pub detail_actions: Vec<KanbanTaskAction>,
+    pub detail_log: String,
+    /// `exists=<bool> truncated=<bool> size=<n>` (or the failure copy) — the
+    /// expander's debug surface, tail_state convention.
+    pub detail_log_state: String,
+    /// The expander's user hint ("" = none).
+    pub detail_log_hint: String,
+    /// Fixture-only wire introspection ("" in real mode).
+    pub detail_action_wire: String,
+    pub detail_comment_wire: String,
 }
 
 #[derive(Default)]
@@ -532,6 +1054,19 @@ struct EngineTask {
     refresh_seq: u64,
     reload_debounce: Debounced,
     nudge_debounce: Debounced,
+    // ── E2.5 task detail (the drill-in page's engine-own truth) ──
+    detail: Option<TaskDetailView>,
+    /// Fixture-only wire introspection: the EXACT last action-PATCH /
+    /// comment-POST bodies ("" in real mode; E2.3 save_wire pattern).
+    detail_wire_action: String,
+    detail_wire_comment: String,
+    /// Canned board overrides (task id → status) — fixture mutations apply
+    /// these so the board re-snapshot provably reflects them.
+    fixture_status_overrides: HashMap<String, String>,
+    /// Canned comment accumulation per task id (fixture submits append; the
+    /// re-fetched canned detail carries the row).
+    fixture_comments: HashMap<String, Vec<KanbanComment>>,
+    fixture_comment_next_id: u64,
     // ── fixture introspection ──
     fixture_reloads: u64,
     fixture_nudges: u64,
@@ -578,6 +1113,12 @@ fn engine_task(
         refresh_seq: 0,
         reload_debounce: Debounced::new(KANBAN_RELOAD_DEBOUNCE_MS),
         nudge_debounce: Debounced::new(KANBAN_NUDGE_DEBOUNCE_MS),
+        detail: None,
+        detail_wire_action: String::new(),
+        detail_wire_comment: String::new(),
+        fixture_status_overrides: HashMap::new(),
+        fixture_comments: HashMap::new(),
+        fixture_comment_next_id: 0,
         fixture_reloads: 0,
         fixture_nudges: 0,
         fixture_events_seen: 0,
@@ -661,6 +1202,42 @@ impl KanbanEngine {
     pub fn debug_poll_tick(&self) {
         let _ = self.ops.send(Inbox::Op(KanbanOp::BackstopTick));
     }
+
+    // ── E2.5 task detail + actions ──
+    pub fn open_task(&self, task_id: &str) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::Open {
+            task_id: task_id.to_owned(),
+        }));
+    }
+
+    pub fn close_detail(&self) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::CloseDetail));
+    }
+
+    pub fn submit_comment(&self, text: &str) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::SubmitComment {
+            text: text.to_owned(),
+        }));
+    }
+
+    pub fn apply_answer(&self, text: &str) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::ApplyAnswer {
+            text: text.to_owned(),
+        }));
+    }
+
+    /// `action` = the button label (QML renders engine copy); `summary`
+    /// rides ONLY a needsSummary action (Complete).
+    pub fn apply_action(&self, action: &str, summary: &str) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::ApplyAction {
+            action: action.to_owned(),
+            summary: summary.to_owned(),
+        }));
+    }
+
+    pub fn fetch_task_log(&self) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::TaskLog));
+    }
 }
 
 impl EngineTask {
@@ -736,6 +1313,9 @@ impl EngineTask {
         } else {
             KanbanBoardView::default()
         };
+        // The detail fields expand FLAT ("" members hide their QML element;
+        // bridge maps the vectors + actions one-to-one below).
+        let detail = self.detail.as_ref().cloned().unwrap_or_default();
         let snapshot = KanbanSnapshot {
             board_ids: self.boards.iter().map(|b| b.id.clone()).collect(),
             board_labels: self.boards.iter().map(|b| b.display_name()).collect(),
@@ -756,6 +1336,35 @@ impl EngineTask {
             fixture_nudges: self.fixture_nudges,
             fixture_events_seen: self.fixture_events_seen,
             board,
+            detail_open: self.detail.is_some(),
+            detail_task_id: detail.id,
+            detail_title: detail.title,
+            detail_body: detail.body,
+            detail_status: detail.status,
+            detail_status_slot: detail.status_slot,
+            detail_assignee: detail.assignee,
+            detail_priority: detail.priority,
+            detail_links: detail.links,
+            detail_summary: detail.latest_summary,
+            detail_result: detail.result,
+            detail_block_kind: detail.block_kind,
+            detail_recurrences: detail.block_recurrences,
+            detail_question: detail.block_question,
+            detail_failure: detail.last_failure_error,
+            detail_error: detail.error,
+            detail_busy: detail.busy,
+            detail_comments: detail.comments,
+            detail_events: detail.events,
+            detail_actions: self
+                .detail
+                .as_ref()
+                .map(|detail| actions_for_status(&detail.status))
+                .unwrap_or_default(),
+            detail_log: detail.log,
+            detail_log_state: detail.log_state,
+            detail_log_hint: detail.log_hint,
+            detail_action_wire: self.detail_wire_action.clone(),
+            detail_comment_wire: self.detail_wire_comment.clone(),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -812,6 +1421,14 @@ impl EngineTask {
             KanbanOp::ToggleCollapse { column } => self.op_toggle_collapse(column),
             KanbanOp::BackstopTick => self.op_backstop_tick(),
             KanbanOp::Nudge => self.op_arm_nudge(),
+            KanbanOp::Open { task_id } => self.op_open(task_id).await,
+            KanbanOp::CloseDetail => self.op_close_detail(),
+            KanbanOp::SubmitComment { text } => self.op_submit_comment(text).await,
+            KanbanOp::ApplyAnswer { text } => self.op_apply_answer(text).await,
+            KanbanOp::ApplyAction { action, summary } => {
+                self.op_apply_action(&action, &summary).await;
+            }
+            KanbanOp::TaskLog => self.op_task_log().await,
             KanbanOp::StartFixture => self.start_fixture(),
             KanbanOp::DebugEvents => {
                 if self.fixture {
@@ -1388,6 +2005,381 @@ impl EngineTask {
         self.mark_dirty();
     }
 
+    // ── E2.5 task detail + actions (mobile KanbanTaskViewModel port) ─────
+
+    /// Open the drill-in detail: the typed `get_task` fetch →
+    /// [`detail_view_from`]. Never reads the board snapshot's vectors.
+    async fn op_open(&mut self, task_id: String) {
+        self.open_task_detail(&task_id).await;
+    }
+
+    fn op_close_detail(&mut self) {
+        self.detail = None;
+        self.mark_dirty();
+    }
+
+    /// The SHARED detail fetch (open / post-mutation re-fetch). Errors
+    /// land on the DETAIL row; a stale credential also flags the board
+    /// surface (its Retry routes to the connect screen).
+    async fn open_task_detail(&mut self, task_id: &str) {
+        if self.fixture {
+            self.fixture_open_detail(task_id);
+            return;
+        }
+        let board = self.selected_board.clone();
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = true;
+        }
+        if self.detail.is_none() {
+            self.detail = Some(TaskDetailView {
+                id: task_id.to_owned(),
+                busy: true,
+                ..TaskDetailView::default()
+            });
+        }
+        self.mark_dirty();
+        self.flush(); // double-flush: busy lands BEFORE the fetch (cron parity)
+        let detail_result = match self.rest.as_ref() {
+            Some(rest) => {
+                rest.get_kanban_task(task_id, board.as_deref(), None, None)
+                    .await
+            }
+            None => Err(RestError::Connection {
+                message: "not connected".to_owned(),
+            }),
+        };
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = false;
+        }
+        match detail_result {
+            Ok(response) => self.apply_detail_fetch(task_id, response),
+            Err(RestError::AuthExpired { .. }) => {
+                self.mark_auth_stale_on_detail(task_id);
+            }
+            Err(err) => {
+                self.set_detail_error(task_id, format!("Failed to load task: {err}"));
+            }
+        }
+    }
+
+    /// Apply a successful detail fetch (replaces the whole view). The
+    /// loaded log tail survives (same task): a re-fetch never blanks the
+    /// expander; only Closing/opening another task does.
+    fn apply_detail_fetch(&mut self, task_id: &str, response: KanbanTaskDetailResponse) {
+        let mut detail = detail_view_from(response);
+        if detail.id.is_empty() {
+            detail.id = task_id.to_owned();
+        }
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|open| open.id == detail.id && open.log_loaded)
+        {
+            let previous = self.detail.as_ref().expect("checked");
+            detail.log = previous.log.clone();
+            detail.log_state = previous.log_state.clone();
+            detail.log_hint = previous.log_hint.clone();
+            detail.log_loaded = true;
+        }
+        self.detail = Some(detail);
+        self.mark_dirty();
+    }
+
+    /// Board rows + detail row in one stale sweep (every detail op's
+    /// AuthExpired path; the connect screen owns re-auth).
+    fn mark_auth_stale_on_detail(&mut self, task_id: &str) {
+        self.error = AUTH_STALE_MESSAGE.to_owned();
+        self.error_auth_stale = true;
+        self.loading = false;
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = false;
+            detail.error = format!("Failed to load task: {AUTH_STALE_MESSAGE}");
+        } else {
+            self.detail = Some(TaskDetailView {
+                id: task_id.to_owned(),
+                error: format!("Failed to load task: {AUTH_STALE_MESSAGE}"),
+                ..TaskDetailView::default()
+            });
+        }
+        self.mark_dirty();
+    }
+
+    fn set_detail_error(&mut self, task_id: &str, error: String) {
+        self.loading = false;
+        let mut missing = TaskDetailView {
+            id: task_id.to_owned(),
+            ..TaskDetailView::default()
+        };
+        if let Some(detail) = self.detail.as_mut() {
+            detail.error = error;
+            detail.busy = false;
+            self.mark_dirty();
+            return;
+        }
+        missing.error = error;
+        self.detail = Some(missing);
+        self.mark_dirty();
+    }
+
+    /// Comment submit (mobile KanbanTaskViewModel.addComment 489-518): POST,
+    /// then detail re-fetch ONLY (no board reload, no nudge).
+    async fn op_submit_comment(&mut self, text: String) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
+            return;
+        };
+        match self.post_comment(&task_id, text).await {
+            Ok(()) => self.open_task_detail(&task_id).await,
+            Err(error) => self.set_detail_error(&task_id, error),
+        }
+    }
+
+    /// The needs-input FIRST-CLASS answer: comment POST then the UNBLOCK
+    /// action, then the mutation aftermath (board re-snapshot + detail
+    /// re-fetch + nudge). A comment failure aborts before the PATCH.
+    async fn op_apply_answer(&mut self, text: String) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
+            self.detail_error_no_detail("No task detail is open.");
+            return;
+        };
+        if self.detail_busy() {
+            return;
+        }
+        if let Err(error) = self.post_comment(&task_id, text).await {
+            self.set_detail_error(&task_id, error);
+            return;
+        }
+        // The UNBLOCK leg reuses the action path (gate + wire + aftermath).
+        self.apply_action_inner(KanbanTaskAction::Unblock, None)
+            .await;
+    }
+
+    /// A detail action button (mobile `moveTask` gate): parsed action,
+    /// local gate refusal NEVER reaches the wire.
+    async fn op_apply_action(&mut self, action_label: &str, summary: &str) {
+        let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
+            self.detail_error_no_detail("No task detail is open.");
+            return;
+        };
+        let Some(action) = KanbanTaskAction::parse(action_label) else {
+            self.set_detail_error(&task_id, format!("Unknown action {action_label:?}."));
+            return;
+        };
+        let summary = if action.needs_summary() {
+            Some(summary)
+        } else {
+            None
+        };
+        self.apply_action_inner(action, summary).await;
+    }
+
+    /// The gated PATCH + aftermath, shared by the button and the answer
+    /// flow. A gate refusal / busy state is local-only (the wire never
+    /// carries an illegal move).
+    async fn apply_action_inner(&mut self, action: KanbanTaskAction, summary: Option<&str>) {
+        let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
+            return;
+        };
+        if self.detail_busy() {
+            return;
+        }
+        if let Some(refusal) = self.gate_refusal(&task_id, action, summary) {
+            self.set_detail_error(&task_id, refusal);
+            return;
+        }
+        let body = action_body(action, summary);
+        let board = self.selected_board.clone();
+        // Busy double-flush BEFORE the fetch (the cron isSaving precedent).
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = true;
+            detail.error.clear();
+        }
+        self.mark_dirty();
+        self.flush();
+        if self.fixture {
+            self.fixture_apply_action(&task_id, &body).await;
+            return;
+        }
+        let patch_result = match self.rest.as_ref() {
+            Some(rest) => {
+                rest.update_kanban_task(&task_id, board.as_deref(), &body)
+                    .await
+            }
+            None => {
+                self.set_detail_error(
+                    &task_id,
+                    "Connect to a dashboard first (Connect screen).".to_owned(),
+                );
+                return;
+            }
+        };
+        match patch_result {
+            Ok(UpdateTaskResponse { .. }) => {
+                // Mobile moveTask success: reload the board silently + the
+                // repository nudges (mobile parity, 400 ms debounce); the
+                // desktop detail STAYS OPEN and re-fetches itself (the
+                // status changed → the next gate set).
+                self.reload_board().await;
+                self.op_arm_nudge();
+                self.open_task_detail(&task_id).await;
+            }
+            Err(RestError::AuthExpired { .. }) => {
+                self.mark_auth_stale_on_detail(&task_id);
+            }
+            Err(err) => {
+                // The failed move leaves everything as-is (detail state =
+                // last fetch); the error row explains (409 carries the
+                // blocking parents via the typed Http error).
+                self.set_detail_error(&task_id, format!("Move failed: {err}"));
+            }
+        }
+    }
+
+    /// The local transition gate: refused moves NEVER go on the wire
+    /// (identical matrix to the backend so a drift would surface as one
+    /// bug, not as user-visible 400s).
+    fn gate_refusal(
+        &self,
+        task_id: &str,
+        action: KanbanTaskAction,
+        summary: Option<&str>,
+    ) -> Option<String> {
+        let Some(detail) = self.detail.as_ref() else {
+            return Some("No task detail is open.".to_owned());
+        };
+        if detail.id != task_id {
+            return Some("No task detail is open.".to_owned());
+        }
+        if self.detail_busy() {
+            return Some("A previous action is still in flight.".to_owned());
+        }
+        let allowed = actions_for_status(&detail.status);
+        if !allowed.contains(&action) {
+            return Some(format!(
+                "{} is not offered for a {} task.",
+                action.label(),
+                detail.status
+            ));
+        }
+        if action.needs_summary() && summary.map(str::trim).unwrap_or_default().is_empty() {
+            return Some("Complete demands a completion summary.".to_owned());
+        }
+        None
+    }
+
+    fn detail_error_no_detail(&mut self, error: &str) {
+        self.set_detail_error("", error.to_owned());
+    }
+
+    /// One detail mutation in flight (buttons disable; ops refuse re-entry).
+    fn detail_busy(&self) -> bool {
+        self.detail.as_ref().is_some_and(|detail| detail.busy)
+    }
+
+    /// The comment POST, shared by the composer and the answer flow (NO
+    /// re-fetch inside — callers own the aftermath, mobile addComment /
+    /// moveTask split). Fixture parity: record the EXACT wire body.
+    async fn post_comment(&mut self, task_id: &str, text: &str) -> Result<(), String> {
+        let board = self.selected_board.clone();
+        // Busy double-flush.
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = true;
+            detail.error.clear();
+        }
+        self.mark_dirty();
+        self.flush();
+        if self.fixture {
+            self.fixture_submit_comment(task_id, text);
+            return Ok(());
+        }
+        let comment_result = match self.rest.as_ref() {
+            Some(rest) => Some(
+                rest.add_kanban_comment(task_id, board.as_deref(), text)
+                    .await,
+            ),
+            None => None,
+        };
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = false;
+        }
+        match comment_result {
+            // No board reload, no nudge (mobile repository's addComment).
+            Some(Ok(())) => Ok(()),
+            Some(Err(RestError::AuthExpired { message })) => Err(format!(
+                "Failed to add comment: authentication expired: {message}"
+            )),
+            Some(Err(err)) => Err(format!("Failed to add comment: {err}")),
+            None => Err("Connect to a dashboard first (Connect screen).".to_owned()),
+        }
+    }
+
+    /// The log expander's deferred fetch (mobile fetches on tab entry; one
+    /// tail per open — the expander re-opens without a re-fetch).
+    async fn op_task_log(&mut self) {
+        let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
+            return;
+        };
+        if self.detail.as_ref().is_some_and(|detail| detail.log_loaded) {
+            return;
+        }
+        if self.fixture {
+            self.fixture_task_log(&task_id);
+            return;
+        }
+        let board = self.selected_board.clone();
+        let log_result = match self.rest.as_ref() {
+            Some(rest) => Some(
+                rest.get_kanban_task_log(&task_id, 16384, board.as_deref())
+                    .await,
+            ),
+            None => None,
+        };
+        match log_result {
+            Some(Ok(log)) => {
+                if let Some(detail) = self.detail.as_mut() {
+                    detail.log = log.content.clone();
+                    detail.log_state = format!(
+                        "exists={} truncated={} size={}",
+                        log.exists, log.truncated, log.size_bytes
+                    );
+                    detail.log_hint = if !log.exists {
+                        "No worker log for this task.".to_owned()
+                    } else if log.truncated {
+                        "Showing the last 16384 bytes (truncated).".to_owned()
+                    } else {
+                        String::new()
+                    };
+                    detail.log_loaded = true;
+                }
+                self.mark_dirty();
+            }
+            Some(Err(RestError::AuthExpired { .. })) => {
+                self.mark_auth_stale_on_detail(&task_id);
+            }
+            Some(Err(err)) => {
+                // A log failure never blanks the detail page; its ONE line
+                // of state rides the debug surface.
+                if let Some(detail) = self.detail.as_mut() {
+                    detail.log_state = format!("fetch failed: {err}");
+                }
+                self.mark_dirty();
+            }
+            None => {
+                if let Some(detail) = self.detail.as_mut() {
+                    detail.log_state = "no connection".to_owned();
+                }
+                self.mark_dirty();
+            }
+        }
+    }
+
     // ── fixture (--kanbansmoke: canned, no sockets, no stores) ───────────
 
     fn start_fixture(&mut self) {
@@ -1400,6 +2392,12 @@ impl EngineTask {
         self.error = String::new();
         self.error_auth_stale = false;
         self.sync = SyncStatus::Disconnected;
+        self.detail = None;
+        self.detail_wire_action = String::new();
+        self.detail_wire_comment = String::new();
+        self.fixture_status_overrides = HashMap::new();
+        self.fixture_comments = HashMap::new();
+        self.fixture_comment_next_id = 0;
         self.boards = fixture_boards();
         self.selected_board = None;
         self.columns = Vec::new();
@@ -1515,7 +2513,7 @@ impl EngineTask {
             self.fixture_select_board(&slug);
             return;
         };
-        let body = fixture_board_response(&board);
+        let body = self.fixture_board_response(&board);
         self.apply_board_columns(&board, &body);
         self.refresh_seq += 1;
         self.fixture_reloads += 1;
@@ -1524,12 +2522,268 @@ impl EngineTask {
 
     fn fixture_select_board(&mut self, slug: &str) {
         self.generation += 1;
-        let body = fixture_board_response(slug);
+        let body = self.fixture_board_response(slug);
         self.apply_board_columns(slug, &body);
         self.refresh_seq += 1;
         self.mark_dirty();
         let since = self.cursor;
         self.fixture_tail_subscribe(slug, since);
+    }
+
+    // ── fixture E2.5: canned detail + wire recording ─────────────────────
+
+    /// The canned snapshot decoder WITH the fixture mutators' status
+    /// overrides applied (the re-snapshot after an action PATCH provably
+    /// reflects the move). The canned board is a LANE view (the server
+    /// groups tasks into the fixed lanes by status), so an override must
+    /// complete the lane move — a row left behind would sit status-mismatched
+    /// in its old lane and the lane constraints would filter it from the
+    /// flat card view.
+    fn fixture_board_response(&self, slug: &str) -> KanbanBoardResponse {
+        let mut value = fixture_board_json(slug);
+        if !self.fixture_status_overrides.is_empty()
+            && let Some(columns) = value.get_mut("columns").and_then(|c| c.as_array_mut())
+        {
+            let mut moved: Vec<(String, serde_json::Value)> = Vec::new();
+            for column in columns.iter_mut() {
+                let Some(name) = column.get("name").and_then(|n| n.as_str()) else {
+                    continue;
+                };
+                let lane = name.to_owned();
+                let Some(tasks) = column.get_mut("tasks").and_then(|t| t.as_array_mut()) else {
+                    continue;
+                };
+                let mut kept: Vec<serde_json::Value> = Vec::new();
+                for task in tasks.drain(..) {
+                    let id = task
+                        .get("id")
+                        .and_then(|id| id.as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    let mut object = task.as_object().expect("canned task object").clone();
+                    if let Some(status) = self.fixture_status_overrides.get(&id) {
+                        object.insert("status".to_owned(), json!(status));
+                        if *status != lane {
+                            moved.push((status.clone(), Value::Object(object)));
+                            continue;
+                        }
+                    }
+                    kept.push(Value::Object(object));
+                }
+                *tasks = kept;
+            }
+            for (status, row) in moved {
+                for column in columns.iter_mut() {
+                    if column.get("name").and_then(|n| n.as_str()) == Some(&status)
+                        && let Some(tasks) = column.get_mut("tasks").and_then(|t| t.as_array_mut())
+                    {
+                        tasks.push(row.clone());
+                    }
+                }
+            }
+        }
+        serde_json::from_value(value).expect("canned KanbanBoardResponse")
+    }
+
+    /// Open a canned detail: the typed response decodes through the SAME
+    /// [`detail_view_from`] mapper as the real fetch. Overrides flip the
+    /// canned status; a re-block-after-unblock's appended event keeps the
+    /// canned history honest.
+    fn fixture_open_detail(&mut self, task_id: &str) {
+        match self.fixture_detail_value(task_id) {
+            Some(value) => {
+                let response: KanbanTaskDetailResponse =
+                    serde_json::from_value(value).expect("canned detail decode");
+                self.apply_detail_fetch(task_id, response);
+                self.mark_dirty();
+            }
+            None => {
+                // A canned MISS mirrors a real 404 on the detail row.
+                self.detail = Some(TaskDetailView {
+                    id: task_id.to_owned(),
+                    error: "Failed to load task: HTTP 404: Not Found".to_owned(),
+                    ..TaskDetailView::default()
+                });
+                self.mark_dirty();
+            }
+        }
+    }
+
+    /// The canned detail response JSON: t_k5 carries the FULL blocked
+    /// history (needs_input, recurrences 2, a legacy null-reason block, an
+    /// earlier unblocked, a commented event), t_o2 the suffixed
+    /// "Unblocked (Ready)" rendering; every other canned card derives a
+    /// minimal detail from the canned board row (overrides included).
+    fn fixture_detail_value(&self, task_id: &str) -> Option<serde_json::Value> {
+        let mut base = match task_id {
+            "t_k5" => Some(json!({
+                "task": {
+                    "id": "t_k5", "title": "Blocked card", "status": "blocked",
+                    "assignee": "ops", "priority": 3,
+                    "body": "body fallback when no summary",
+                    "block_kind": "needs_input", "block_recurrences": 2
+                },
+                "comments": [
+                    {"id": 11, "author": "desktop", "body": "prior unblock note",
+                     "created_at": 40}
+                ],
+                "events": [
+                    {"id": 1, "kind": "created", "payload": {"status": "todo"}, "created_at": 10},
+                    {"id": 2, "kind": "status", "payload": {"status": "ready"}, "created_at": 20},
+                    {"id": 3, "kind": "claimed", "payload": {"source_status": "ready"}, "created_at": 30},
+                    {"id": 4, "kind": "blocked",
+                     "payload": {"kind": "needs_input", "reason": null, "source_status": "ready"},
+                     "created_at": 40},
+                    {"id": 5, "kind": "unblocked", "created_at": 50},
+                    {"id": 6, "kind": "commented", "payload": {"author": "desktop"}, "created_at": 55},
+                    {"id": 7, "kind": "blocked",
+                     "payload": {"kind": "needs_input",
+                                 "reason": "Which schema should the store use - v1 or v2?",
+                                 "recurrences": 2, "source_status": "ready"},
+                     "created_at": 60}
+                ],
+                "links": {"parents": [], "children": []},
+                "runs": []
+            })),
+            "t_o2" => Some(json!({
+                "task": {
+                    "id": "t_o2", "title": "Finished op", "status": "done",
+                    "latest_summary": "ops summary", "result": "ops summary"
+                },
+                "comments": [],
+                "events": [
+                    {"id": 21, "kind": "created", "payload": {"status": "todo"}, "created_at": 10},
+                    {"id": 22, "kind": "unblocked",
+                     "payload": {"status": "ready", "resume_status": "ready"}, "created_at": 20},
+                    {"id": 23, "kind": "completed", "created_at": 30}
+                ],
+                "runs": []
+            })),
+            _ => None,
+        };
+        if let Some(base) = base.as_mut() {
+            // Overrides flip the canned task's status (a re-fetch after an
+            // action PATCH sees the moved task) and append the canned
+            // `unblocked` event the server would have appended (payload
+            // status rides; the plain-`ready` landing shows "Unblocked").
+            override_task_status(base, task_id, &self.fixture_status_overrides);
+            if self.fixture_status_overrides.contains_key(task_id) {
+                append_unblocked_event(base);
+            }
+            self.fixture_apply_comment_rows(base, task_id);
+            return Some(base.clone());
+        }
+        // Generic: the current canned board row (overrides included) grows
+        // the minimal detail sections. A canned MISS (the id is not on the
+        // board) returns None → the 404-shaped canned error row.
+        let row = self
+            .columns
+            .iter()
+            .flat_map(|column| column.tasks.iter())
+            .find(|task| task.id == task_id)?;
+        let row_value = serde_json::to_value(row).expect("canned task row serializes");
+        Some(json!({
+            "task": row_value,
+            "comments": self
+                .fixture_comments
+                .get(task_id)
+                .map(|rows| serde_json::to_value(rows).expect("canned comments"))
+                .unwrap_or_else(|| json!([])),
+            "events": [
+                {"id": 1, "kind": "created",
+                 "payload": {"status": row.status, "assignee": row.assignee}, "created_at": 10}
+            ],
+            "runs": []
+        }))
+    }
+
+    /// Accumulated fixture comment rows (submitted comments ride the
+    /// canned re-fetch — mobile re-fetch parity).
+    fn fixture_apply_comment_rows(&self, base: &mut serde_json::Value, task_id: &str) {
+        let Some(extra) = self.fixture_comments.get(task_id) else {
+            return;
+        };
+        if extra.is_empty() {
+            return;
+        }
+        let Some(comments) = base
+            .get_mut("comments")
+            .and_then(|comments| comments.as_array_mut())
+        else {
+            return;
+        };
+        for comment in extra {
+            comments.push(json!({
+                "id": comment.id, "author": comment.author,
+                "body": comment.body, "created_at": comment.created_at
+            }));
+        }
+    }
+
+    /// Fixture comment submit: record the EXACT wire body (E2.1's json!
+    /// shape) and accumulate the row; the caller re-fetches the detail.
+    fn fixture_submit_comment(&mut self, task_id: &str, text: &str) {
+        self.detail_wire_comment = json!({"body": text, "author": "desktop"}).to_string();
+        let id = self.fixture_comment_next_id as i64;
+        self.fixture_comment_next_id += 1;
+        self.fixture_comments
+            .entry(task_id.to_owned())
+            .or_default()
+            .push(KanbanComment {
+                id,
+                author: "desktop".to_owned(),
+                body: text.to_owned(),
+                created_at: id,
+            });
+        if let Some(detail) = self.detail.as_mut() {
+            detail.busy = false;
+        }
+        self.mark_dirty();
+    }
+
+    /// Fixture action PATCH: record the EXACT body, mutate the canned
+    /// board, re-snapshot it, re-open the detail (the moved status comes
+    /// back), then arm the nudge — the real path's aftermath, fixture-ized.
+    async fn fixture_apply_action(&mut self, task_id: &str, body: &UpdateTaskBody) {
+        self.detail_wire_action = serde_json::to_string(body).expect("action body serializes");
+        let status = body.status.clone().unwrap_or_default();
+        self.fixture_status_overrides
+            .insert(task_id.to_owned(), status);
+        if let Some(detail) = self.detail.as_mut() {
+            // The canned fetch chain clears busy (mobile ops never leave it).
+            detail.busy = false;
+        }
+        self.reload_board().await;
+        self.op_arm_nudge();
+        self.open_task_detail(task_id).await;
+        self.mark_dirty();
+    }
+
+    /// Canned worker-log tails: t_k5 has one (truncated, sized); every
+    /// other canned task has none (`exists=false`).
+    fn fixture_task_log(&mut self, task_id: &str) {
+        let (exists, truncated, size, content) = match task_id {
+            "t_k5" => (
+                true,
+                true,
+                512,
+                "spawn: worker starts\nspawn: env ready\nloop: tick".to_owned(),
+            ),
+            _ => (false, false, 0, String::new()),
+        };
+        if let Some(detail) = self.detail.as_mut() {
+            detail.log = content;
+            detail.log_state = format!("exists={exists} truncated={truncated} size={size}");
+            detail.log_hint = if !exists {
+                "No worker log for this task.".to_owned()
+            } else if truncated {
+                "Showing the last 16384 bytes (truncated).".to_owned()
+            } else {
+                String::new()
+            };
+            detail.log_loaded = true;
+        }
+        self.mark_dirty();
     }
 }
 
@@ -1679,11 +2933,13 @@ fn fixture_boards() -> Vec<KanbanBoard> {
     .collect()
 }
 
-/// The canned snapshot per board slug; exercises every display chain —
+/// The canned snapshot JSON per board slug; exercises every display chain —
 /// status slots, priority, summary (latest + body fallback), assignee,
-/// progress, comments, links, warnings and the empty-cell hides.
-fn fixture_board_response(slug: &str) -> KanbanBoardResponse {
-    let value = if slug == "ops-board" {
+/// progress, comments, links, warnings and the empty-cell hides. The
+/// decoder is the engine's `fixture_board_response` method (fixture status
+/// overrides applied there).
+fn fixture_board_json(slug: &str) -> serde_json::Value {
+    if slug == "ops-board" {
         json!({
             "columns": [
                 {"name": "todo", "tasks": [
@@ -1727,8 +2983,47 @@ fn fixture_board_response(slug: &str) -> KanbanBoardResponse {
             "assignees": ["desktop-dev", "researcher"],
             "latest_event_id": 100
         })
+    }
+}
+
+/// Apply the fixture mutators' status override to a canned DETAIL value's
+/// task object (the board value's override pass is the method above).
+fn override_task_status(
+    base: &mut serde_json::Value,
+    task_id: &str,
+    overrides: &HashMap<String, String>,
+) {
+    let Some(status) = overrides.get(task_id) else {
+        return;
     };
-    serde_json::from_value(value).expect("canned KanbanBoardResponse")
+    if let Some(task) = base.get_mut("task").and_then(|task| task.as_object_mut()) {
+        task.insert("status".to_owned(), json!(status));
+    }
+}
+
+/// Append the canned `unblocked` event a real unblock lands with (payload
+/// carries the landing status — "Unblocked (Ready)").
+fn append_unblocked_event(base: &mut serde_json::Value) {
+    let status = base
+        .get("task")
+        .and_then(|task| task.get("status"))
+        .and_then(|status| status.as_str())
+        .unwrap_or("ready")
+        .to_owned();
+    let Some(events) = base
+        .get_mut("events")
+        .and_then(|events| events.as_array_mut())
+    else {
+        return;
+    };
+    let next_id = events
+        .last()
+        .map(|event| event["id"].as_i64().unwrap_or(90))
+        .unwrap_or(90);
+    events.push(json!({
+        "id": next_id + 1, "kind": "unblocked",
+        "payload": {"status": status, "resume_status": status}, "created_at": next_id + 1
+    }));
 }
 
 #[cfg(test)]
@@ -1934,5 +3229,395 @@ mod tests {
         // An empty board: empty columns all stay open (boardHasWork false).
         let view = board_view(&[columns[0].clone()], &HashMap::new());
         assert!(!view.columns[0].collapsed);
+    }
+
+    // ── E2.5: the transition gate table (mobile matrix, unit-tested) ────
+
+    fn actions(status: &str) -> Vec<KanbanTaskAction> {
+        actions_for_status(status)
+    }
+
+    fn labels(actions: &[KanbanTaskAction]) -> Vec<&'static str> {
+        actions.iter().map(|action| action.label()).collect()
+    }
+
+    #[test]
+    fn the_gate_table_matrix_is_verbatim() {
+        assert_eq!(labels(&actions("triage")), vec!["Ready", "Archive"]);
+        assert_eq!(labels(&actions("todo")), vec!["Triage", "Ready", "Archive"]);
+        assert_eq!(
+            labels(&actions("scheduled")),
+            vec!["Triage", "Ready", "Archive"]
+        );
+        assert_eq!(
+            labels(&actions("ready")),
+            vec!["Triage", "Block", "Complete", "Archive"]
+        );
+        assert_eq!(
+            labels(&actions("running")),
+            vec!["Triage", "Ready", "Block", "Complete", "Archive"]
+        );
+        assert_eq!(
+            labels(&actions("blocked")),
+            vec!["Triage", "Unblock", "Complete", "Archive"]
+        );
+        assert_eq!(
+            labels(&actions("review")),
+            vec!["Triage", "Ready", "Archive"]
+        );
+        assert_eq!(labels(&actions("done")), vec!["Triage", "Ready", "Archive"]);
+        assert_eq!(labels(&actions("archived")), vec!["Triage", "Ready"]);
+        // Unknown/empty statuses offer NOTHING (never a wire move).
+        assert!(actions("").is_empty());
+        assert!(actions("pending").is_empty());
+        // No action ever targets `running` or `review`.
+        for status in [
+            "triage",
+            "todo",
+            "scheduled",
+            "ready",
+            "running",
+            "blocked",
+            "review",
+            "done",
+            "archived",
+        ] {
+            for action in actions_for_status(status) {
+                assert_ne!(action.target_status(), "running", "dispatcher-only");
+                assert_ne!(action.target_status(), "review", "not whitelisted");
+            }
+        }
+        // The case-insensitive compare (statuses arrive lowercased from the
+        // wire, but gate like mobile's `.equals`).
+        assert_eq!(
+            labels(&actions("BLOCKED")),
+            vec!["Triage", "Unblock", "Complete", "Archive"]
+        );
+    }
+
+    #[test]
+    fn the_gate_flags_carry_the_mobile_dialog_rules() {
+        assert!(KanbanTaskAction::Complete.needs_confirm());
+        assert!(KanbanTaskAction::Complete.needs_summary());
+        for action in [KanbanTaskAction::Block, KanbanTaskAction::Archive] {
+            assert!(action.needs_confirm(), "confirm gated");
+            assert!(!action.needs_summary(), "no summary gate");
+        }
+        for action in [
+            KanbanTaskAction::Triage,
+            KanbanTaskAction::Ready,
+            KanbanTaskAction::Unblock,
+        ] {
+            assert!(!action.needs_confirm(), "fires directly");
+            assert!(!action.needs_summary(), "fires directly");
+        }
+        assert_eq!(KanbanTaskAction::Unblock.target_status(), "ready");
+        assert_eq!(KanbanTaskAction::Ready.target_status(), "ready");
+        assert!(
+            KanbanTaskAction::parse("unblock").is_some(),
+            "QML label round-trip"
+        );
+        assert!(KanbanTaskAction::parse("nope").is_none());
+    }
+
+    // ── the mutation wire bodies ─────────────────────────────────────────
+
+    fn wire(action: KanbanTaskAction, summary: Option<&str>) -> serde_json::Value {
+        serde_json::to_value(action_body(action, summary)).expect("body")
+    }
+
+    #[test]
+    fn mutation_bodies_map_the_mobile_wire_shapes() {
+        // UNBLOCK is exactly the status patch (the answer rides a comment).
+        assert_eq!(
+            wire(KanbanTaskAction::Unblock, None),
+            json!({"status": "ready"})
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Unblock, Some("answer text")),
+            json!({"status": "ready"}),
+            "no summary member on a needsSummary-free action"
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Triage, None),
+            json!({"status": "triage"})
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Ready, None),
+            json!({"status": "ready"})
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Block, None),
+            json!({"status": "blocked"})
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Block, Some("s")),
+            json!({"status": "blocked"})
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Archive, None),
+            json!({"status": "archived"})
+        );
+        // COMPLETE carries summary+result as the SAME string; a blank
+        // summary serializes the bare status (the gate refuses first).
+        assert_eq!(
+            wire(KanbanTaskAction::Complete, Some("shipped")),
+            json!({"status": "done", "summary": "shipped", "result": "shipped"})
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Complete, Some("   ")),
+            json!({"status": "done"}),
+            "blank summary serializes the bare status"
+        );
+        assert_eq!(
+            wire(KanbanTaskAction::Complete, None),
+            json!({"status": "done"})
+        );
+    }
+
+    // ── the event formatter (mobile subset) ───────────────────────────────
+
+    #[test]
+    fn event_formatter_strings_match_the_mobile_port() {
+        fn view(kind: &str, payload: serde_json::Value) -> DetailEventView {
+            event_view(kind, Some(&payload))
+        }
+        // created, both branches:
+        assert_eq!(
+            view("created", json!({"status": "todo"})),
+            DetailEventView {
+                label: "Created in Todo".into(),
+                detail: String::new()
+            }
+        );
+        assert_eq!(
+            view("created", json!({"status": "todo", "assignee": "dev"})),
+            DetailEventView {
+                label: "Created in Todo by dev".into(),
+                detail: String::new()
+            }
+        );
+        assert_eq!(
+            view("status", json!({"status": "done"})),
+            DetailEventView {
+                label: "Moved to Done".into(),
+                detail: String::new()
+            }
+        );
+        assert_eq!(
+            view(
+                "status",
+                json!({"status": "ready", "reason": "parent_reopened", "parent": "t_9"})
+            ),
+            DetailEventView {
+                label: "Moved to Ready".into(),
+                detail: "Parent t_9 reopened".into()
+            }
+        );
+        assert_eq!(
+            view(
+                "status",
+                json!({"status": "blocked", "reason": "worker died"})
+            ),
+            DetailEventView {
+                label: "Moved to Blocked".into(),
+                detail: "worker died".into()
+            }
+        );
+        assert_eq!(
+            view("assigned", json!({"assignee": "dev"})).label,
+            "Assigned to dev"
+        );
+        assert_eq!(view("assigned", json!({})).label, "Unassigned");
+        assert_eq!(
+            view("commented", json!({"author": "ops"})).label,
+            "Comment by ops"
+        );
+        assert_eq!(view("commented", json!({})).label, "Comment by someone");
+        assert_eq!(
+            view("claimed", json!({"source_status": "review"})).label,
+            "Claimed for review"
+        );
+        assert_eq!(
+            view("claimed", json!({"source_status": "todo"})).label,
+            "Claimed by worker"
+        );
+        assert_eq!(
+            view("spawned", json!({"pid": 7001})),
+            DetailEventView {
+                label: "Worker started".into(),
+                detail: "PID 7001".into()
+            }
+        );
+        assert_eq!(view("spawned", json!({})).label, "Worker started");
+        assert_eq!(view("completed", json!({})).label, "Completed");
+        // Blocked: the reason detail; unblocked with/without the payload
+        // status (server payload parity):
+        assert_eq!(
+            view(
+                "blocked",
+                json!({"reason": "need the answer", "kind": "needs_input", "recurrences": 2})
+            )
+            .detail,
+            "need the answer"
+        );
+        assert_eq!(
+            view("blocked", json!({"reason": null})).detail,
+            String::new()
+        );
+        assert_eq!(view("unblocked", json!("")).label, "Unblocked");
+        assert_eq!(
+            view("unblocked", json!({"status": "ready"})).label,
+            "Unblocked (Ready)"
+        );
+        assert_eq!(
+            view("reclaimed", json!({"reason": "stale claim"})).detail,
+            "stale claim"
+        );
+        assert_eq!(view("specified", json!({})).label, "Specified");
+        assert_eq!(view("promoted", json!({})).label, "Promoted to ready");
+        assert_eq!(
+            view("scheduled", json!({"reason": "later"})).detail,
+            "later"
+        );
+        assert_eq!(view("archived", json!({})).label, "Archived");
+        assert_eq!(
+            view("reprioritized", json!({"priority": 7})).label,
+            "Priority set to 7"
+        );
+        // A JSON-STRING payload (the legacy wire form) parses like the
+        // object form — mobile extractPayloadMap parity.
+        assert_eq!(
+            event_view("unblocked", Some(&json!("{\"status\": \"todo\"}"))).label,
+            "Unblocked (Todo)",
+            "stringified payloads parse to the object form"
+        );
+        assert_eq!(
+            event_view(
+                "created",
+                Some(&json!("{\"status\": \"todo\", \"assignee\": \"dev\"}"))
+            )
+            .label,
+            "Created in Todo by dev"
+        );
+        // Unknown kinds: Title-Case label + primitive k=v joins.
+        let mut payload = serde_json::Map::new();
+        payload.insert("why".to_owned(), json!("here"));
+        payload.insert("nested".to_owned(), json!({"x": 1}));
+        payload.insert("num".to_owned(), json!(3));
+        let unknown = event_view("weird_kind", Some(&serde_json::Value::Object(payload)));
+        assert_eq!(unknown.label, "Weird kind");
+        // serde_json's BTreeMap backing iterates SORTED (the repo's key rule
+        // — E2.3 save_wire note); insertion order is not preserved.
+        assert_eq!(unknown.detail, "num=3 why=here", "nested objects ride out");
+    }
+
+    // ── the block question (the detail lead) ──────────────────────────────
+
+    fn canned_blocked_events() -> Vec<KanbanDetailEvent> {
+        serde_json::from_value(json!([
+            {"id": 1, "kind": "created", "payload": {"status": "todo"}, "created_at": 10},
+            {"id": 4, "kind": "blocked",
+             "payload": {"kind": "needs_input", "reason": null}, "created_at": 40},
+            {"id": 5, "kind": "unblocked", "created_at": 50},
+            {"id": 6, "kind": "commented", "payload": {"author": "desktop"}, "created_at": 55},
+            {"id": 7, "kind": "blocked",
+             "payload": {"kind": "needs_input", "reason": "Which schema — v1 or v2?",
+                         "recurrences": 2},
+             "created_at": 60}
+        ]))
+        .expect("canned events")
+    }
+
+    #[test]
+    fn the_block_question_prefers_the_newest_reasoned_block() {
+        assert_eq!(
+            blocked_question(&canned_blocked_events()).as_deref(),
+            Some("Which schema — v1 or v2?"),
+            "a null-reason legacy block falls back to the older reasoned one"
+        );
+        // The commented event's payload has no reason field — ignored.
+        let no_reason: Vec<KanbanDetailEvent> = serde_json::from_value(json!([
+            {"id": 1, "kind": "blocked", "payload": {"reason": null}, "created_at": 40},
+            {"id": 2, "kind": "commented", "payload": {"reason": "not the question"},
+             "created_at": 55}
+        ]))
+        .expect("canned events");
+        assert_eq!(blocked_question(&no_reason), None, "no invented text");
+        // Routed variants carry the same reason-payload shape.
+        let routed: Vec<KanbanDetailEvent> = serde_json::from_value(json!([
+            {"id": 1, "kind": "block_loop_detected",
+             "payload": {"reason": "same cause again"}, "created_at": 70}
+        ]))
+        .expect("canned events");
+        assert_eq!(
+            blocked_question(&routed).as_deref(),
+            Some("same cause again")
+        );
+    }
+
+    // ── the detail view mapping ───────────────────────────────────────────
+
+    #[test]
+    fn detail_view_maps_the_typed_response() {
+        let detail: KanbanTaskDetailResponse = serde_json::from_value(json!({
+            "task": {
+                "id": "t_k5", "title": "Blocked card", "status": "blocked",
+                "assignee": "ops", "priority": 3, "body": "the body",
+                "block_kind": "needs_input", "block_recurrences": 2,
+                "last_failure_error": "worker crashed", "latest_summary": "sum"
+            },
+            "comments": [{"id": 11, "author": "desktop", "body": "note", "created_at": 40}],
+            "events": canned_blocked_events(),
+            "links": {"parents": ["t_p"], "children": []},
+            "runs": []
+        }))
+        .expect("detail");
+        let view = detail_view_from(detail);
+        assert_eq!(view.id, "t_k5");
+        assert_eq!(view.status, "blocked");
+        assert_eq!(view.status_slot, "error");
+        assert_eq!(view.assignee, "ops");
+        assert_eq!(view.priority, "3");
+        assert_eq!(
+            view.links, "1",
+            "parents + children (the detail's id lists)"
+        );
+        assert_eq!(view.block_kind, "needs_input");
+        assert_eq!(view.block_recurrences, "2");
+        assert_eq!(view.last_failure_error, "worker crashed");
+        assert_eq!(view.body, "the body");
+        assert_eq!(view.comments.len(), 1);
+        assert_eq!(
+            view.comments[0],
+            DetailCommentView {
+                author: "desktop".into(),
+                body: "note".into()
+            }
+        );
+        assert_eq!(view.events.len(), 5);
+        assert_eq!(view.block_question, "Which schema — v1 or v2?");
+        // The legacy block renders "Blocked" with no detail; the suffixed
+        // unblocked renders with the payload status:
+        assert_eq!(view.events[1].label, "Blocked");
+        assert_eq!(view.events[2].label, "Unblocked");
+        assert_eq!(view.events[4].label, "Blocked");
+
+        // A response without a task maps to the empty view ("" cells hide).
+        let empty = detail_view_from(KanbanTaskDetailResponse::default());
+        assert_eq!(empty, TaskDetailView::default());
+
+        // Priority 0 / no kind / no failures: everything hides.
+        let bare: KanbanTaskDetailResponse =
+            serde_json::from_value(json!({"task": {"id": "t_1", "title": "B", "status": "ready"}}))
+                .expect("bare");
+        let view = detail_view_from(bare);
+        assert!(
+            view.priority.is_empty()
+                && view.block_kind.is_empty()
+                && view.block_recurrences.is_empty()
+                && view.links.is_empty()
+                && view.block_question.is_empty()
+        );
     }
 }

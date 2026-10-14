@@ -41,6 +41,8 @@ fn main() {
                 // Card E2.4 kanban:
                 "qml/KanbanScreen.qml",
                 "qml/KanbanSmoke.qml",
+                // Card E2.5 kanban task detail (the drill-in page):
+                "qml/KanbanTaskDetail.qml",
             ]),
     )
     // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /
