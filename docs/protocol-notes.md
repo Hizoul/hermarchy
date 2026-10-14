@@ -2049,3 +2049,155 @@ the vendored fixture (`crates/hermes-proto/tests/fixtures/openrpc.json`, gateway
   (fixture properties INCLUDING profile, minus nothing — desktop sends profile
   explicitly) + `CronAction` value staleness + `cron.changed` notification pin +
   scope check (not auto-injected). Fixture stays unchanged.
+
+## Cron screen (E2.2 — decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `ui/cron/CronJobsScreen.kt`,
+`ui/cron/CronJobsViewModel.kt`, `ui/cron/CronJobDisplayState.kt`,
+`util/CronExpressionFormatter.kt`, `data/model/CronJob.kt`,
+`ui/common/ViewModelExt.kt` (`refreshOnChange`), `data/ws/ChangeEvents.kt`
+(`CRON = "cron.changed"`), `res/values/strings.xml` (cron_* copy). The EDITOR
+(create/update/blueprints/monitor/run-continuity, `openNewJobDialog` /
+`CronJobEditorDialog` / `saveEditor`) is deliberately NOT ported here —
+E2.3's card; deltas recorded at the end. One bullet per fact.
+
+### Mobile trace facts
+
+- Scope change → `clearScopeOwnedState()` + `loadCronJobs()`
+  (`CronJobsScreen.kt` `LaunchedEffect(dataScope)`) — the jobs view is
+  scope-owned and reloads from scratch on profile/data-scope switches.
+- Issue #784 (`CronJobsViewModel.kt:119-137`): `refreshOnChange(CRON,
+  getCronJobs)` — the `cron.changed` broadcast re-lists SILENTLY over REST
+  (no isLoading, no view reset; on success the jobs list replaces, errors
+  surface as a toast). Manual refresh (`HermesScaffold.onRefresh`) calls
+  `loadCronJobs(forceRefresh = true)` — the normal path sets
+  `isLoading = true` and replaces the list.
+- Display state (`CronJobDisplayState.kt`): `scheduled`/`active` → ACTIVE;
+  `completed` → COMPLETED; `error` → ERROR; ANY other (missing/unknown,
+  incl. `paused`) → PAUSED — "unknown states fall back to PAUSED".
+  `canPause = ACTIVE`; `canResume = PAUSED || ERROR` (COMPLETED gets
+  neither); the badge copy maps ACTIVE→"Scheduled" (strings
+  `cron_status_scheduled`), COMPLETED→"Completed", ERROR→"Error",
+  PAUSED→"Paused".
+- Row internals (mobile `CronJobsScreen.kt:139-293`): name (weight),
+  state badge, extra badges — `blocked_config` → ERROR "Blocked config",
+  `no_change` → INFO "No change" (a run-status that "looks like a failure
+  with no reason" is surfaced distinctly), `context_from` contains "self"
+  → INFO continuity badge, `last_fire_error != null` → ERROR
+  "Fire failed" badge (`cron_badge_dispatch_error`; the details dialog
+  heading is "Dispatch Error" — same stamp, two strings); then the
+  humanized schedule (`CronExpressionFormatter.cronToHumanReadable
+  (job.scheduleText)`), then the RAW scheduleText dim/0.7-alpha below;
+  actions right-aligned: edit, pause (canPause), resume (canResume),
+  trigger ("run", always), delete → confirm ONLY
+  (`requestDeleteJob` → dialog → `confirmDeleteJob`).
+- Run-details dialog (read-only, `CronJobsScreen.kt:314-356`): status
+  (`blocked_config`/`no_change` special copy, empty → "unknown"),
+  `last_run_at`, schedule humanized, `last_error`, fire-error
+  `detail (at)`, script, monitor source.
+- Formatter (`util/CronExpressionFormatter.kt`) semantics: trim +
+  collapse whitespace; strictly 5 fields else return the input unchanged.
+  Shortcut table first: `*/N * * * *` → "Every N minutes"; `0 */N * * *`
+  → "Every N hours"; `0 0 * * *` → "Every day at midnight". DOM+month
+  (single dom, single month, single h+min, dow `*`): "On $Month $dom
+  ordinal at $time" (midnight → "at midnight"); dom-only: "On the
+  $ordinal of every month at $time". DOW (dow single or range, dom/month
+  `*`): "Every $DayName at $time" (dowNames has EIGHT entries — Sunday
+  both at 0 and 7; values beyond index 7 throw → catch → "Raw:
+  $schedule"), range "1-5" → "At $time Monday through Friday" (start/end
+  in 0..7). General day (dom/month/dow all `*`, one minute value, any
+  hours list): "At 08:00, 09:00 and 18:30 every day". Ordinals: 11-13 →
+  th, else 1st/2nd/3rd/th; `formatTime` → "midnight" at 0:0, else
+  %02d:%02d. `parseField` supports `*`, ranges a-b, comma lists
+  (distinct+sorted) — the min/max params only bound the `*` expansion,
+  NOT the parsed values. Non-5-field input, unparseable fields (empty
+  lists), or out-of-pattern shapes return the schedule unchanged; a
+  thrown parse error yields "Raw: $schedule" (the catch class).
+- Actions (mobile optimistic-update semantics): pause/resume set the row
+  state optimistically ("paused"/"scheduled") and REVERT + toast on
+  failure ("Failed to pause cron job: …"); delete removes optimistically
+  and reverts on failure; trigger changes nothing locally, toasts
+  success/failure. Delete NEVER fires without the confirm dialog (one tap
+  can't delete).
+- Engine REST surface: the E2.1 `api/cron/*` table (above) — these mobile
+  VM methods all ride `api/cron/jobs…`.
+
+### Desktop architecture + decisions (before code)
+
+- Files per the T7/T8/E1.4 split: Qt-free engine `crates/hermes-app/src/
+  cron.rs` + bridge `cron_bridge.rs`. The engine owns BOTH transports per
+  activated profile: its own `WsClient` (E1.2 sessions precedent —
+  `cron.changed` is a global session-less broadcast; owning-transport
+  routing means the engine's own connection keeps receiving it) feeding
+  the engine inbox via forwarders, and ONE E2.1 `RestClient` for the list
+  + quick actions (T7 profiles + secrets; logs-engine activation arm:
+  token → SPA-mint first + stored fallback, ticket → cookie-only
+  `AuthMode::Basic` client, issue #470; stale → AUTH_STALE_MESSAGE +
+  the sessions-class stale flag, Connect screen owns re-auth).
+- Engine ops: `Activate{profile_id}`, `Refresh` (visit / retry / manual),
+  `Pause{id}`, `Resume{id}`, `Trigger{id}`, `RequestDelete{id}`,
+  `ConfirmDelete`, `CancelDelete`, `StartFixture`. `cron.changed` →
+  SILENT re-list: one queued Refresh (serial-inbox coalescing,
+  `changed_queued` — sessions parity); NO loader, NO view reset.
+- Quick-action semantics (CARD LOCK, kills the mobile optimistic shape):
+  NO optimistic mutation — a failed action keeps the current list and
+  surfaces it on `actionError` (mobile toast copy without the toast); a
+  completed action re-lists over REST (the fresh list replaces; every
+  completed action + refresh bumps `refreshSeq`). Stale-token failures
+  surface the stale flag (no retries anywhere, T4 policy).
+- Delete confirm: `delete_target` lives in the ENGINE (mobile VM shape —
+  `requestDeleteJob`/`confirmDeleteJob`/`dismissDeleteDialog` with the
+  empty-target no-op) and mirrors as `deleteTargetId`/`deleteTargetName`
+  properties; the QML dialog is dumb.
+- Snapshot = parallel per-row QStringLists behind ONE notify
+  (`cronChanged`), the locked bridge rendering pattern: `row_ids`,
+  `row_names`, `row_badges` (mobile badge copy), `row_slots`
+  (`success`/`info`/`error`/`neutral` — StatusBadgeType mapping),
+  `row_schedule_human`, `row_schedule_raw` (scheduleText port chain:
+  primitive → object["display"] → schedule_display → ""), `row_runs`
+  (non-empty last-run alias; blocked_config/no_change rendered with their
+  mobile special copy, `cron_status_blocked_config` = "Blocked (config)"), `row_nexts` (next-run alias), `row_fires`
+  ("" or the mobile details-dialog build `detail (at)`, prefixed "Missed
+  fire" — the distinct row cue), `row_can_pause`/`row_can_resume`
+  ("true"/"false" strings — the display-state port's canPause/canResume).
+  Empty-string cells hide their element (sessions preview convention).
+- SWR jobsCache NOT ported (E1.4 logs precedent): no cache, no TTL; the
+  change push + manual refresh replace it. Toasts NOT ported (no toast
+  surface on the desktop shell): success/failure feedback = the list
+  itself + the error surfaces. Mobile `ToastEffect`/`ToastHost` and the
+  `clearToast` plumbing drop.
+- Loading view: spinner only while the view is EMPTY
+  (`isLoading && jobs.isEmpty()` is mobile's own skeleton leg; mobile's
+  pull-refresh spinner on a NON-empty list is not ported — the list stays
+  put and updates in place, logs/sessions precedent). Error view wins
+  over the empty view; retry → non-forced refresh (mobile ErrorState
+  onRetry parity). Empty state copy: "No cron jobs" /
+  "Scheduled jobs will appear here." (mobile cron_empty semantics); the
+  empty state carries NO create action — the editor is E2.3 (delta).
+- Desktop row adds (CARD LOCK: the row display carries last-run status +
+  next-run time inline — they only ride mobile's details dialog): name +
+  state badge, run-status line (alias value; blocked_config/no_change
+  special copy), "Next: …" when the next-run alias is non-empty,
+  schedules (human + raw), the fire-error cue in the theme error color,
+  and the Tab-navigable action row (Pause when canPause / Resume when
+  canResume, always Trigger "Run", Delete). The run-details dialog and
+  the edit affordance stay unported (E2.3's card may want the details
+  surface — mobile RunDetailsDialog fields are recorded above).
+- Formatter port = pure Rust `cron_to_human_readable`, unit-tested
+  against the mobile cases: shortcut table, dom+month, dow single/range
+  (Sunday 0 AND 7 mapping), general day list with the ", and" joiner,
+  ordinals 11-13, midnight, non-5-field passthrough, "Raw: " catch class
+  (out-of-range dow indexing).
+- SCREENS table 4 → 5 APPEND-ONLY (card hotspot): `cron` joins as the 5th
+  entry (Ctrl+5, label "Cron"); nav action `nav.cron` + rail + palette +
+  stack page derive (T6 design); the E1.4 seats stand. No `cron.*` screen-
+  scoped action in this card.
+- Fixture (`--cronsmoke`): in-memory canned `CronJob` list (no sockets,
+  no stores) — the fixture list MUTATES on actions (pause/resume flip the
+  canned state, trigger/delete land) so each completed action's re-list
+  shows the effect; a canned-fail job id answers every action with a
+  failure (rows kept, actionError surfaces); the canned `cron.changed`
+  push (silent re-list) fires ~100 ms after StartFixture, sessions
+  pattern. Wire-path (EXACT REST paths+methods + re-list-after-action)
+  coverage lives in the engine's wiremock #[test]s, wire-shape tests stay
+  under hermes-proto (E1.4 discipline).
