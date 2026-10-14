@@ -618,6 +618,8 @@ dependencies = [
  "cxx-qt-lib",
  "hermes-proto",
  "hermes-store",
+ "rusqlite",
+ "serde",
  "serde_json",
  "tokio",
 ]

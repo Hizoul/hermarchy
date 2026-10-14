@@ -1,0 +1,309 @@
+//! Card T8 Chat bridge — the QObject wiring the chat engine into QML.
+//!
+//! Split mirrors T6/T7 (shell.rs / qobjects.rs): ALL logic lives in the
+//! Qt-free engine ([`crate::chat`] reducer + [`crate::chat_engine`] task);
+//! this file only binds engine snapshots to Qt properties and forwards
+//! GUI-side commands. The transcript model renders from the card-decided
+//! PARALLEL QStringList properties (`rowIds`/`rowKinds`/`rowTexts`/
+//! `rowStatuses`) — a Repeater/ListView reads `rowIds` as its model and
+//! indexes the other three per row (cxx-qt 0.10 has no list-model surface;
+//! protocol-notes decision).
+//!
+//! Secrets discipline: nothing here logs; composer text goes straight into
+//! the engine (store writes on its side), never anywhere else.
+
+use core::pin::Pin;
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::{QString, QStringList};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::chat::ChatSnapshot;
+use crate::chat_engine::ChatEngine;
+
+/// Chatsmoke verdict statics — consumed by main.rs after the event loop
+/// exits (SELFTEST_* pattern from shell.rs). No secrets ever ride here.
+pub static CHATSMOKE_DONE: AtomicBool = AtomicBool::new(false);
+pub static CHATSMOKE_FAILED: AtomicBool = AtomicBool::new(false);
+pub static CHATSMOKE_REPORT: Mutex<String> = Mutex::new(String::new());
+
+/// The bridge definition for the chat QObject.
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        /// A Qt Core UTF-16 string.
+        type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qstringlist.h");
+        /// A Qt Core list of strings (transcript rows + session registry).
+        type QStringList = cxx_qt_lib::QStringList;
+    }
+
+    extern "RustQt" {
+        /// Chat state + the engine handle (card T8).
+        #[qobject]
+        #[qml_element]
+        // ── transcript: parallel append-only model (protocol-notes) ──
+        #[qproperty(QStringList, row_ids, cxx_name = "rowIds", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, row_kinds, cxx_name = "rowKinds", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, row_texts, cxx_name = "rowTexts", READ, NOTIFY = chat_changed)]
+        #[qproperty(
+            QStringList,
+            row_statuses,
+            cxx_name = "rowStatuses",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        // ── session identity ──
+        #[qproperty(bool, active, READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, stored_id, cxx_name = "storedId", READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, title, READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, session_ids, cxx_name = "sessionIds", READ, NOTIFY = chat_changed)]
+        #[qproperty(
+            QStringList,
+            session_titles,
+            cxx_name = "sessionTitles",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        // ── gateway + turn state ──
+        #[qproperty(QString, gateway_label, cxx_name = "gatewayLabel", READ, NOTIFY = chat_changed)]
+        #[qproperty(bool, can_submit, cxx_name = "canSubmit", READ, NOTIFY = chat_changed)]
+        #[qproperty(bool, turning, READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, status_label, cxx_name = "statusLabel", READ, NOTIFY = chat_changed)]
+        // ── error surface (stale flag drives the connect affordance) ──
+        #[qproperty(QString, error, READ, NOTIFY = chat_changed)]
+        #[qproperty(
+            bool,
+            error_auth_stale,
+            cxx_name = "errorAuthStale",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        // ── chatsmoke mode (the offscreen driver attaches on it) ──
+        #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
+        type Chat = super::ChatRust;
+
+        /// Shared property-change notification for every property above.
+        #[qsignal]
+        #[cxx_name = "chatChanged"]
+        fn chat_changed(self: Pin<&mut Self>);
+
+        /// The chatsmoke driver wrote its verdict; QML forwards this to
+        /// `Qt.quit()` so main.rs can consume the `CHATSMOKE_*` statics.
+        #[qsignal]
+        #[cxx_name = "chatsmokeFinish"]
+        fn chatsmoke_finish(self: Pin<&mut Self>);
+
+        /// Snapshot pump: drains engine snapshots onto the properties (the
+        /// main.qml Timer calls it; all Qt mutations stay on the GUI thread).
+        #[qinvokable]
+        #[cxx_name = "pumpChats"]
+        fn pump_chats(self: Pin<&mut Self>);
+
+        /// Composer submission. Enter/Shift+Enter were resolved in QML; the
+        /// bridge decides steer-vs-submit from the live `turning` mirror
+        /// (the engine re-checks the streaming state before steering).
+        #[qinvokable]
+        fn send(self: Pin<&mut Self>, text: &QString);
+
+        /// Seal the streamed partial immediately, let the gateway's
+        /// turn-end sentinel close the turn (fixture: canned sentinel).
+        #[qinvokable]
+        fn interrupt(self: Pin<&mut Self>);
+
+        /// Drop the current session bound state (the next send creates a
+        /// fresh session; the old one stays in the registry).
+        #[qinvokable]
+        #[cxx_name = "newSession"]
+        fn new_session(self: Pin<&mut Self>);
+
+        /// Switch to a stored session id (resume + canonical merge).
+        #[qinvokable]
+        #[cxx_name = "openSession"]
+        fn open_session(self: Pin<&mut Self>, session_id: &QString);
+
+        /// Attach to a saved connection profile (empty id = the selected
+        /// profile; secrets never cross this boundary).
+        #[qinvokable]
+        fn activate(self: Pin<&mut Self>, profile_id: &QString);
+
+        /// (Re)load the session registry from the store.
+        #[qinvokable]
+        #[cxx_name = "reloadSessions"]
+        fn reload_sessions(self: Pin<&mut Self>);
+
+        /// --chatsmoke only: canned fixture gateway, in-memory (no sockets,
+        /// no stores).
+        #[qinvokable]
+        #[cxx_name = "startFixture"]
+        fn start_fixture(self: Pin<&mut Self>);
+
+        /// Chatsmoke driver's verdict (ChatSmoke.qml; never called in
+        /// normal runs). First call wins — a late watchdog cannot overwrite.
+        #[qinvokable]
+        #[cxx_name = "finishChatsmoke"]
+        fn finish_chatsmoke(self: Pin<&mut Self>, failed: bool, report: &QString);
+    }
+}
+
+/// Rust state behind the `Chat` QObject. Property fields ARE the storage.
+pub struct ChatRust {
+    row_ids: QStringList,
+    row_kinds: QStringList,
+    row_texts: QStringList,
+    row_statuses: QStringList,
+    active: bool,
+    stored_id: QString,
+    title: QString,
+    session_ids: QStringList,
+    session_titles: QStringList,
+    gateway_label: QString,
+    can_submit: bool,
+    turning: bool,
+    status_label: QString,
+    error: QString,
+    error_auth_stale: bool,
+    chatsmoke: bool,
+    /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
+    engine: ChatEngine,
+    /// Snapshot channel drained by `pump_chats` on the GUI thread.
+    engine_rx: Arc<Mutex<std::sync::mpsc::Receiver<ChatSnapshot>>>,
+}
+
+impl Default for ChatRust {
+    fn default() -> Self {
+        let engine = ChatEngine::new();
+        let engine_rx = engine.receiver();
+        Self {
+            row_ids: QStringList::default(),
+            row_kinds: QStringList::default(),
+            row_texts: QStringList::default(),
+            row_statuses: QStringList::default(),
+            active: false,
+            stored_id: QString::default(),
+            title: QString::default(),
+            session_ids: QStringList::default(),
+            session_titles: QStringList::default(),
+            // The initial gateway label matches the engine's own start
+            // value (EngineTask::gateway_label init).
+            gateway_label: QString::from("disconnected"),
+            can_submit: false,
+            turning: false,
+            status_label: QString::default(),
+            error: QString::default(),
+            error_auth_stale: false,
+            chatsmoke: std::env::args().any(|arg| arg == "--chatsmoke"),
+            engine,
+            engine_rx,
+        }
+    }
+}
+
+impl qobject::Chat {
+    // ── invokables ───────────────────────────────────────────────────────
+
+    /// Drain queued engine snapshots onto the properties. Snapshots are
+    /// cumulative full states, so only the newest one is applied — the
+    /// intermediate ones collapse at the frame level (protocol-notes delta
+    /// vs mobile's per-buffer throttle: one batch per pump).
+    pub fn pump_chats(mut self: Pin<&mut Self>) {
+        let newest = {
+            let rx = self.as_ref().rust().engine_rx.clone();
+            let guard = rx.lock().expect("chat engine receiver mutex poisoned");
+            let mut last: Option<ChatSnapshot> = None;
+            while let Ok(snapshot) = guard.try_recv() {
+                last = Some(snapshot);
+            }
+            last
+        };
+        let Some(snapshot) = newest else {
+            return;
+        };
+        let gateway_label = snapshot.gateway_label;
+        self.as_mut().rust_set(|rust| {
+            rust.row_ids = qsl(snapshot.rows.iter().map(|r| r.id.clone()));
+            rust.row_kinds = qsl(snapshot.rows.iter().map(|r| r.kind.to_owned()));
+            rust.row_texts = qsl(snapshot.rows.iter().map(|r| r.text.clone()));
+            rust.row_statuses = qsl(snapshot.rows.iter().map(|r| r.status.to_owned()));
+            rust.active = snapshot.active;
+            rust.stored_id = QString::from(snapshot.stored_id.as_str());
+            rust.title = QString::from(snapshot.title.as_str());
+            rust.session_ids = qsl(snapshot.sessions.iter().map(|s| s.session_id.clone()));
+            rust.session_titles = qsl(snapshot.sessions.iter().map(|s| s.title.clone()));
+            rust.gateway_label = QString::from(gateway_label);
+            rust.can_submit = snapshot.can_submit;
+            rust.turning = snapshot.turning;
+            rust.status_label = QString::from(snapshot.status_label.as_str());
+            rust.error = QString::from(snapshot.error.as_str());
+            rust.error_auth_stale = snapshot.error_auth_stale;
+        });
+        self.as_mut().chat_changed();
+    }
+
+    pub fn send(mut self: Pin<&mut Self>, text: &QString) {
+        let steer = self.as_ref().rust().turning;
+        self.as_ref().rust().engine.send(&text.to_string(), steer);
+        self.as_mut().chat_changed();
+    }
+
+    pub fn interrupt(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.interrupt();
+        self.as_mut().chat_changed();
+    }
+
+    pub fn new_session(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.new_session();
+        self.as_mut().chat_changed();
+    }
+
+    pub fn open_session(mut self: Pin<&mut Self>, session_id: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .resume_session(&session_id.to_string());
+        self.as_mut().chat_changed();
+    }
+
+    pub fn activate(mut self: Pin<&mut Self>, profile_id: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .activate(&profile_id.to_string());
+        self.as_mut().chat_changed();
+    }
+
+    pub fn reload_sessions(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.reload_sessions();
+        self.as_mut().chat_changed();
+    }
+
+    pub fn start_fixture(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.start_fixture();
+        self.as_mut().chat_changed();
+    }
+
+    pub fn finish_chatsmoke(mut self: Pin<&mut Self>, failed: bool, report: &QString) {
+        // First verdict wins (selftest precedent) — a late watchdog cannot
+        // overwrite an earlier result.
+        if CHATSMOKE_DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        *CHATSMOKE_REPORT.lock().expect("chatsmoke report poisoned") = report.to_string();
+        CHATSMOKE_FAILED.store(failed, Ordering::SeqCst);
+        self.as_mut().chatsmoke_finish();
+    }
+
+    // ── helper (GUI thread only) ─────────────────────────────────────────
+
+    /// Mutate the Rust state through the pinned wrapper in one borrow.
+    fn rust_set(mut self: Pin<&mut Self>, f: impl FnOnce(&mut ChatRust)) {
+        // See qobjects.rs: ChatRust is a plain data struct (Unpin); the
+        // pinned cxx-qt wrapper yields &mut for the closure.
+        f(self.as_mut().rust_mut().get_mut());
+    }
+}
+
+fn qsl(items: impl IntoIterator<Item = String>) -> QStringList {
+    items.into_iter().map(QString::from).collect()
+}

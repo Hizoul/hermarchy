@@ -1,50 +1,31 @@
 //! Chat engine + transcript reducer (card T8) — Qt-free logic, ported from
-//! the mobile chat stack (traces in docs/protocol-notes.md § Chat streaming).
+//! the mobile chat stack (traces in docs/protocol-notes.md § Chat streaming
+//! UI + persistence, which carries every decision referenced here).
 //!
-//! Split (mirrors T7's connect.rs / qobjects.rs): everything here is plain
-//! Rust + tokio; the QML bridge lives in [`crate::chat_bridge`]. The engine
-//! owns one tokio runtime, the WS client handle (hermes-proto), both store
-//! handles (hermes-store chat.db + profiles) and streams [`ChatSnapshot`]s
-//! over a std mpsc that the bridge pump drains on the GUI thread.
+//! Split mirrors T7 (connect.rs / qobjects.rs): pure logic + the tokio engine
+//! live here; the QML-facing bridge lives in [`crate::chat_bridge`]. The
+//! engine owns one tokio runtime and drives the WS client (hermes-proto) +
+//! both store handles (hermes-store chat.db + profiles); it streams
+//! [`ChatSnapshot`]s over a std mpsc that the bridge pump drains on the GUI
+//! thread.
 //!
-//! Pure logic is kept in free functions + [`EngineState`] methods so unit
-//! tests drive the reducer without sockets or stores:
-//! * [`render_agent_text`] — minimal markdown → RichText HTML (decision in
-//!   protocol-notes: paragraph / bold / inline+block code; not monospaced —
-//!   T10 owns the font token),
-//! * [`is_interrupt_sentinel`] / [`normalize_gateway_notice`] — GatewayNotice
-//!   ports (interrupt sentinels become SYSTEM notices, never assistant prose),
-//! * [`strip_sealed_orphan_prefix`] — issue #842 (the complete payload repeats
-//!   text already sealed at tool.start),
-//! * [`EngineState::reduce`] — the event reducer (message/tool lifecycle,
-//!   notices, resync) returning store write actions,
-//! * [`canonical_message`] + [`EngineState::apply_canonical_history`] — the
-//!   resume-result merge (canonical rows key as `rest-<storedId>-<rowId>`).
+//! Everything is fed through ONE inbox channel (`while let Some(msg) =
+//! inbox.recv()`), so the reducer runs strictly serially with no shared
+//! locks: ops from the bridge, WS events/status from small forwarder tasks,
+//! fixture events from the canned --chatsmoke gateway, and self-directed
+//! ops (resync after a missed-event window). Pure logic is unit-testable
+//! without sockets or stores.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc;
-use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_proto::jsonrpc2::EventEnvelope;
-use hermes_proto::methods as rpc;
-use hermes_proto::params::{
-    DESKTOP_SESSION_SOURCE, PromptSubmitParams, SessionCorrectionParams, SessionCreateParams,
-    SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult, SessionInterruptParams,
-    SessionInterruptResult, SessionCorrectionResult, SessionResumeParams, SessionResumeResult,
-};
-use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
-use hermes_proto::ws::{
-    CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, RpcCallError,
-    WsClient, WsConfig, WsIncoming,
-};
-use hermes_store::{Message, Provenance, Role, SessionRecord, Store, ToolStatus, canonical_message_order};
-use serde_json::{json, Value};
-use tokio::runtime::Runtime;
-use tokio::sync::{broadcast, mpsc, watch};
+use hermes_proto::ws::{CredentialSource, WsConfig};
+use hermes_store::{Message, Provenance, Role, SessionRecord, Store, ToolStatus};
+use serde_json::{Value, json};
 
-// ── Transcript row view (bridge-mirroring types) ─────────────────────────────
+// ── Transcript row view (bridge-mirroring types) ────────────────────────────
 
 /// Kind strings for [`RowView`] (mobile MessageRole subset; assistant=agent).
 pub const KIND_USER: &str = "user";
@@ -59,71 +40,83 @@ pub const STATUS_COMPLETED: &str = "completed";
 pub const STATUS_FAILED: &str = "failed";
 
 /// One transcript row as the bridge model renders it. `text` is ALREADY
-/// rendered for the view (RichText HTML for agent rows; escaped plain text
-/// elsewhere; tool rows carry `name · status`). The plain (unrendered) text
-/// lives only in the persisted [`Message`].
+/// rendered for the view (RichText HTML for agent rows, escaped plain text
+/// elsewhere, `name · status` for tools); the PLAIN text lives only in the
+/// persisted [`Message`] — the view transform re-runs on every reload.
+/// `key` is the stable match key of idempotent event matching (tool rows:
+/// the tool_call_id or, when the payload lacks one, the tool name; agent
+/// rows: the completion id once known).
 #[derive(Debug, Clone, PartialEq)]
 pub struct RowView {
     pub id: String,
     pub kind: &'static str,
     pub text: String,
     pub status: &'static str,
+    pub key: String,
 }
 
 impl RowView {
-    fn from_message(message: &Message) -> RowView {
+    /// Store row → view row (rows render fresh from the plain store text).
+    pub fn from_message(message: &Message) -> RowView {
         let kind = match message.role {
             Role::User => KIND_USER,
             Role::Assistant => KIND_AGENT,
             Role::Tool => KIND_TOOL,
             Role::System => KIND_SYSTEM,
         };
-        let text = render_row_text(message);
-        let status = if message.is_streaming {
-            STATUS_STREAMING
-        } else {
-            match message.tool_status {
-                Some(ToolStatus::Running) => STATUS_RUNNING,
-                Some(ToolStatus::Completed) => STATUS_COMPLETED,
-                Some(ToolStatus::Failed) => STATUS_FAILED,
-                None => "",
+        let key = match kind {
+            KIND_TOOL => {
+                if message.tool_call_id.is_empty() {
+                    message.tool_name.clone().unwrap_or_default()
+                } else {
+                    message.tool_call_id.clone()
+                }
             }
+            KIND_AGENT => message.completion_id.clone().unwrap_or_default(),
+            _ => String::new(),
         };
         RowView {
             id: message.id.clone(),
             kind,
-            text,
-            status,
+            text: render_row_text(message),
+            status: row_status(message),
+            key,
         }
     }
 }
 
-/// Plain → rendered text per row kind (store content stays plain; the view
-/// transform lives here so reloads re-render).
-fn render_row_text(message: &Message) -> String {
+fn row_status(message: &Message) -> &'static str {
+    if message.is_streaming {
+        return STATUS_STREAMING;
+    }
+    match message.tool_status {
+        Some(ToolStatus::Running) => STATUS_RUNNING,
+        Some(ToolStatus::Completed) => STATUS_COMPLETED,
+        Some(ToolStatus::Failed) => STATUS_FAILED,
+        None => "",
+    }
+}
+
+/// Store row → rendered view text (`render_agent_text` for agent rows —
+/// markdown is a VIEW transform; the store holds plain text only).
+pub(crate) fn render_row_text(message: &Message) -> String {
     match message.role {
-        Role::Agentless => unreachable!("matches below are total"),
+        Role::Assistant => render_agent_text(&message.content),
         Role::Tool => {
             let name = message.tool_name.clone().unwrap_or_else(|| "tool".into());
             let status = message
                 .tool_status
                 .map(|s| s.as_str().to_ascii_lowercase())
-                .unwrap_or_else(|| "done".into());
+                .unwrap_or_else(|| "done".to_owned());
             format!("{name} · {status}")
         }
-        _ => {
-            if message.role == Role::Assistant {
-                render_agent_text(&message.content)
-            } else {
-                escape_html(&message.content)
-            }
-        }
+        _ => escape_html(&message.content),
     }
 }
 
-// ── Pure presentation helpers ────────────────────────────────────────────────
+// ── Pure presentation helpers ───────────────────────────────────────────────
 
-/// Escape a plain string for Qt RichText consumption.
+/// Escape a plain string for Qt RichText consumption (paragraph lines).
 pub fn escape_html(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
     for ch in src.chars() {
@@ -138,89 +131,94 @@ pub fn escape_html(src: &str) -> String {
     out
 }
 
+/// Reverse [`escape_html`] (notice dedupe compares a rendered tail row
+/// against the plain notice key).
+pub(crate) fn unescape_html(src: &str) -> String {
+    src.replace("&quot;", "\"")
+        .replace("&gt;", ">")
+        .replace("&lt;", "<")
+        .replace("&amp;", "&")
+}
+
 /// Minimal markdown → RichText-safe HTML (decision in protocol-notes):
-/// fenced ``` blocks → `<pre>…</pre>` (unclosed fence streams as code),
-/// paragraphs: lines escaped, `<br>` between lines, `**bold**` → `<b>…</b>`,
-/// single-backtick `` `code` `` → `<code>…</code>`. No nesting support.
+/// fenced ``` blocks → `<pre>…</pre>` (an unclosed fence streams as a code
+/// block), otherwise escaped non-empty lines joined by `<br>` inside `<p>`,
+/// `**bold**` → `<b>…</b>`, single-backtick `` `code` `` → `<code>…</code>`.
+/// Markers never nest in this subset.
 pub fn render_agent_text(src: &str) -> String {
-    let mut out = String::with_capacity(src.len() + 16);
+    let mut out = String::new();
     let mut in_code = false;
-    let mut code_lines: Vec<String> = Vec::new();
+    let mut code: Vec<String> = Vec::new();
     let mut paragraph: Vec<String> = Vec::new();
 
-    let flush_paragraph = |out: &mut String, paragraph: &mut Vec<String>| {
-        if paragraph.is_empty() {
-            return;
-        }
-        let joined = paragraph.join("<br>");
-        paragraph.clear();
-        out.push_str("<p>");
-        out.push_str(&joined);
-        out.push_str("</p>");
-    };
-
     for line in src.split('\n') {
-        let trimmed = line.trim();
-        if trimmed.starts_with("```") {
-            if in_code {
-                // Closing fence: emit the accumulated block (raw newlines).
-                out.push_str("<pre>");
-                out.push_str(&escape_html(&code_lines.join("\n")));
-                out.push_str("</pre>");
-                code_lines.clear();
-            } else {
-                flush_paragraph(&mut out, &mut paragraph);
-            }
+        if line.trim_start().starts_with("```") {
+            // Fence edge (open or close): flush what was pending; the marker
+            // line itself is dropped.
+            out.push_str(&pending_html(in_code, &code, &mut paragraph));
+            code.clear();
             in_code = !in_code;
             continue;
         }
         if in_code {
-            code_lines.push(line.to_owned());
-        } else {
-            paragraph.push(render_inline(trimmed));
+            code.push(line.to_owned());
+        } else if !line.trim().is_empty() {
+            paragraph.push(render_inline(line));
         }
     }
-    if in_code && !code_lines.is_empty() {
-        // Unclosed fence (streaming tail): still render as a code block.
-        out.push_str("<pre>");
-        out.push_str(&escape_html(&code_lines.join("\n")));
-        out.push_str("</pre>");
-    }
-    if !in_code {
-        flush_paragraph(&mut out, &mut paragraph);
-    }
+    // Tails: an unclosed fence still renders as a code block; the last
+    // paragraph flushes once the text ends.
+    out.push_str(&pending_html(in_code, &code, &mut paragraph));
     out
 }
 
-/// One paragraph line: escape, then `**…**` and backtick segments. Splits on
-/// the markers; even/odd alternation (segments never nest — documented).
-fn render_inline(line: &str) -> String {
-    fn alternate(line: &str, marker: char, wrap: (&str, &str)) -> String {
-        let mut out = String::with_capacity(line.len());
-        let mut bold = false;
-        for segment in line.split(marker) {
-            if bold {
-                out.push_str(wrap.0);
-                out.push_str(segment);
-                out.push_str(wrap.1);
-            } else {
-                out.push_str(segment);
-            }
-            bold = !bold;
+/// Flush a pending fenced block (fence currently open) or the paragraph.
+fn pending_html(in_code: bool, code: &[String], paragraph: &mut Vec<String>) -> String {
+    if in_code {
+        if code.is_empty() {
+            return String::new();
         }
-        out
+        // Trailing blank lines of a fenced tail are noise; drop them.
+        return match code.iter().rposition(|l| !l.trim().is_empty()) {
+            Some(end) => format!("<pre>{}</pre>", escape_html(&code[..=end].join("\n"))),
+            None => String::new(),
+        };
     }
-    // Escape first (markers ` and * are not HTML-special and survive), then
-    // the tags wrap the ESCAPED content.
-    let escaped = escape_html(line);
-    let bolded = alternate(&escaped, '*', ("<b>", "</b>"));
-    let _ = alternate(&bolded, '`', ("<code>", "</code>"));
-    alternate(&bolded, '`', ("<code>", "</code>"))
+    let lines = std::mem::take(paragraph);
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!("<p>{}</p>", lines.join("<br>"))
+}
+
+/// One paragraph line: escape first (the markers ` and * are not
+/// HTML-special, so they survive), then wrap the ESCAPED segments. Unbalanced
+/// markers leave one open tag (Qt clamps it at the line end; the next flush
+/// re-renders balanced).
+fn render_inline(line: &str) -> String {
+    let bolded = wrap_pairs(&escape_html(line), "**", ("<b>", "</b>"));
+    wrap_pairs(&bolded, "`", ("<code>", "</code>"))
+}
+
+/// Pair-wrapping: every marker occurrence toggles the wrap state.
+fn wrap_pairs(line: &str, marker: &str, wrap: (&'static str, &'static str)) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut on = false;
+    let mut rest = line;
+    while let Some(idx) = rest.find(marker) {
+        out.push_str(&rest[..idx]);
+        out.push_str(if on { wrap.1 } else { wrap.0 });
+        on = !on;
+        rest = &rest[idx + marker.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Gateway turn-outcome sentinels that arrive as assistant text but are
-/// notices (mobile `GatewayNotice.kt` #1433): repetition-loop banner + the
-/// `interrupt_text` / `close_interrupted_tool_sequence` closes.
+/// notices, not prose (mobile `GatewayNotice.kt` #1433): the repetition-guard
+/// banner and the `interrupt_text` / `close_interrupted_tool_sequence`
+/// closes.
 pub const REPETITION_LOOP_INTERRUPTED: &str =
     "[the reply degenerated into a repetition loop and was interrupted]";
 
@@ -229,7 +227,9 @@ pub fn is_interrupt_sentinel(text: &str) -> bool {
     if trimmed == REPETITION_LOOP_INTERRUPTED {
         return true;
     }
-    // Operation interrupted. / Operation interrupted: <reason>. / … during retry (…).
+    // "Operation interrupted." / "Operation interrupted: <reason>." /
+    // "Operation interrupted during retry (…)." — mobile regex
+    // ^Operation interrupted(?:\.|(?::| during) [^\n]*\.)$, hand-rolled.
     operation_interrupted_matches(trimmed)
 }
 
@@ -237,39 +237,24 @@ fn operation_interrupted_matches(trimmed: &str) -> bool {
     let Some(rest) = trimmed.strip_prefix("Operation interrupted") else {
         return false;
     };
-    if !trimmed.contains('\n') {
-        if rest == "." {
-            return true;
-        }
-        let tail = if let Some(after_colon) = rest.strip_prefix(":") {
-            let after_space = after_colon.strip_prefix(' ').unwrap_or(after_colon);
-            if after_space.is_empty() {
-                return false;
-            }
-            Some(after_space)
-        } else if let Some(after_during) = rest.strip_prefix(" during") {
-            let after_space = after_during.strip_prefix(' ').unwrap_or(after_during);
-            if after_space.is_empty() {
-                return false;
-            }
-            Some(after_space)
-        } else if let Some(after_space) = rest.strip_prefix(' ') {
-            // Legacy close in between the strict shapes: `Operation interrupted x.`
-            Some(after_space)
-        } else {
-            Some(rest)
-        };
-        if let Some(tail) = tail {
-            return tail.ends_with('.') && tail.len() > 1;
-        }
+    if rest == "." {
+        return true;
     }
-    false
+    if trimmed.contains('\n') || !trimmed.ends_with('.') {
+        return false;
+    }
+    // ": <reason>." or " during <reason>." — non-empty, newline-free reason.
+    let tail = rest
+        .strip_prefix(':')
+        .or_else(|| rest.strip_prefix(" during"));
+    tail.map(str::trim_start)
+        .is_some_and(|t| !t.trim_end_matches('.').is_empty())
 }
 
 /// Port of mobile `normalizedGatewayNotice`: an assistant row carrying an
-/// interrupt sentinel becomes a SYSTEM notice row (the gateway persists the
-/// interrupted turn's close as an assistant row that never has a canonical
-/// position — rendering it as prose would jump it to the tail on merges).
+/// interrupt sentinel becomes a SYSTEM notice row — the gateway persists the
+/// interrupted turn's close as an assistant row that has no canonical
+/// position, so as prose it would jump to the transcript tail on merges.
 pub fn normalize_gateway_notice(role: Role, content: &str) -> Role {
     if role == Role::Assistant && is_interrupt_sentinel(content) {
         Role::System
@@ -280,11 +265,10 @@ pub fn normalize_gateway_notice(role: Role, content: &str) -> Role {
 
 /// Issue-#842 strip: `message.complete` carries the FULL final text, which
 /// often repeats the interim narration already sealed into orphan bubbles at
-/// each tool.start. Remove the concatenated sealed prefix when it matches.
-pub fn strip_sealed_orphan_prefix(
-    text: &str,
-    sealed_contents: &[String],
-) -> String {
+/// each tool.start. When the complete text begins with the concatenation of
+/// that sealed narration, the prefix is removed so every line renders exactly
+/// once (orphan bubble + remainder).
+pub fn strip_sealed_orphan_prefix(text: &str, sealed_contents: &[String]) -> String {
     if sealed_contents.is_empty() {
         return text.to_owned();
     }
@@ -292,11 +276,10 @@ pub fn strip_sealed_orphan_prefix(
     if prefix.is_empty() || !text.starts_with(&prefix) {
         return text.to_owned();
     }
-    text.strip_prefix(&prefix).unwrap_or(text).to_owned()
+    text[prefix.len()..].to_owned()
 }
 
-/// Local row id minter: `m-<hex>` (time nanos + counter; ProfileStore::new_id
-/// pattern, no uuid dependency).
+/// Local row id minter: `m-<hex>` (time nanos + counter; no uuid dep).
 pub fn new_row_id() -> String {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
@@ -307,17 +290,30 @@ pub fn new_row_id() -> String {
     format!("m-{nanos:x}{seq:x}")
 }
 
+pub(crate) fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or_default()
+}
+
 // ── Gateway event subset (mobile EventParser port for the reducer) ──────────
 
 /// Typed subset of gateway push events the T8 reducer consumes (mobile
-/// `EventParser.kt` branches for the traced types; anything else is None →
-/// recorded as ignored in protocol-notes).
+/// `EventParser.kt` branches for the traced types; untraced types read as
+/// None → ignored: the recorded MVP subset).
 #[derive(Debug, Clone)]
 pub enum GatewayEvent {
     MessageStart,
-    Token { text: String },
-    ReasoningDelta { text: String },
-    ReasoningAvailable { text: Option<String> },
+    Token {
+        text: String,
+    },
+    ReasoningDelta {
+        text: String,
+    },
+    ReasoningAvailable {
+        text: Option<String>,
+    },
     MessageComplete {
         text: String,
         reasoning: Option<String>,
@@ -339,9 +335,27 @@ pub enum GatewayEvent {
         kind: Option<String>,
         text: Option<String>,
     },
-    GatewayError { message: Option<String> },
-    SessionTitle { stored_id: String, title: String },
-    ServerRequest { id: String, method: String },
+    GatewayError {
+        message: Option<String>,
+    },
+    SessionTitle {
+        stored_id: String,
+        title: String,
+    },
+    /// Gateway→client request (approval/clarify/…) — not answerable in the
+    /// MVP UI, so it becomes a once-per-id transcript pointer.
+    ServerRequestNotice {
+        id: String,
+        method: String,
+    },
+}
+
+/// A (replayed or live) event with its seq — the watermark input of
+/// [`EngineState::reduce`].
+#[derive(Debug, Clone)]
+pub struct TimedEvent {
+    pub seq: Option<i64>,
+    pub event: GatewayEvent,
 }
 
 fn payload_str(payload: Option<&Value>, key: &str) -> Option<String> {
@@ -349,11 +363,11 @@ fn payload_str(payload: Option<&Value>, key: &str) -> Option<String> {
         .and_then(|p| p.get(key))
         .and_then(Value::as_str)
         .map(|s| s.to_owned())
-        .filter(|s| !s.is_empty())
+        .filter(|s| !s.trim().is_empty())
 }
 
 /// Parse one push envelope into the reducer subset (mobile EventParser
-/// semantics for the traced types; `message.delta` behaves like token).
+/// semantics; `message.delta` behaves like `message.token`).
 pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
     let event_type = envelope.event_type.as_deref()?;
     let payload = envelope.payload.as_ref();
@@ -368,15 +382,16 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
         "reasoning.available" => Some(GatewayEvent::ReasoningAvailable {
             text: payload_str(payload, "text"),
         }),
-        "message.complete" => {
-            let payload = payload?;
-            Some(GatewayEvent::MessageComplete {
-                text: payload.get("text").and_then(Value::as_str).unwrap_or(""),
-                reasoning: payload_str(payload, "reasoning"),
-                completion_id: payload_str(payload, "completion_id"),
-                usage: payload.get("usage").cloned(),
-            })
-        }
+        "message.complete" => Some(GatewayEvent::MessageComplete {
+            text: payload
+                .and_then(|p| p.get("text"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            reasoning: payload_str(payload, "reasoning"),
+            completion_id: payload_str(payload, "completion_id"),
+            usage: payload.and_then(|p| p.get("usage")).cloned(),
+        }),
         "message.done" => Some(GatewayEvent::MessageDone),
         "tool.start" => Some(GatewayEvent::ToolStart {
             name: payload_str(payload, "name"),
@@ -404,7 +419,7 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
     }
 }
 
-// ── Bridge snapshot types ────────────────────────────────────────────────────
+// ── Bridge snapshot types ───────────────────────────────────────────────────
 
 /// One entry of the local session registry as the picker renders it.
 #[derive(Debug, Clone, PartialEq)]
@@ -414,7 +429,7 @@ pub struct SessionEntry {
 }
 
 /// Everything the Chat bridge renders, in one type. The engine emits this
-/// after every processed batch (one per pump at 33 ms worst case).
+/// after every processed message (at most one per pump window).
 #[derive(Debug, Clone)]
 pub struct ChatSnapshot {
     pub rows: Vec<RowView>,
@@ -422,152 +437,1132 @@ pub struct ChatSnapshot {
     pub active: bool,
     pub stored_id: String,
     pub title: String,
-    /// Gateway state label: disconnected/connecting/connected/reconnecting/auth_expired.
+    /// Gateway state: disconnected/connecting/connected/reconnecting/auth_expired.
     pub gateway_label: &'static str,
-    /// The dashboard REST connection is usable (composer enabled).
+    /// The composer may submit (profile active + gateway usable).
     pub can_submit: bool,
+    /// The agent is streaming or a delivery is outstanding.
     pub turning: bool,
-    /// Transient live status (compaction), cleared by "ready"/turn events.
+    /// Transient live status (compaction); cleared by ready/turn-end events.
     pub status_label: String,
     pub error: String,
+    /// True when the last failure was a stale credential (T4 typed message;
+    /// the connect screen owns re-auth).
+    pub error_auth_stale: bool,
     pub sessions: Vec<SessionEntry>,
 }
 
 impl ChatSnapshot {
-    fn empty() -> ChatSnapshot {
-        ChatSnapshot {
-            rows: Vec::new(),
-            active: false,
-            stored_id: String::new(),
-            title: String::new(),
-            gateway_label: "disconnected",
-            can_submit: false,
-            turning: false,
-            status_label: String::new(),
-            error: String::new(),
-            sessions: Vec::new(),
-        }
-    }
+    // Built by the engine task; see EngineTask::snapshot.
 }
 
-// ── Engine ops (GUI thread → engine) ────────────────────────────────────────
+// ── Engine ops (bridge → engine) ────────────────────────────────────────────
 
 #[derive(Debug)]
 pub enum ChatOp {
-    /// Attach the chat engine to a saved connection profile (id — secrets
-    /// are read from the store, never passed through QML).
-    Activate { profile_id: String },
-    /// Composer send (validation done by the bridge on GUI thread).
-    Send { text: String },
+    /// Attach to a saved connection profile (secrets come from the profile
+    /// store — never through QML).
+    Activate {
+        profile_id: String,
+    },
+    /// Composer send (pre-validated by the bridge on the GUI thread).
+    /// `steer` = the turn is already streaming → `session.steer`.
+    Send {
+        text: String,
+        steer: bool,
+    },
     Interrupt,
     NewSession,
     /// Session switch / restore (stored id).
-    ResumeSession { session_id: String },
+    ResumeSession {
+        session_id: String,
+    },
     /// (Re)load the registry from the store.
     ReloadSessions,
     /// --chatsmoke: canned gateway, in-memory only.
     StartFixture,
 }
 
-// ── Reducer state ────────────────────────────────────────────────────────────
+// ── Reducer state ───────────────────────────────────────────────────────────
 
-/// What the reducer produced for the store (ordered; the engine applies
-/// sequentially to keep rows consistent with the transcript).
+/// Store writes the reducer wants, in application order. `Persist` is boxed
+/// (Message is ~300 bytes — the write pipeline moves the enum around).
 #[derive(Debug)]
 pub enum WriteAction {
-    Persist(Message),
-    /// Delete a superseded live row (never confirmed = rest_id NULL).
-    DeleteLiveRow(String),
+    Persist(Box<Message>),
     UpsertSession(SessionRecord),
+    /// Move an unconfirmed row to its session key (late session binding).
+    Rekey {
+        id: String,
+        to_session: String,
+    },
 }
 
-/// Reducer-owned state: session binding + transcript + turn state.
+/// A sealed interim bubble: id + the PLAIN streamed text (the #842 strip
+/// input; the view text is rendered HTML).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SealedOrphan {
+    pub id: String,
+    pub plain: String,
+}
+
+/// The open streaming row: view id + the PLAIN accumulated text persisted on
+/// seal (mobile streamingMessage semantics).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StreamingRow {
+    pub id: String,
+    pub plain: String,
+}
+
+/// Reducer-owned state: session binding + transcript mirror + turn state.
 #[derive(Debug, Default)]
 pub struct EngineState {
     pub stored_id: String,
     pub runtime_id: String,
     pub runtime_stale: bool,
     pub title: String,
-    /// Transcript == store-mirror (rows in store order after Reset loads).
+    /// Store-mirror rows in view order (resets load store-ordered rows).
     pub rows: Vec<RowView>,
-    /// Id of the OPEN streaming row while a turn streams (mobile
-    /// streamingMessage semantics).
-    pub streaming: Option<RowRef>,
-    /// Shared reasoning buffer of the current turn (mobile shared reasoning
-    /// text; survives across tool calls, cleared by message.start).
+    /// The OPEN streaming row while a turn streams (mobile streamingMessage).
+    pub streaming: Option<StreamingRow>,
+    /// Shared reasoning buffer of the current turn (mobile streamingState
+    /// reasoningText; survives across tool calls; cleared by
+    /// message.start/complete).
     pub reasoning: String,
-    /// Ids of sealed orphan bubbles this turn (strip input).
-    pub sealed_orphans: Vec<String>,
-    /// Notice dedupe within the current turn (mobile turnStart check).
-    pub turn_notice_keys: Vec<String>,
-    /// Live status label (compaction).
+    /// Sealed interim bubbles this turn (#842 strip input).
+    pub sealed_orphans: Vec<SealedOrphan>,
+    /// Notice dedupe keys within the current turn + per-id server-request
+    /// keys.
+    pub noticed_once: Vec<String>,
     pub status_label: String,
-    /// Error surface (last gateway / engine error).
     pub error: String,
     pub error_auth_stale: bool,
-    /// Process-lifetime seq watermark per stored session id (backfill input).
+    /// Process-lifetime seq watermark per STORED session id (replay input).
     pub seen_seqs: HashMap<String, i64>,
     pub epoch: Option<String>,
 }
 
-/// The open streaming row's persisted-relevant fields (kept on RowView + its
-/// completion id once final). Only identity survives.
-#[derive(Debug, Clone, PartialEq)]
-pub struct RowRef {
-    pub id: String,
-}
-
 impl EngineState {
     /// Session filter (mobile isCurrentSession): blank envelope session ids
-    /// pass; bound events for the current runtime pass; everything else
-    /// drops.
-    fn accepts(&self, session_id: Option<&str>, runtime: &str) -> bool {
+    /// pass; events bound to the current runtime pass; anything bound to a
+    /// session the app is not showing drops (including while nothing is
+    /// bound).
+    pub fn accepts(&self, session_id: Option<&str>) -> bool {
         match session_id {
-            Some(sid) if !sid.is_empty() => runtime.is_empty() || sid == runtime,
+            Some(sid) if !sid.is_empty() => self.runtime_id == sid,
             _ => true,
         }
     }
 
-    fn row_by_id(&self, id: &str) -> Option<usize> {
-        self.rows.iter().position(|r| r.id == id)
-    }
-
-    fn append_row(&mut self, row: RowView) {
-        self.rows.push(row);
-    }
-
-    fn streaming_row(&self) -> Option<&RowView> {
-        let id = self.streaming.as_ref()?.id.clone();
-        let idx = self.row_by_id(&id)?;
-        self.rows.get(idx)
-    }
-
-    /// Finalize the streaming row in place (status → done) and drop the
-    /// streaming pointer. Returns the row's id when one was open.
-    fn seal_streaming(&mut self, persist: &mut Vec<WriteAction), stored_id: &str, timestamp: i64) -> Option<String> {
-        let row_ref = self.streaming.take()?;
-        let Some(idx) = self.row_by_id(&row_ref.id) else {
-            return Some(row_ref.id);
-        };
-        let row = self.rows[idx].clone();
-        self.rows[idx].status = "";
-        // Persist the sealed partial as the finalized assistant row.
-        let completion = self.pending_completion.take().unwrap_or_else(|| {
-            // Mobile: mint one client-side when the event had none.
-            String::new()
+    /// Append a user row + the LOCAL_PENDING persist action (mobile
+    /// persist-then-send parity). Returns the row id.
+    pub fn append_user_row(&mut self, writes: &mut Vec<WriteAction>, text: &str) -> String {
+        let id = new_row_id();
+        let mut message = Message::new(
+            id.clone(),
+            self.stored_id.clone(),
+            Role::User,
+            text.to_owned(),
+            now_ms(),
+        );
+        message.provenance = Provenance::LocalPending;
+        self.rows.push(RowView {
+            id: id.clone(),
+            kind: KIND_USER,
+            text: escape_html(text),
+            status: "",
+            key: String::new(),
         });
-        let message = Message {
-            id: row.id.clone(),
-            session_id: stored_id.to_owned(),
-            role: Role::Assistant,
-            content: row.text.clone(),
-            reasoning_text: self.reasoning.clone(),
-            timestamp,
-            is_streaming: false,
-            completion_id: if completion.is_empty() { None } else { Some(completion) },
-            ..Message::new(row.id.clone(), stored_id.to_owned(), Role::Assistant, row.text.clone(), timestamp)
+        writes.push(WriteAction::Persist(Box::new(message)));
+        id
+    }
+
+    /// Append a SYSTEM notice row (persist + dedupe per key; an identical
+    /// tail row — replayed notice — suppresses the duplicate).
+    pub fn push_notice(&mut self, writes: &mut Vec<WriteAction>, key: &str, display: &str) {
+        if self.noticed_once.iter().any(|k| k == key) {
+            return;
+        }
+        if self
+            .rows
+            .last()
+            .is_some_and(|r| r.kind == KIND_SYSTEM && unescape_html(&r.text) == display)
+        {
+            return;
+        }
+        self.noticed_once.push(key.to_owned());
+        let id = new_row_id();
+        self.rows.push(RowView {
+            id: id.clone(),
+            kind: KIND_SYSTEM,
+            text: escape_html(display),
+            status: "",
+            key: String::new(),
+        });
+        writes.push(WriteAction::Persist(Box::new(Message::new(
+            id,
+            self.stored_id.clone(),
+            Role::System,
+            display.to_owned(),
+            now_ms(),
+        ))));
+    }
+
+    /// Seal the OPEN streaming row: flip the view row to done and persist the
+    /// PLAIN partial with the shared reasoning (interrupt / message.done).
+    pub fn seal_streaming(&mut self, writes: &mut Vec<WriteAction>) {
+        let Some(stream) = self.streaming.take() else {
+            return;
         };
-        persist.push(WriteAction::Persist(message));
-        Some(row.id)
+        if stream.plain.is_empty() {
+            self.rows.retain(|r| r.id != stream.id);
+            return;
+        }
+        if let Some(idx) = self.rows.iter().position(|r| r.id == stream.id) {
+            self.rows[idx].status = "";
+        }
+        let mut message = Message::new(
+            stream.id.clone(),
+            self.stored_id.clone(),
+            Role::Assistant,
+            stream.plain.clone(),
+            now_ms(),
+        );
+        message.reasoning_text = self.reasoning.clone();
+        writes.push(WriteAction::Persist(Box::new(message)));
+    }
+
+    /// Seal a streamed partial as its OWN row (tool.start orphan; the stream
+    /// pointer is still OPEN and stays open — one agent row per streamed
+    /// chunk, sealed in order).
+    fn seal_as_orphan(&mut self, writes: &mut Vec<WriteAction>) {
+        let Some(stream) = self.streaming.clone() else {
+            return;
+        };
+        if stream.plain.is_empty() {
+            return;
+        }
+        self.sealed_orphans.push(SealedOrphan {
+            id: stream.id.clone(),
+            plain: stream.plain.clone(),
+        });
+        if let Some(idx) = self.rows.iter().position(|r| r.id == stream.id) {
+            self.rows[idx].status = "";
+        }
+        let mut message = Message::new(
+            stream.id.clone(),
+            self.stored_id.clone(),
+            Role::Assistant,
+            stream.plain.clone(),
+            now_ms(),
+        );
+        message.reasoning_text = self.reasoning.clone();
+        writes.push(WriteAction::Persist(Box::new(message)));
+    }
+
+    /// Seal a streamed partial as its OWN row AND drop the stream pointer
+    /// (timeout-interrupted turns with the sentinel still flowing).
+    fn seal_and_close_stream(&mut self, writes: &mut Vec<WriteAction>) {
+        self.seal_as_orphan(writes);
+        if let Some(stream) = self.streaming.take()
+            && stream.plain.is_empty()
+        {
+            self.rows.retain(|r| r.id != stream.id);
+        }
+    }
+
+    /// Re-render the streaming row from the plain buffer (the view text is
+    /// always the rendered form).
+    fn sync_streaming_view(&mut self) {
+        let Some(stream) = self.streaming.clone() else {
+            return;
+        };
+        let rendered = render_agent_text(&stream.plain);
+        match self.rows.iter_mut().find(|r| r.id == stream.id) {
+            Some(row) if row.text != rendered => row.text = rendered,
+            Some(_) => {}
+            None => self.rows.push(RowView {
+                id: stream.id.clone(),
+                kind: KIND_AGENT,
+                text: rendered,
+                status: STATUS_STREAMING,
+                key: String::new(),
+            }),
+        }
+    }
+
+    /// RUNNING-first tool row match (mobile findToolIndex): the stable tool
+    /// id first, then the RUNNING name match.
+    fn find_tool_row(&self, tool_id: &Option<String>, status: &str) -> Option<usize> {
+        let by_id = tool_id.as_deref().filter(|t| !t.is_empty()).and_then(|t| {
+            self.rows
+                .iter()
+                .position(|r| r.kind == KIND_TOOL && r.key == t)
+        });
+        by_id.or_else(|| {
+            self.rows
+                .iter()
+                .position(|r| r.kind == KIND_TOOL && (status.is_empty() || r.status == status))
+        })
+    }
+
+    /// Remove a lingering empty stream row (tokens never arrived).
+    fn remove_empty_stream_row(&mut self) {
+        if let Some(idx) = self
+            .rows
+            .iter()
+            .position(|r| r.kind == KIND_AGENT && r.status == STATUS_STREAMING && r.text.is_empty())
+        {
+            self.rows.remove(idx);
+        }
+    }
+
+    /// Load the transcript mirror from the store (store-ordered rows).
+    pub fn load_rows_from_store(&mut self, store: &Store) -> Result<(), String> {
+        let stored = self.stored_id.clone();
+        let messages = store
+            .messages_for_session(stored)
+            .map_err(|e| e.to_string())?;
+        self.rows = messages.iter().map(RowView::from_message).collect();
+        Ok(())
+    }
+
+    /// Fresh turn/session state (session switch): keep per-session
+    /// watermark + epoch maps; drop binding/transcript/turn state.
+    pub fn reset_for_session(&mut self, stored_id: &str) {
+        let seen_seqs = self.seen_seqs.clone();
+        let epoch = self.epoch.clone();
+        *self = EngineState {
+            stored_id: stored_id.to_owned(),
+            seen_seqs,
+            epoch,
+            ..EngineState::default()
+        };
+    }
+
+    /// Bind the active session to a runtime id (create/resume completion).
+    pub fn bind_runtime(&mut self, runtime_id: &str, stale: bool) {
+        self.runtime_id = runtime_id.to_owned();
+        self.runtime_stale = stale;
+    }
+}
+
+/// Test seams for the engine: fixture mode, an explicit WS config / credential
+/// source override, temp store dirs.
+#[derive(Default)]
+pub struct EngineConfig {
+    pub fixture: bool,
+    pub ws_config: Option<WsConfig>,
+    pub credential: Option<Box<dyn CredentialSource>>,
+    /// Chat-db directory override (tests: a fresh temp dir). `None` = the
+    /// XDG-managed default.
+    pub store_dir: Option<std::path::PathBuf>,
+    /// Profiles dir override (tests).
+    pub profiles_dir: Option<std::path::PathBuf>,
+    /// Fixture mode keeps its opened store instead of dropping both handles
+    /// (engine tests round-trip persistence without sockets; the shipped
+    /// --chatsmoke stays in-memory).
+    pub fixture_persist: bool,
+}
+
+// ── The reducer (mobile ChatWsEventReducer subset) ──────────────────────────
+
+/// The reducer: mutates state, returns the store writes in application order.
+/// Watermark: every accepted event (live or replayed) advances the
+/// session-level watermark of the ACTIVE transcript.
+pub fn reduce(state: &mut EngineState, event: &TimedEvent) -> Vec<WriteAction> {
+    let mut writes = Vec::new();
+    if let Some(seq) = event.seq
+        && !state.stored_id.is_empty()
+    {
+        let entry = state.seen_seqs.entry(state.stored_id.clone()).or_insert(0);
+        *entry = (*entry).max(seq);
+    }
+    reduce_event(state, event, &mut writes);
+    writes
+}
+
+fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<WriteAction>) {
+    match &event.event {
+        GatewayEvent::MessageStart => {
+            // Seal a streamed orphan text (#771/#842) or drop the empty row;
+            // then open a clean one.
+            reduce_stream_edge(state, writes);
+            state.reasoning.clear();
+            state.noticed_once.clear();
+            let id = new_row_id();
+            state.streaming = Some(StreamingRow {
+                id: id.clone(),
+                plain: String::new(),
+            });
+            state.rows.push(RowView {
+                id,
+                kind: KIND_AGENT,
+                text: String::new(),
+                status: STATUS_STREAMING,
+                key: String::new(),
+            });
+        }
+        GatewayEvent::Token { text } => {
+            if let Some(stream) = state.streaming.as_mut() {
+                stream.plain.push_str(text);
+            } else {
+                // flushTokens fallback: tokens without a message.start still
+                // open a stream row.
+                state.streaming = Some(StreamingRow {
+                    id: new_row_id(),
+                    plain: String::new(),
+                });
+                if let Some(stream) = state.streaming.as_mut() {
+                    stream.plain.push_str(text);
+                }
+            }
+            state.sync_streaming_view();
+        }
+        GatewayEvent::ReasoningDelta { text } => state.reasoning.push_str(text),
+        GatewayEvent::ReasoningAvailable { text } => {
+            // Authoritative fill (#842): the gateway re-sends the interim
+            // narration right before each tool.start — an exact echo of the
+            // streamed body is NOT reasoning; keep the delta trace instead.
+            let Some(text) = text else { return };
+            let echo = state
+                .streaming
+                .as_ref()
+                .map(|s| s.plain.trim())
+                .unwrap_or_default();
+            if text.trim() != echo {
+                state.reasoning = text.clone();
+            }
+        }
+        GatewayEvent::MessageComplete {
+            text,
+            reasoning,
+            completion_id,
+            usage,
+        } => reduce_complete(state, writes, text, reasoning, completion_id, usage),
+        GatewayEvent::MessageDone => {
+            if let Some(stream) = state.streaming.take() {
+                if stream.plain.is_empty() {
+                    state.rows.retain(|r| r.id != stream.id);
+                } else {
+                    seal_streamed_row(state, writes, &stream);
+                }
+            } else {
+                state.remove_empty_stream_row();
+            }
+            state.reasoning.clear();
+        }
+        GatewayEvent::ToolStart {
+            name,
+            tool_id,
+            payload,
+        } => {
+            // Seal an interim streamed partial first (#771): it becomes its
+            // own agent row, and the sealed text is the #842 strip input.
+            // The stream pointer REOPENS right away (mobile streamingMessage
+            // semantics: ONE live agent row per turn — the turn stays
+            // `turning` across tool runs, and the fresh stream row fills
+            // when the post-tool tokens arrive).
+            reduce_stream_edge(state, writes);
+            let fresh_id = new_row_id();
+            state.streaming = Some(StreamingRow {
+                id: fresh_id.clone(),
+                plain: String::new(),
+            });
+            state.rows.push(RowView {
+                id: fresh_id,
+                kind: KIND_AGENT,
+                text: String::new(),
+                status: STATUS_STREAMING,
+                key: String::new(),
+            });
+            let row_id = tool_id
+                .clone()
+                .filter(|t| !t.is_empty())
+                .unwrap_or_else(new_row_id);
+            let display = name.clone().unwrap_or_else(|| "tool".into());
+            let mut message = Message::new(
+                row_id.clone(),
+                state.stored_id.clone(),
+                Role::Tool,
+                serde_json::to_string(payload).unwrap_or_else(|_| "{}".into()),
+                now_ms(),
+            );
+            message.tool_name = Some(display.clone());
+            message.tool_call_id = tool_id.clone().unwrap_or_default();
+            message.tool_status = Some(ToolStatus::Running);
+            message.is_streaming = true;
+            state.rows.push(RowView {
+                id: row_id,
+                kind: KIND_TOOL,
+                text: format!("{display} · {STATUS_RUNNING}"),
+                status: STATUS_RUNNING,
+                key: message.tool_call_id.clone(),
+            });
+            writes.push(WriteAction::Persist(Box::new(message)));
+        }
+        GatewayEvent::ToolComplete {
+            name,
+            tool_id,
+            payload,
+        } => {
+            let Some(idx) = state
+                .find_tool_row(tool_id, STATUS_RUNNING)
+                .or_else(|| state.find_tool_row(tool_id, ""))
+            else {
+                return;
+            };
+            let id = state.rows[idx].id.clone();
+            let display = name.clone().unwrap_or_else(|| "tool".into());
+            state.rows[idx].status = STATUS_COMPLETED;
+            state.rows[idx].text = format!("{display} · {STATUS_COMPLETED}");
+            if let Some(tool_id) = tool_id {
+                state.rows[idx].key = tool_id.clone();
+            }
+            let mut message = Message::new(
+                id,
+                state.stored_id.clone(),
+                Role::Tool,
+                serde_json::to_string(payload).unwrap_or_else(|_| "{}".into()),
+                now_ms(),
+            );
+            message.tool_name = name.clone();
+            message.tool_call_id = tool_id.clone().unwrap_or_default();
+            message.tool_status = Some(ToolStatus::Completed);
+            writes.push(WriteAction::Persist(Box::new(message)));
+        }
+        GatewayEvent::StatusUpdate { kind, text } => match kind.as_deref() {
+            Some("compacting") | Some("compressing") => {
+                state.status_label = text
+                    .clone()
+                    .unwrap_or_else(|| "Compressing context…".into());
+            }
+            Some("ready") => state.status_label.clear(),
+            Some(kind @ ("compacted" | "goal" | "loop" | "warn" | "fallback")) => {
+                if kind == "compacted" {
+                    state.status_label.clear();
+                }
+                if let Some(text) = text {
+                    state.push_notice(writes, text, text);
+                }
+            }
+            _ => {}
+        },
+        GatewayEvent::GatewayError { message } => {
+            state.error = format!(
+                "Backend error: {}",
+                message
+                    .clone()
+                    .unwrap_or_else(|| "Unknown gateway error".into())
+            );
+        }
+        GatewayEvent::SessionTitle { stored_id, title } => {
+            // The payload id is the STORED key (mobile #1463): update the
+            // picker + active title when it is this transcript.
+            if *stored_id == state.stored_id {
+                state.title = title.clone();
+            }
+            writes.push(WriteAction::UpsertSession(SessionRecord {
+                session_id: stored_id.clone(),
+                title: title.clone(),
+                created_at: now_ms(),
+                updated_at: now_ms(),
+            }));
+        }
+        GatewayEvent::ServerRequestNotice { id, method } => {
+            let key = format!("srq-{id}");
+            let display =
+                format!("Pending server request ({method}) — respond to it in the web dashboard.");
+            state.push_notice(writes, &key, &display);
+        }
+    }
+}
+
+/// Edge shared by message.start and tool.start: whatever streamed so far
+/// becomes its own sealed agent row (or an empty row vanishes).
+fn reduce_stream_edge(state: &mut EngineState, writes: &mut Vec<WriteAction>) {
+    let Some(stream) = state.streaming.take() else {
+        return;
+    };
+    if stream.plain.is_empty() {
+        state.rows.retain(|r| r.id != stream.id);
+        return;
+    }
+    state.sealed_orphans.push(SealedOrphan {
+        id: stream.id.clone(),
+        plain: stream.plain.clone(),
+    });
+    seal_streamed_row(state, writes, &stream);
+}
+
+/// Finalize a streamed row: status → done + persist with the shared
+/// reasoning (the row id stays the live/render key; a canonical binding
+/// happens at resync via the merged history).
+fn seal_streamed_row(
+    state: &mut EngineState,
+    writes: &mut Vec<WriteAction>,
+    stream: &StreamingRow,
+) {
+    if let Some(idx) = state.rows.iter().position(|r| r.id == stream.id) {
+        state.rows[idx].status = "";
+    }
+    let mut message = Message::new(
+        stream.id.clone(),
+        state.stored_id.clone(),
+        Role::Assistant,
+        stream.plain.clone(),
+        now_ms(),
+    );
+    message.reasoning_text = state.reasoning.clone();
+    writes.push(WriteAction::Persist(Box::new(message)));
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reduce_complete(
+    state: &mut EngineState,
+    writes: &mut Vec<WriteAction>,
+    text: &str,
+    reasoning: &Option<String>,
+    completion_id: &Option<String>,
+    usage: &Option<Value>,
+) {
+    if is_interrupt_sentinel(text) {
+        // Interrupted close: a live interrupt already sealed the partial; a
+        // timeout-interrupted turn still has one open — seal it, then the
+        // sentinel becomes a SYSTEM notice.
+        state.seal_and_close_stream(writes);
+        state.reasoning.clear();
+        state.sealed_orphans.clear();
+        state.push_notice(writes, text.trim(), text.trim());
+        return;
+    }
+
+    // Strip the sealed prefix so narration renders exactly once (#842).
+    let sealed: Vec<String> = state
+        .sealed_orphans
+        .iter()
+        .map(|o| o.plain.clone())
+        .collect();
+    let final_text = strip_sealed_orphan_prefix(text, &sealed);
+    let stream = state.streaming.take();
+    if final_text.is_empty() {
+        // Fully covered by sealed bubbles: nothing new to render; the empty
+        // stream row leaves with the turn.
+        if let Some(stream) = stream {
+            state.rows.retain(|r| r.id != stream.id);
+        }
+    } else {
+        let row_id = stream.map(|s| s.id).unwrap_or_else(new_row_id);
+        let rendered = render_agent_text(&final_text);
+        match state.rows.iter_mut().find(|r| r.id == row_id) {
+            Some(row) => {
+                row.text = rendered;
+                row.status = "";
+                if let Some(key) = completion_id {
+                    row.key = key.clone();
+                }
+            }
+            None => state.rows.push(RowView {
+                id: row_id.clone(),
+                kind: KIND_AGENT,
+                text: rendered,
+                status: "",
+                key: completion_id.clone().unwrap_or_default(),
+            }),
+        }
+        let mut message = Message::new(
+            row_id,
+            state.stored_id.clone(),
+            Role::Assistant,
+            final_text.clone(),
+            now_ms(),
+        );
+        // Reasoning fill: the payload trace (authoritative) falls back to the
+        // shared delta buffer.
+        message.reasoning_text = reasoning
+            .clone()
+            .filter(|r| !r.trim().is_empty())
+            .unwrap_or_else(|| state.reasoning.clone());
+        message.completion_id = completion_id.clone();
+        if let Some(usage) = usage {
+            message.token_count = usage
+                .get("output_tokens")
+                .and_then(Value::as_i64)
+                .and_then(|t| i32::try_from(t).ok());
+            message.tps = usage
+                .get("avg_tps")
+                .and_then(Value::as_f64)
+                .filter(|t| t.is_finite() && *t > 0.0);
+        }
+        writes.push(WriteAction::Persist(Box::new(message)));
+    }
+    state.reasoning.clear();
+    state.sealed_orphans.clear();
+    state.noticed_once.clear();
+}
+
+// ── Canonical history (resume-result merge) ─────────────────────────────────
+
+/// Convert a resume-result `messages[]` (gateway TranscriptMessage
+/// projection, fixture-verified shape) into canonical store rows: each
+/// becomes `id = rest-<storedId>-<row_id>` with `rest_id = None` (the
+/// canonical id IS the row id — replaceCanonicalHistory parity); the desktop
+/// prefixes with the STORED session because the store is keyed by stored
+/// sessions. Rows without a row id are skipped (no stable identity).
+pub fn build_canonical_rows(stored_id: &str, messages: &[Value]) -> Vec<Message> {
+    let mut out = Vec::new();
+    for row in messages {
+        let Some(row_id) = row.get("row_id").and_then(Value::as_i64) else {
+            continue;
+        };
+        let role_raw = row
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let mut role = match role_raw.as_str() {
+            "user" => Role::User,
+            "assistant" => Role::Assistant,
+            "tool" => Role::Tool,
+            _ => Role::System,
+        };
+        // TranscriptMessage.text is the projectable row text; TOOL rows carry
+        // raw `content` (JSON) instead. Assistant detail sidecars (reasoning,
+        // …) ride as extra keys.
+        let mut content = row
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if role == Role::Tool {
+            content = match row.get("content") {
+                Some(Value::String(raw)) => raw.clone(),
+                Some(other) => other.to_string(),
+                None => String::new(),
+            };
+        }
+        // Interrupt sentinels persist as assistant rows without a canonical
+        // position; normalized to SYSTEM on every path.
+        role = normalize_gateway_notice(role, &content);
+        if role != Role::Tool && content.is_empty() {
+            continue;
+        }
+        let timestamp = row
+            .get("timestamp")
+            .and_then(Value::as_f64)
+            .map(|t| t as i64)
+            .unwrap_or_else(now_ms);
+        let mut message = Message::new(
+            format!("rest-{stored_id}-{row_id}"),
+            stored_id.to_owned(),
+            role,
+            content,
+            timestamp,
+        );
+        message.reasoning_text = row
+            .get("reasoning")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        message.display_kind = row
+            .get("display_kind")
+            .and_then(Value::as_str)
+            .map(|s| s.to_owned());
+        message.tool_name = row.get("name").and_then(Value::as_str).map(str::to_owned);
+        message.tool_call_id = row
+            .get("tool_call_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        if role == Role::Tool {
+            message.tool_status = Some(ToolStatus::Completed);
+        }
+        out.push(message);
+    }
+    out
+}
+
+/// Supersede keys per canonical row (plain data moved into the store closure;
+/// Message itself need not be serializable).
+pub(crate) struct MergeKey {
+    pub id: String,
+    pub role: &'static str,
+    pub tool_call_id: String,
+    pub content: String,
+}
+
+/// Apply canonical history onto the store: upsert the rows, then delete the
+/// live rows they supersede (mobile merge identities): the rest-id-bound row,
+/// the stable tool_call_id twin, or the exact (role, content) twin for live
+/// rows. One transaction, on the store's owner thread.
+pub fn merge_canonical_rows(
+    store: &Store,
+    stored_id: &str,
+    canonical: Vec<Message>,
+) -> Result<(), String> {
+    if canonical.is_empty() {
+        return Ok(());
+    }
+    store
+        .upsert_messages(canonical.clone())
+        .map_err(|e| e.to_string())?;
+    let keys: Vec<MergeKey> = canonical
+        .iter()
+        .map(|row| MergeKey {
+            id: row.id.clone(),
+            role: row.role.as_str(),
+            tool_call_id: row.tool_call_id.clone(),
+            content: row.content.clone(),
+        })
+        .collect();
+    let stored = stored_id.to_owned();
+    store
+        .call(move |conn| {
+            use rusqlite::params;
+            let tx = conn.unchecked_transaction()?;
+            for key in &keys {
+                tx.execute(
+                    "DELETE FROM chat_messages
+                     WHERE session_id = ?1 AND id != ?2
+                       AND (rest_id = ?2
+                            OR (role = ?3 AND tool_call_id != '' AND tool_call_id = ?4)
+                            OR (role = ?3 AND rest_id IS NULL AND content = ?5))",
+                    params![stored, key.id, key.role, key.tool_call_id, key.content],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reducer_event(state: &mut EngineState, event: GatewayEvent) -> Vec<WriteAction> {
+        reduce(state, &TimedEvent { seq: None, event })
+    }
+
+    // ── presentation ─────────────────────────────────────────────────────
+
+    #[test]
+    fn escape_html_neutralizes_markup() {
+        assert_eq!(escape_html("<b>&\"</b>"), "&lt;b&gt;&amp;&quot;&lt;/b&gt;");
+    }
+
+    #[test]
+    fn markdown_renders_the_recorded_subset() {
+        let rendered =
+            render_agent_text("plain **bold** and `code`.\n\n```rust\nlet x = 1;\n```\ntail");
+        assert_eq!(
+            rendered,
+            "<p>plain <b>bold</b> and <code>code</code>.</p><pre>let x = 1;</pre><p>tail</p>"
+        );
+        // An UNCLOSED fence still renders as a code block (streaming prefix).
+        assert_eq!(render_agent_text("```go\nx"), "<pre>x</pre>");
+        // Empty/blank-only input renders nothing.
+        assert_eq!(render_agent_text(""), "");
+    }
+
+    #[test]
+    fn interrupt_sentinel_regex_matches_the_mobile_shape() {
+        assert!(is_interrupt_sentinel("Operation interrupted."));
+        assert!(is_interrupt_sentinel(
+            "Operation interrupted: user request."
+        ));
+        assert!(is_interrupt_sentinel(
+            "Operation interrupted during retry (upstream)."
+        ));
+        assert!(!is_interrupt_sentinel("Operation interrupted:"));
+        assert!(!is_interrupt_sentinel("interrupted."));
+        assert!(!is_interrupt_sentinel("The operation interrupted nothing."));
+        assert!(is_interrupt_sentinel(REPETITION_LOOP_INTERRUPTED));
+    }
+
+    // ── reducer flows ────────────────────────────────────────────────────
+
+    #[test]
+    fn tokens_without_start_open_a_stream_row() {
+        let mut state = EngineState::default();
+        let writes = reducer_event(&mut state, GatewayEvent::Token { text: "hi".into() });
+        assert!(writes.is_empty(), "nothing persists mid-token");
+        assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.rows[0].kind, KIND_AGENT);
+        assert_eq!(state.rows[0].status, STATUS_STREAMING);
+        assert_eq!(state.rows[0].text, "<p>hi</p>");
+    }
+
+    #[test]
+    fn message_start_seals_the_previous_partial() {
+        let mut state = EngineState::default();
+        state.bind_runtime("rt-1", false);
+        reducer_event(&mut state, GatewayEvent::MessageStart);
+        reducer_event(
+            &mut state,
+            GatewayEvent::Token {
+                text: "part".into(),
+            },
+        );
+        let writes = reducer_event(&mut state, GatewayEvent::MessageStart);
+        // The partial streamed text persists when the next message opens.
+        let sealed = writes
+            .iter()
+            .filter_map(|w| match w {
+                WriteAction::Persist(m) if m.role == Role::Assistant => Some(m.clone()),
+                _ => None,
+            })
+            .next()
+            .expect("the streamed partial persists");
+        assert_eq!(sealed.content, "part");
+        assert_eq!(state.rows.len(), 2, "sealed + fresh stream row");
+        assert_eq!(state.rows[0].status, "", "the sealed row is done");
+        assert_eq!(state.rows[1].status, STATUS_STREAMING);
+    }
+
+    #[test]
+    fn complete_strips_the_sealed_orphan_prefix() {
+        let mut state = EngineState::default();
+        reducer_event(&mut state, GatewayEvent::MessageStart);
+        let narration = "I'll check the system state for you.\n".to_owned();
+        reducer_event(
+            &mut state,
+            GatewayEvent::Token {
+                text: narration.clone(),
+            },
+        );
+        // tool.start seals the partial (#771)…
+        let writes = reducer_event(
+            &mut state,
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("t1".into()),
+                payload: json!({"command": "true"}),
+            },
+        );
+        assert!(writes.iter().any(|w| matches!(
+            w,
+            WriteAction::Persist(m) if m.role == Role::Assistant && m.content == narration
+        )));
+        // …the stream reopens right away (turn stays active across tools)…
+        assert!(state.streaming.is_some());
+        reducer_event(
+            &mut state,
+            GatewayEvent::Token {
+                text: "The answer is **final**.\n".into(),
+            },
+        );
+        // …and the completion carries the FULL text (narration repeated,
+        // #842): the strip removes exactly the sealed prefix.
+        let writes = reducer_event(
+            &mut state,
+            GatewayEvent::MessageComplete {
+                text: format!("{narration}The answer is **final**.\n"),
+                reasoning: Some("trace".into()),
+                completion_id: Some("c1".into()),
+                usage: Some(json!({"output_tokens": 7, "avg_tps": 3.5})),
+            },
+        );
+        let persisted = writes
+            .iter()
+            .filter_map(|w| match w {
+                WriteAction::Persist(m) if m.role == Role::Assistant => Some(m.clone()),
+                _ => None,
+            })
+            .next()
+            .expect("the final agent row persists");
+        assert_eq!(
+            persisted.content, "The answer is **final**.\n",
+            "#842 strip"
+        );
+        assert_eq!(persisted.completion_id.as_deref(), Some("c1"));
+        assert_eq!(persisted.token_count, Some(7));
+        // The view row re-renders: the strip happened on the plain text.
+        let final_view = state
+            .rows
+            .iter()
+            .find(|r| r.key == "c1")
+            .expect("final row visible");
+        assert!(
+            final_view.text.contains("<b>"),
+            "markdown is a view transform"
+        );
+        assert!(
+            !final_view.text.contains("I'll check"),
+            "#842 strip renders once"
+        );
+        assert!(state.sealed_orphans.is_empty());
+    }
+
+    #[test]
+    fn tool_complete_matches_running_first_then_any() {
+        let mut state = EngineState::default();
+        // Two tools share a payload with NO stable ids: the complete event
+        // with a NEW id must still land on the RUNNING row (findToolIndex).
+        // tool.start also reopens the stream row (turn stays active).
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: None,
+                payload: json!({}),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolComplete {
+                name: Some("bash".into()),
+                tool_id: None,
+                payload: json!({"exit": 0}),
+            },
+        );
+        let tool = state
+            .rows
+            .iter()
+            .find(|r| r.kind == KIND_TOOL)
+            .expect("the tool row");
+        assert_eq!(tool.status, STATUS_COMPLETED);
+        assert_eq!(tool.text, "bash · completed");
+        assert!(
+            state.streaming.is_some(),
+            "the per-turn stream row stays open across tools"
+        );
+    }
+
+    #[test]
+    fn interrupted_close_becomes_a_system_notice() {
+        let mut state = EngineState::default();
+        reducer_event(&mut state, GatewayEvent::MessageStart);
+        reducer_event(
+            &mut state,
+            GatewayEvent::Token {
+                text: "partial".into(),
+            },
+        );
+        let writes = reducer_event(
+            &mut state,
+            GatewayEvent::MessageComplete {
+                text: "Operation interrupted.".into(),
+                reasoning: None,
+                completion_id: None,
+                usage: None,
+            },
+        );
+        // The partial STREAMED text persisted + the sentinel became a SYSTEM
+        // row (no assistant row for the sentinel).
+        assert!(writes.iter().any(|w| matches!(
+            w,
+            WriteAction::Persist(m) if m.role == Role::Assistant && m.content == "partial"
+        )));
+        assert!(writes.iter().any(|w| matches!(
+            w,
+            WriteAction::Persist(m) if m.role == Role::System && m.content == "Operation interrupted."
+        )));
+        assert!(!writes.iter().any(
+            |w| matches!(w, WriteAction::Persist(m) if m.role == Role::Assistant
+                    && m.content.contains("interrupted"))
+        ));
+        assert!(state.streaming.is_none(), "the turn closed");
+    }
+
+    #[test]
+    fn status_updates_shape_labels_and_notices() {
+        let mut state = EngineState::default();
+        reducer_event(
+            &mut state,
+            GatewayEvent::StatusUpdate {
+                kind: Some("compacting".into()),
+                text: None,
+            },
+        );
+        assert_eq!(state.status_label, "Compressing context…");
+        let writes = reducer_event(
+            &mut state,
+            GatewayEvent::StatusUpdate {
+                kind: Some("warn".into()),
+                text: Some("quota low".into()),
+            },
+        );
+        assert!(writes.iter().any(|w| matches!(
+            w,
+            WriteAction::Persist(m) if m.role == Role::System && m.content == "quota low"
+        )));
+        reducer_event(
+            &mut state,
+            GatewayEvent::StatusUpdate {
+                kind: Some("ready".into()),
+                text: None,
+            },
+        );
+        assert!(state.status_label.is_empty());
+    }
+
+    #[test]
+    fn notices_dedupe_per_key_and_tail() {
+        let mut state = EngineState::default();
+        let mut writes = Vec::new();
+        state.push_notice(&mut writes, "k1", "once");
+        state.push_notice(&mut writes, "k1", "once");
+        assert_eq!(writes.len(), 1, "same key dedupes");
+        assert_eq!(state.rows.len(), 1);
+        // An IDENTICAL tail row (replayed notice) suppresses too.
+        state.push_notice(&mut writes, "k2", "once");
+        assert_eq!(writes.len(), 1, "identical tail suppressed");
+    }
+
+    #[test]
+    fn watermark_advances_monotonically() {
+        let mut state = EngineState {
+            stored_id: "s1".into(),
+            ..EngineState::default()
+        };
+        let seqs = [5i64, 2, 9];
+        for seq in seqs {
+            let _ = reduce(
+                &mut state,
+                &TimedEvent {
+                    seq: Some(seq),
+                    event: GatewayEvent::MessageDone,
+                },
+            );
+        }
+        assert_eq!(state.seen_seqs.get("s1"), Some(&9));
+    }
+
+    #[test]
+    fn accepts_filters_by_runtime_binding() {
+        let mut state = EngineState::default();
+        // Nothing bound: named sessions are NOT ours — only blanks pass
+        // (mobile isCurrentSession parity).
+        assert!(!state.accepts(Some("anything")));
+        state.bind_runtime("rt-1", false);
+        assert!(state.accepts(Some("rt-1")));
+        assert!(state.accepts(None));
+        assert!(state.accepts(Some("")));
+        assert!(!state.accepts(Some("rt-2")));
+    }
+
+    // ── canonical history ────────────────────────────────────────────────
+
+    #[test]
+    fn canonical_rows_key_on_the_stored_session() {
+        let rows = build_canonical_rows(
+            "stored-1",
+            &[
+                json!({"row_id": 1, "role": "user", "text": "hi", "timestamp": 100.0}),
+                json!({"row_id": 2, "role": "tool", "content": "{\"exit\":0}", "name": "bash",
+                       "tool_call_id": "t1", "timestamp": 200.0}),
+                json!({"row_id": 3, "role": "assistant", "text": "Operation interrupted."}),
+                json!({"row_id": 4, "role": "user", "text": ""}), // empty → skipped
+                json!({"role": "user", "text": "no row id"}),     // skipped
+            ],
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].id, "rest-stored-1-1");
+        assert_eq!(rows[0].session_id, "stored-1");
+        assert_eq!(rows[1].role, Role::Tool);
+        assert_eq!(rows[1].tool_status, Some(ToolStatus::Completed));
+        // The interrupt sentinel normalized to SYSTEM on the canonical path.
+        assert_eq!(rows[2].role, Role::System);
     }
 }

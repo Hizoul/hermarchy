@@ -5,6 +5,9 @@
 //! runs the headless smoke from card T2: offscreen platform plugin, load the
 //! root QML, verify the root object instantiated through the bridge, exit 0.
 
+mod chat;
+mod chat_bridge;
+mod chat_engine;
 mod connect;
 mod qobjects;
 mod shell;
@@ -14,27 +17,38 @@ mod theme;
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;
 
+use crate::chat_bridge::{CHATSMOKE_DONE, CHATSMOKE_FAILED, CHATSMOKE_REPORT};
 use crate::qobjects::QML_READY;
 use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
 
-/// qrc URL of the root QML file. Note the module URI's dots become path
-/// segments: the qrc registers under /qt/qml/com/m57/rustyhermes/…, matching
-/// the cxx-qt cargo_without_cmake example.
-fn qml_main_url() -> String {
+/// qrc URL of the root QML file. Chatsmoke loads its own driver root. Note
+/// the module URI's dots become path segments: the qrc registers under
+/// /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt cargo_without_cmake
+/// example.
+fn qml_main_url(chatsmoke: bool) -> String {
+    let page = if chatsmoke {
+        "ChatSmoke.qml"
+    } else {
+        "main.qml"
+    };
+    // The qml_files keep their repo-relative path segment under the module
+    // URI (qt_add_qml_module / QmlModule: qml/<file> lives at
+    // qrc:/qt/qml/<uri>/qml/<file>) — the file NOT found error is silent.
     format!(
-        "qrc:/qt/qml/{}/qml/main.qml",
+        "qrc:/qt/qml/{}/qml/{page}",
         QML_MODULE_URI.replace('.', "/")
     )
 }
 
 fn main() {
     let selftest = std::env::args().any(|arg| arg == "--selftest");
+    let chatsmoke = std::env::args().any(|arg| arg == "--chatsmoke");
 
-    if selftest {
-        // Headless smoke: force the offscreen platform plugin unless the
+    if selftest || chatsmoke {
+        // Headless smokes: force the offscreen platform plugin unless the
         // caller already picked one. QApplication resolves this env when it
         // selects the platform plugin at startup.
         if std::env::var_os("QT_QPA_PLATFORM").is_none() {
@@ -45,7 +59,9 @@ fn main() {
         // Card T10: seed a fresh Omarchy state fixture (upstream schema +
         // real state layout) behind XDG_STATE_HOME so the offscreen replay
         // exercises the adapter path; the theme resolver reads it at load.
-        theme::seed_selftest_state();
+        if selftest {
+            theme::seed_selftest_state();
+        }
     }
 
     // QGuiApplication must exist before the engine is created.
@@ -55,14 +71,48 @@ fn main() {
     if let Some(engine) = engine.as_mut() {
         // load() instantiates the object tree synchronously; the bridge
         // object marks us ready from the root QML's Component.onCompleted.
-        engine.load(&QUrl::from(&qml_main_url()));
+        // Chatsmoke loads its DRIVER as the root (below); normal runs and
+        // the shell selftest load main.qml.
+        engine.load(&QUrl::from(&qml_main_url(chatsmoke)));
+    }
+
+    if chatsmoke {
+        // The fixture driver needs the engine task + pump alive; run the
+        // event loop until the ChatSmoke driver quits (verdict in the
+        // CHATSMOKE_* statics). A plain thread watchdog covers a BROKEN
+        // page load — no QML timer exists then to fail us (selftest uses
+        // the QML watchdog inside main.qml; the driver root is different).
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !CHATSMOKE_DONE.load(Ordering::SeqCst) {
+                eprintln!("chatsmoke FAILED: watchdog timeout — the driver never finished");
+                std::process::exit(2);
+            }
+        });
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+        if !CHATSMOKE_DONE.load(Ordering::SeqCst) {
+            eprintln!("chatsmoke FAILED: the driver never finished");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            CHATSMOKE_REPORT.lock().expect("chatsmoke report poisoned")
+        );
+        if CHATSMOKE_FAILED.load(Ordering::SeqCst) {
+            eprintln!("chatsmoke FAILED: the fixture replay found regressions");
+            std::process::exit(1);
+        }
+        println!("chatsmoke ok: chat bridge + fixture engine pipeline green");
+        return;
     }
 
     if selftest {
         if !QML_READY.load(Ordering::SeqCst) {
             eprintln!(
                 "selftest FAILED: engine load of {} did not produce the root object",
-                qml_main_url()
+                qml_main_url(false)
             );
             std::process::exit(1);
         }

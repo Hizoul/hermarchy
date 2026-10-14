@@ -1,0 +1,1825 @@
+//! The chat engine task (card T8) — one tokio task, one inbox channel.
+//!
+//! Loop-owned state only (no shared locks): ops from the GUI bridge, WS
+//! events + status from small forwarder tasks (generation-tagged; forwarders
+//! of replaced clients drop), fixture events from the --chatsmoke canned
+//! gateway, and self-directed ops (resync = re-resume after an event
+//! overflow). Every processed inbox message flushes ONE [`ChatSnapshot`] to
+//! the std mpsc the QML pump drains on the GUI thread.
+//!
+//! Ownership:
+//! * the WS client is spawned per activate; reconnect/backoff/terminal-auth
+//!   is the T5 client inside hermes-proto;
+//! * credentials re-acquire per generation through [`WireAuth`] (SPA token
+//!   re-mint in token mode; a cookie-carrying ws-ticket mint in gated mode);
+//! * persistence goes through the hermes-store handles on `spawn_blocking`
+//!   jobs (rows persist on seal/complete/tool-status/notice — never
+//!   mid-token; partial streamed text is lost on a mid-turn restart, mobile
+//!   parity);
+//! * backfill/replay (the T8 half of the T5 handoff): when the status flips
+//!   to Connected while the session has a process-lifetime seq watermark,
+//!   `session.events.since { runtime, last_seen }` replays through the SAME
+//!   reducer; truncated/epoch-change/failure → resync (re-resume + canonical
+//!   merge). Watermarks are process-lifetime only (mobile ReplayTracker
+//!   parity) — after a RESTART there is no full refetch; history restores
+//!   from the store + the resume-result canonical merge.
+
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use hermes_proto::jsonrpc2::EventEnvelope;
+use hermes_proto::params::{
+    DESKTOP_SESSION_SOURCE, SessionCorrectionParams, SessionCreateParams, SessionInterruptParams,
+    SessionResumeParams,
+};
+use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
+use hermes_proto::ws::{
+    CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, WsAuthParam,
+    WsClient, WsConfig, WsIncoming,
+};
+use hermes_store::{
+    ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, Provenance, SessionRecord,
+    Store,
+};
+use serde_json::{Value, json};
+use tokio::runtime::Runtime;
+use tokio::sync::broadcast;
+use tokio::sync::mpsc as tio_mpsc;
+
+use crate::chat::{
+    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, SessionEntry, TimedEvent,
+    WriteAction, build_canonical_rows, merge_canonical_rows, now_ms, parse_gateway_event,
+};
+use crate::connect::AUTH_STALE_MESSAGE;
+
+/// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
+pub const CREATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// `prompt.submit` / steer / interrupt / resume timeouts (fast RPCs; the
+/// result is tiny — the actual output streams as events).
+const SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
+/// `session.events.since` replay timeout (mobile ReplayTracker 10 s).
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(10);
+
+const FX_STORED_ID: &str = "fx-stored";
+const FX_RUNTIME_ID: &str = "fx-runtime";
+
+/// Engine inbox: strictly serial on the engine task (no shared locks).
+enum Inbox {
+    Op(ChatOp),
+    /// A WS frame classified by the T5 client, tagged with the client
+    /// generation (stale forwarders of replaced clients drop).
+    Incoming {
+        generation: u64,
+        incoming: WsIncoming,
+    },
+    Status {
+        generation: u64,
+        status: ConnectionStatus,
+    },
+    /// The event sink lagged — events were missed; the transcript resyncs.
+    Lagged {
+        generation: u64,
+    },
+    /// --chatsmoke canned fixture events (generation-free; the forwarder
+    /// feeds THEM through the same inbox so the reducer stays serial).
+    Fixture(GatewayEvent),
+}
+
+/// The active session + connection (loop-owned).
+pub(crate) struct ActiveProfile {
+    pub profile_id: String,
+    pub ws: WsClient,
+}
+
+/// Per-generation WS credential acquisition — the engine's seam into
+/// hermes-proto's `CallbackSource`. Token mode re-mints the SPA token per
+/// generation (mobile `DashboardSessionTokenRefresher` parity) with the
+/// stored token as the fallback; ticket mode mints `api/auth/ws-ticket` WITH
+/// the stored session cookie (the shipped TicketSource cannot carry one —
+/// T7 stores the cookie instead).
+#[derive(Clone)]
+struct WireAuth {
+    endpoint: ServerEndpoint,
+    ticket: bool,
+    token: Option<String>,
+    cookie: Option<String>,
+}
+
+impl WireAuth {
+    pub fn from_profile(profile: &ConnectionProfile, secrets: &ProfileSecrets) -> WireAuth {
+        let endpoint = ServerEndpoint::parse(&profile.base_url).unwrap_or_else(|_| {
+            // An unparseable saved URL is a connect-screen concern; the chat
+            // engine still opens with a dead-endpoint credential path.
+            ServerEndpoint::parse("http://127.0.0.1:1").expect("fallback endpoint")
+        });
+        WireAuth {
+            endpoint,
+            ticket: profile.auth_mode == ProfileAuthMode::Ticket,
+            token: secrets.token.clone(),
+            cookie: secrets.session_cookie.clone(),
+        }
+    }
+
+    pub async fn acquire(&self) -> Result<Credential, CredentialError> {
+        if self.ticket {
+            let cookie = self.cookie.clone().filter(|c| !c.trim().is_empty());
+            let Some(cookie) = cookie else {
+                return Err(CredentialError::AuthExpired(
+                    "gated profile has no session cookie — sign in again".into(),
+                ));
+            };
+            let rest = RestClient::builder(self.endpoint.clone())
+                .auth_mode(AuthMode::Basic {
+                    username: String::new(),
+                    password: String::new(),
+                })
+                .build()
+                .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+            rest.set_session_cookie(Some(&cookie));
+            // Gated ticket mint (mobile WsTransport.requestWsTicket): the
+            // fresh cookie in the jar; classification mirrors mobile —
+            // 401/403 terminal, 408/429/5xx + transport transient, else
+            // rejected (no auto retry loop anywhere).
+            let minted: WsTicket = rest
+                .post_json("api/auth/ws-ticket", &json!({}))
+                .await
+                .map_err(credential_error_from_rest)?;
+            if minted.ticket.trim().is_empty() {
+                return Err(CredentialError::Rejected("blank ticket".into()));
+            }
+            return Ok(Credential {
+                param: WsAuthParam::Ticket,
+                value: minted.ticket,
+            });
+        }
+        // Token mode: SPA re-mint first (loopback tokens regenerate per
+        // server start), stored token as fallback.
+        let mint = RestClient::builder(self.endpoint.clone())
+            .build()
+            .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+        match mint.refresh_spa_token().await {
+            Ok(token) => Ok(Credential {
+                param: WsAuthParam::Token,
+                value: token,
+            }),
+            Err(_) => {
+                let stored = self.token.clone().unwrap_or_default();
+                if stored.trim().is_empty() {
+                    return Err(CredentialError::AuthExpired(
+                        "no session token available — connect again".into(),
+                    ));
+                }
+                Ok(Credential {
+                    param: WsAuthParam::Token,
+                    value: stored,
+                })
+            }
+        }
+    }
+}
+
+/// The gated ws-ticket wire shape (T5's `WsTicketResponse` decode, local).
+#[derive(Debug, Default, serde::Deserialize)]
+struct WsTicket {
+    #[serde(default)]
+    ticket: String,
+    /// Kept for wire-shape parity; the mint re-runs per generation.
+    #[serde(default)]
+    #[allow(dead_code)]
+    ttl_seconds: Option<i64>,
+}
+
+/// Map a REST failure to the credential classification (mobile mapping).
+fn credential_error_from_rest(err: RestError) -> CredentialError {
+    match &err {
+        RestError::AuthExpired { .. } => CredentialError::AuthExpired(err.to_string()),
+        RestError::Connection { .. } => CredentialError::Transient(err.to_string()),
+        RestError::Http { code, .. } => {
+            if *code == 401 || *code == 403 {
+                CredentialError::AuthExpired(err.to_string())
+            } else if *code == 408 || *code == 429 || *code >= 500 {
+                CredentialError::Transient(err.to_string())
+            } else {
+                CredentialError::Rejected(err.to_string())
+            }
+        }
+        _ => CredentialError::Rejected(err.to_string()),
+    }
+}
+
+/// Local tolerant readers for the UNTYPED engine calls (the typed subset
+/// stays in hermes-proto for the drift test; the engine decodes what IT
+/// reads: session ids, the user-row binding, the resume messages).
+pub(crate) mod wire {
+    use serde::Deserialize;
+    use serde_json::Value;
+
+    /// `session.create` result.
+    #[derive(Debug, Default, Deserialize)]
+    pub struct CreatedSession {
+        #[serde(default)]
+        pub session_id: Option<String>,
+        #[serde(default)]
+        pub stored_session_id: Option<String>,
+    }
+
+    /// `session.resume` result (omit_messages unset → TranscriptMessage
+    /// rows).
+    #[derive(Debug, Default, Deserialize)]
+    pub struct ResumedSession {
+        #[serde(default)]
+        pub session_id: Option<String>,
+        #[serde(default)]
+        pub messages: Option<Vec<Value>>,
+    }
+
+    /// `prompt.submit` result — status + the user-row binding.
+    #[derive(Debug, Default, Deserialize)]
+    pub struct SubmittedPrompt {
+        // `status` rides the wire for parity with mobile; the engine acts
+        // only on the user-row binding here.
+        #[serde(default)]
+        #[allow(dead_code)]
+        pub status: Option<String>,
+        #[serde(default)]
+        pub user_row_id: Option<i64>,
+    }
+
+    /// `session.steer` / `session.redirect` result.
+    #[derive(Debug, Default, Deserialize)]
+    pub struct Correction {
+        #[serde(default)]
+        pub status: Option<String>,
+    }
+
+    /// `session.events.since` result (tolerant, mobile SessionEventsSince).
+    #[derive(Debug, Default, Deserialize)]
+    pub struct EventsSince {
+        #[serde(default)]
+        pub events: Option<Vec<Value>>,
+        #[serde(default)]
+        pub latest_seq: Option<i64>,
+        #[serde(default)]
+        pub truncated: Option<bool>,
+        #[serde(default)]
+        pub epoch: Option<String>,
+    }
+}
+
+/// GUI-thread handle: ops enqueue, snapshots pump.
+pub struct ChatEngine {
+    rx: Arc<Mutex<mpsc::Receiver<ChatSnapshot>>>,
+    ops: tio_mpsc::UnboundedSender<Inbox>,
+    _rt: Runtime,
+}
+
+impl ChatEngine {
+    pub fn new() -> Self {
+        Self::with_config(EngineConfig::default())
+    }
+
+    /// Test/config variant: fixture mode, an injected credential source / ws
+    /// config override, temp store dirs.
+    pub fn with_config(cfg: EngineConfig) -> Self {
+        let (snapshot_tx, rx) = mpsc::channel();
+        let (ops_tx, ops_rx) = tio_mpsc::unbounded_channel();
+        let (fixture_tx, fixture_rx) = tio_mpsc::channel(256);
+        let rt = Runtime::new().expect("tokio runtime for the chat engine");
+        // Hermetic --selftest: no engine task (T2/T6/T7 parity — no sockets,
+        // no config-dir side effects under that smoke).
+        if !std::env::args().any(|arg| arg == "--selftest") {
+            let task = engine_task(
+                cfg,
+                ops_tx.clone(),
+                ops_rx,
+                fixture_tx,
+                fixture_rx,
+                snapshot_tx,
+            );
+            rt.spawn(task.run());
+        }
+        ChatEngine {
+            rx: Arc::new(Mutex::new(rx)),
+            ops: ops_tx,
+            _rt: rt,
+        }
+    }
+
+    /// Drained by the bridge pump on the GUI thread.
+    pub fn receiver(&self) -> Arc<Mutex<mpsc::Receiver<ChatSnapshot>>> {
+        self.rx.clone()
+    }
+
+    pub fn activate(&self, profile_id: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::Activate {
+            profile_id: profile_id.to_owned(),
+        }));
+    }
+
+    pub fn send(&self, text: &str, steer: bool) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::Send {
+            text: text.to_owned(),
+            steer,
+        }));
+    }
+
+    pub fn interrupt(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::Interrupt));
+    }
+
+    pub fn new_session(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::NewSession));
+    }
+
+    pub fn resume_session(&self, session_id: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ResumeSession {
+            session_id: session_id.to_owned(),
+        }));
+    }
+
+    pub fn reload_sessions(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ReloadSessions));
+    }
+
+    pub fn start_fixture(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::StartFixture));
+    }
+}
+
+/// Build the engine task with the inbox it consumes.
+fn engine_task(
+    cfg: EngineConfig,
+    ops_tx: tio_mpsc::UnboundedSender<Inbox>,
+    inbox: tio_mpsc::UnboundedReceiver<Inbox>,
+    fixture_tx: tio_mpsc::Sender<GatewayEvent>,
+    fixture_rx: tio_mpsc::Receiver<GatewayEvent>,
+    snapshot_tx: mpsc::Sender<ChatSnapshot>,
+) -> EngineTask {
+    EngineTask {
+        fixture: cfg.fixture,
+        cfg,
+        inbox_tx: ops_tx,
+        inbox,
+        fixture_tx,
+        fixture_rx: Some(fixture_rx),
+        snapshot_tx,
+        generation: 0,
+        state: core::EngineState::default(),
+        profile: None,
+        store: None,
+        profiles: None,
+        sessions: Vec::new(),
+        gateway_label: "disconnected",
+        creating: false,
+        parked: Vec::new(),
+        sending: false,
+        last_send_text: String::new(),
+        last_send_at: 0,
+        replay_busy: false,
+        pending_restore: false,
+        dirty: true,
+    }
+}
+
+/// The engine task. Mutates loop-owned state serially through the inbox.
+struct EngineTask {
+    fixture: bool,
+    cfg: EngineConfig,
+    /// Self-directed ops (resync) loop back through the same inbox.
+    inbox_tx: tio_mpsc::UnboundedSender<Inbox>,
+    inbox: tio_mpsc::UnboundedReceiver<Inbox>,
+    fixture_tx: tio_mpsc::Sender<GatewayEvent>,
+    fixture_rx: Option<tio_mpsc::Receiver<GatewayEvent>>,
+    snapshot_tx: mpsc::Sender<ChatSnapshot>,
+    /// Generation of the CURRENT ACTIVE profile; forwarders of replaced
+    /// clients are dropped by tagging.
+    generation: u64,
+    state: core::EngineState,
+    profile: Option<ActiveProfile>,
+    store: Option<Store>,
+    profiles: Option<ProfileStore>,
+    sessions: Vec<SessionEntry>,
+    gateway_label: &'static str,
+    /// `session.create` in flight.
+    creating: bool,
+    /// Parked prompts while create is in flight (#969): (row id, text).
+    parked: Vec<(String, String)>,
+    /// A prompt delivery is outstanding.
+    sending: bool,
+    /// 0.5 s identical-submission suppression (mobile 3440-3443 mirror).
+    last_send_text: String,
+    last_send_at: i64,
+    replay_busy: bool,
+    /// The activate-time restore consumed.
+    pending_restore: bool,
+    dirty: bool,
+}
+
+impl EngineTask {
+    fn ws(&self) -> Option<&WsClient> {
+        self.profile.as_ref().map(|p| &p.ws)
+    }
+
+    fn active_runtime(&self) -> Option<String> {
+        let runtime = &self.state.runtime_id;
+        (!runtime.is_empty()).then(|| runtime.clone())
+    }
+
+    /// The inbox loop: strictly serial reduction, one snapshot per message.
+    async fn run(mut self) {
+        // Fixture events ride the same inbox as everything else (a small
+        // forwarder drains the canned-gateway channel); the reducer keeps
+        // running strictly serially.
+        if let Some(mut fixture_rx) = self.fixture_rx.take() {
+            let inbox_tx = self.inbox_tx.clone();
+            tokio::spawn(async move {
+                while let Some(event) = fixture_rx.recv().await {
+                    if inbox_tx.send(Inbox::Fixture(event)).is_err() {
+                        break; // the engine task dropped
+                    }
+                }
+            });
+        }
+        while let Some(msg) = self.inbox.recv().await {
+            match msg {
+                Inbox::Op(op) => self.handle_op(op).await,
+                Inbox::Incoming {
+                    generation,
+                    incoming,
+                } => {
+                    if generation == self.generation {
+                        self.handle_incoming(incoming).await;
+                    }
+                }
+                Inbox::Status { generation, status } => {
+                    if generation == self.generation {
+                        self.handle_status(status).await;
+                    }
+                }
+                Inbox::Lagged { generation } => {
+                    if generation == self.generation {
+                        self.schedule_resync("chat event stream overflowed");
+                    }
+                }
+                Inbox::Fixture(event) => self.apply_gateway_event(None, event).await,
+            }
+            self.flush();
+        }
+        // The engine handle dropped; no snapshot consumer left.
+    }
+
+    fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    fn flush(&mut self) {
+        if !self.dirty {
+            return;
+        }
+        self.dirty = false;
+        let turning = self.state.streaming.is_some() || self.sending || !self.parked.is_empty();
+        let snapshot = ChatSnapshot {
+            rows: self.state.rows.clone(),
+            active: !self.state.stored_id.is_empty(),
+            stored_id: self.state.stored_id.clone(),
+            title: self.state.title.clone(),
+            gateway_label: self.gateway_label,
+            can_submit: self.can_submit(),
+            turning,
+            status_label: self.state.status_label.clone(),
+            error: self.state.error.clone(),
+            error_auth_stale: self.state.error_auth_stale,
+            sessions: self.sessions.clone(),
+        };
+        let _ = self.snapshot_tx.send(snapshot);
+    }
+
+    fn can_submit(&self) -> bool {
+        // Fixture mode IS usable (canned gateway; no profile is wired).
+        self.fixture || (self.profile.is_some() && self.gateway_label == "connected")
+    }
+
+    fn schedule_resync(&mut self, reason: &str) {
+        self.state.error = format!("Transcript resync required: {reason}");
+        let stored = self.state.stored_id.clone();
+        if !stored.is_empty() {
+            let _ = self
+                .inbox_tx
+                .send(Inbox::Op(ChatOp::ResumeSession { session_id: stored }));
+        }
+        self.mark_dirty();
+    }
+
+    // ── ops ───────────────────────────────────────────────────────────────
+
+    async fn handle_op(&mut self, op: ChatOp) {
+        match op {
+            ChatOp::Activate { profile_id } => self.activate(profile_id).await,
+            ChatOp::Send { text, steer } => self.op_send(text, steer).await,
+            ChatOp::Interrupt => self.op_interrupt().await,
+            ChatOp::NewSession => {
+                self.state = core::EngineState {
+                    seen_seqs: self.state.seen_seqs.clone(),
+                    epoch: self.state.epoch.clone(),
+                    ..core::EngineState::default()
+                };
+                self.mark_dirty();
+            }
+            ChatOp::ResumeSession { session_id } => {
+                let _ = self.resume_flow(session_id).await;
+                self.mark_dirty();
+            }
+            ChatOp::ReloadSessions => self.reload_registry().await,
+            ChatOp::StartFixture => self.start_fixture(),
+        }
+    }
+
+    /// Open-or-reuse both stores; a failure surfaces in the error field (the
+    /// chat stays usable as soon as the stores open).
+    fn open_stores(&mut self) -> Option<String> {
+        if self.store.is_none() {
+            let opened = match &self.cfg.store_dir {
+                Some(dir) => Store::open(dir.join("chat.db")),
+                None => Store::open_default(),
+            };
+            match opened {
+                Ok(store) => self.store = Some(store),
+                Err(e) => return Some(format!("chat store unavailable: {e}")),
+            }
+        }
+        if self.profiles.is_none() {
+            let opened = match &self.cfg.profiles_dir {
+                Some(dir) => ProfileStore::open(dir),
+                None => ProfileStore::open_default(),
+            };
+            match opened {
+                Ok(profiles) => self.profiles = Some(profiles),
+                Err(e) => return Some(format!("profile store unavailable: {e}")),
+            }
+        }
+        None
+    }
+
+    /// Attach to a saved connection profile (secrets via the profile store).
+    /// Production path: the profile MUST exist. With BOTH injected seams
+    /// (credential + ws config — the live-e2e / loopback-test path) the
+    /// profile store is skipped.
+    async fn activate(&mut self, profile_id: String) {
+        let test_seam = self.cfg.credential.is_some() && self.cfg.ws_config.is_some();
+        if test_seam {
+            // Both stores open from the OVERRIDDEN dirs (hermetic for the
+            // live-e2e/engine tests; production runs never use the seam).
+            if let Some(error) = self.open_stores() {
+                self.state.error = error;
+                self.mark_dirty();
+                return;
+            }
+            let credential = self.cfg.credential.take().expect("seam checked");
+            let ws_config = self.cfg.ws_config.take().expect("seam checked");
+            self.wire_profile(credential, ws_config, profile_id);
+            return;
+        }
+        if let Some(error) = self.open_stores() {
+            self.state.error = error;
+            self.mark_dirty();
+            return;
+        }
+        if let Some(active) = &self.profile
+            && active.profile_id == profile_id
+        {
+            // Re-activate: the explicit connect() is also the AUTH_EXPIRED
+            // way back in (mobile connect() parity).
+            active.ws.connect();
+            self.mark_dirty();
+            return;
+        }
+        let profiles = self.profiles.as_ref().expect("profiles opened");
+        let snapshot = profiles.snapshot();
+        let profile = if profile_id.is_empty() {
+            snapshot.selected().cloned()
+        } else {
+            snapshot.by_id(&profile_id).cloned()
+        };
+        let Some(profile) = profile else {
+            self.state.error =
+                "No saved connection profile — connect on the Connect screen.".into();
+            self.mark_dirty();
+            return;
+        };
+        let secrets = self
+            .profiles
+            .as_ref()
+            .expect("profiles opened")
+            .secrets_for(&profile.id);
+        let auth = WireAuth::from_profile(&profile, &secrets);
+        let ws_config = WsConfig::new(auth.endpoint.to_string());
+        let credential: Box<dyn CredentialSource> =
+            Box::new(CallbackSource::new(move |_generation| {
+                let auth = auth.clone();
+                Box::pin(async move { auth.acquire().await })
+            }));
+        self.wire_profile(credential, ws_config, profile.id.clone());
+    }
+
+    /// Spawn the ws client + its inbox forwarders (status + events), record
+    /// the ActiveProfile, mark the registry + restore flows pending.
+    fn wire_profile(
+        &mut self,
+        credential: Box<dyn CredentialSource>,
+        ws_config: WsConfig,
+        profile_id: String,
+    ) {
+        let generation = self.generation + 1;
+        self.generation = generation;
+        let ws = WsClient::spawn_boxed(ws_config, credential);
+        // Status forwarder.
+        let mut status_rx = ws.subscribe_status();
+        let status_inbox = self.inbox_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                if status_rx.changed().await.is_err() {
+                    break;
+                }
+                let status = *status_rx.borrow();
+                if status_inbox
+                    .send(Inbox::Status { generation, status })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        // Event forwarder (the Lagged recovery is the resync op).
+        let mut events_rx = ws.subscribe_events();
+        let events_inbox = self.inbox_tx.clone();
+        tokio::spawn(async move {
+            loop {
+                match events_rx.recv().await {
+                    Ok(incoming) => {
+                        if events_inbox
+                            .send(Inbox::Incoming {
+                                generation,
+                                incoming,
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        let _ = events_inbox.send(Inbox::Lagged { generation });
+                        break;
+                    }
+                    Err(broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+        self.profile = Some(ActiveProfile { profile_id, ws });
+        self.pending_restore = true;
+        self.mark_dirty();
+    }
+
+    async fn op_send(&mut self, text: String, steer: bool) {
+        // Fixture mode has NO wired profile (canned gateway) — the profile
+        // guard is for the real path only.
+        if !self.fixture && self.profile.is_none() {
+            self.state.error = "Connect to a dashboard first (Connect screen).".into();
+            self.mark_dirty();
+            return;
+        }
+        if text.trim().is_empty() {
+            return;
+        }
+        // 0.5 s identical-submission suppression (mobile 3440-3443): a
+        // double-tap Enter must not double-send (steer path included).
+        let now = now_ms();
+        if self.last_send_text == text && now.saturating_sub(self.last_send_at) < 500 {
+            return;
+        }
+        self.last_send_text = text.clone();
+        self.last_send_at = now;
+        // User row first (persist-then-send parity); failed dispatch removes
+        // the unconfirmed row again.
+        let mut writes = Vec::new();
+        let row_id = self.state.append_user_row(&mut writes, &text);
+        self.run_writes(writes);
+        self.mark_dirty();
+        if self.fixture {
+            if !steer {
+                self.spawn_fixture_turn();
+            }
+            return;
+        }
+        if steer && self.state.streaming.is_some() {
+            self.send_steer(&text, row_id).await;
+        } else {
+            self.deliver(text, row_id).await;
+        }
+    }
+
+    /// Deliver a prompt: create the session when nothing is bound (+ park,
+    /// issue #969), re-resume a stale runtime, then submit in FIFO order.
+    /// Failed dispatches remove their unconfirmed user row.
+    async fn deliver(&mut self, text: String, row_id: String) {
+        if self.state.runtime_id.is_empty() {
+            if self.creating {
+                // Park until the in-flight create resolves (#969).
+                self.parked.push((row_id, text));
+                self.mark_dirty();
+                return;
+            }
+            // Fresh chat: park the prompt while create runs.
+            self.parked.push((row_id, text));
+            match self.create_session().await {
+                Some((runtime, stored)) => {
+                    self.bind_session(&stored, &runtime);
+                }
+                None => {
+                    for (parked_row, _) in std::mem::take(&mut self.parked) {
+                        self.remove_live_row(&parked_row).await;
+                    }
+                    return;
+                }
+            }
+            for (row_id, text) in std::mem::take(&mut self.parked) {
+                if !self.submit_prompt(&text, row_id.clone()).await {
+                    self.remove_live_row(&row_id).await;
+                }
+            }
+            return;
+        }
+        if self.state.runtime_stale {
+            // The runtime binding was reclaimed (gateway restart): re-resume
+            // the stored session first for a fresh runtime id.
+            let stored = self.state.stored_id.clone();
+            if !self.resume_flow(stored).await {
+                self.remove_live_row(&row_id).await;
+                return;
+            }
+        }
+        if !self.submit_prompt(&text, row_id.clone()).await {
+            self.remove_live_row(&row_id).await;
+        }
+    }
+
+    /// `session.create {source:"desktop"}` with the 10 s guard.
+    async fn create_session(&mut self) -> Option<(String, String)> {
+        self.creating = true;
+        let result = self
+            .ws()
+            .expect("profile checked by deliver")
+            .call_with_timeout(
+                "session.create",
+                serde_json::to_value(SessionCreateParams {
+                    source: Some(DESKTOP_SESSION_SOURCE.to_owned()),
+                    ..SessionCreateParams::default()
+                })
+                .unwrap_or_else(|_| json!({})),
+                CREATE_TIMEOUT,
+            )
+            .await;
+        self.creating = false;
+        match result {
+            Ok(raw) => match serde_json::from_value::<wire::CreatedSession>(raw) {
+                Ok(decoded) => {
+                    let runtime_id = decoded.session_id.unwrap_or_default();
+                    let stored_id = decoded.stored_session_id.unwrap_or_default();
+                    if runtime_id.is_empty() || stored_id.is_empty() {
+                        self.fail_error("session.create returned no session ids.");
+                        None
+                    } else {
+                        Some((runtime_id, stored_id))
+                    }
+                }
+                Err(e) => {
+                    self.fail_error(format!("session.create decode failed: {e}"));
+                    None
+                }
+            },
+            Err(_) => {
+                self.fail_error("Session creation failed or timed out.");
+                None
+            }
+        }
+    }
+
+    /// Bind the freshly created session: the FIRST binding keeps the composed
+    /// rows (their store entries re-key via `Rekey`), later bindings reset
+    /// (a real session switch). Also registers the session.
+    fn bind_session(&mut self, stored: &str, runtime: &str) {
+        let first_bind = self.state.stored_id.is_empty();
+        if self.state.stored_id != stored {
+            if first_bind {
+                self.state.stored_id = stored.to_owned();
+            } else {
+                self.state.reset_for_session(stored);
+            }
+        }
+        self.state.bind_runtime(runtime, false);
+        let mut writes = vec![WriteAction::UpsertSession(SessionRecord {
+            session_id: stored.to_owned(),
+            title: String::new(),
+            created_at: now_ms(),
+            updated_at: now_ms(),
+        })];
+        if first_bind {
+            for row in self.state.rows.clone() {
+                writes.push(WriteAction::Rekey {
+                    id: row.id.clone(),
+                    to_session: stored.to_owned(),
+                });
+            }
+        }
+        self.run_writes(writes);
+        self.mark_dirty();
+    }
+
+    /// The user-row canonical binding: `prompt.submit.user_row_id` re-keys
+    /// the live row onto the canonical row id (mobile keeps live id +
+    /// restId separately; the desktop MVP re-keys — recorded decision).
+    async fn bind_user_row(&mut self, live_id: String, row_key: i64) {
+        let canonical = format!("rest-{}-{}", self.state.stored_id, row_key);
+        if let Some(idx) = self.state.rows.iter().position(|r| r.id == live_id) {
+            self.state.rows[idx].id = canonical.clone();
+        }
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        let stored_id = self.state.stored_id.clone();
+        let _ = tokio::task::spawn_blocking(move || -> Result<(), hermes_store::StoreError> {
+            let Some(old) = store.get_message(live_id.clone())? else {
+                return Ok(());
+            };
+            let mut bound = old.clone();
+            bound.id = canonical.clone();
+            // The canonical id IS the row identity on this store.
+            bound.rest_id = None;
+            bound.provenance = Provenance::Unknown;
+            bound.session_id = stored_id;
+            store.upsert_message(bound)?;
+            let _ = store.delete_unconfirmed_message(live_id);
+            Ok(())
+        })
+        .await;
+        self.mark_dirty();
+    }
+
+    /// prompt.submit (30 s): ok → user-row binding; failure → error + the
+    /// caller removes the unconfirmed row.
+    async fn submit_prompt(&mut self, text: &str, row_id: String) -> bool {
+        let Some(runtime) = self.active_runtime() else {
+            self.fail_error("No active session is bound.");
+            return false;
+        };
+        self.sending = true;
+        self.mark_dirty();
+        let result = self
+            .ws()
+            .expect("profile checked")
+            .call_with_timeout(
+                "prompt.submit",
+                json!({"session_id": runtime, "text": text}),
+                SUBMIT_TIMEOUT,
+            )
+            .await;
+        self.sending = false;
+        match result {
+            Ok(raw) => match serde_json::from_value::<wire::SubmittedPrompt>(raw) {
+                Ok(submitted) => {
+                    if let Some(row_key) = submitted.user_row_id {
+                        self.bind_user_row(row_id, row_key).await;
+                    }
+                    true
+                }
+                Err(e) => {
+                    self.fail_error(format!("prompt.submit decode failed: {e}"));
+                    false
+                }
+            },
+            Err(e) => {
+                self.fail_error(format!("prompt submit failed: {e}"));
+                false
+            }
+        }
+    }
+
+    /// Enter-while-streaming: `session.steer {session_id, text}` — accepted
+    /// results are queued|steered (mobile 1936-1937); the turn keeps
+    /// streaming. The text was already appended as a (steered) user row.
+    async fn send_steer(&mut self, text: &str, _row_id: String) {
+        let Some(runtime) = self.active_runtime() else {
+            self.fail_error("No active session is bound.");
+            return;
+        };
+        let result = self
+            .ws()
+            .expect("profile checked")
+            .call_with_timeout(
+                "session.steer",
+                serde_json::to_value(SessionCorrectionParams {
+                    session_id: runtime,
+                    text: text.to_owned(),
+                })
+                .unwrap_or_else(|_| json!({})),
+                SUBMIT_TIMEOUT,
+            )
+            .await;
+        match result {
+            Ok(raw) => match serde_json::from_value::<wire::Correction>(raw) {
+                Ok(correction)
+                    if matches!(correction.status.as_deref(), Some("queued" | "steered")) => {}
+                Ok(_) => {
+                    self.fail_error("Steering was rejected by the gateway.");
+                }
+                Err(e) => {
+                    self.fail_error(format!("steer decode failed: {e}"));
+                }
+            },
+            Err(e) => {
+                self.fail_error(format!("steer failed: {e}"));
+            }
+        }
+        self.mark_dirty();
+    }
+
+    async fn op_interrupt(&mut self) {
+        // Seal the streamed partial FIRST (the interrupt is local, instant):
+        // the mobile path keeps the partial as its own finalized row.
+        let mut writes = Vec::new();
+        self.state.seal_streaming(&mut writes);
+        self.sending = false;
+        self.run_writes(writes);
+        self.mark_dirty();
+        if self.fixture {
+            self.spawn_fixture_sentinel();
+            return;
+        }
+        if let (Some(runtime), Some(ws)) = (self.active_runtime(), self.ws()) {
+            // Result ignored ("interrupted"/"not_interrupted"): the turn-side
+            // sentinel → notice flow covers the transcript.
+            let _ = ws
+                .call_with_timeout(
+                    "session.interrupt",
+                    serde_json::to_value(SessionInterruptParams {
+                        session_id: runtime,
+                    })
+                    .unwrap_or_else(|_| json!({})),
+                    SUBMIT_TIMEOUT,
+                )
+                .await;
+        }
+    }
+
+    /// Session switch / restore: fresh binding + transcript reload + the
+    /// canonical merge (the resume result carries the projected history when
+    /// `omit_messages` is unset). Returns success.
+    async fn resume_flow(&mut self, stored_id: String) -> bool {
+        if self.profile.is_none() {
+            self.fail_error("Connect to a dashboard first (Connect screen).");
+            return false;
+        }
+        let was_turning = self.state.streaming.is_some();
+        if was_turning {
+            // A switch cancels any open turn state (mobile resets streaming
+            // on session switches).
+        }
+        self.state.reset_for_session(&stored_id);
+        // reset_for_session cleared the title; the registry carries the
+        // saved one (re-upserting "" would clobber it in the store until a
+        // fresh session.title event).
+        self.state.title = self
+            .sessions
+            .iter()
+            .find(|s| s.session_id == stored_id)
+            .map(|s| s.title.clone())
+            .unwrap_or_default();
+        self.mark_dirty();
+        let raw = self
+            .ws()
+            .expect("profile checked")
+            .call_with_timeout(
+                "session.resume",
+                serde_json::to_value(SessionResumeParams {
+                    session_id: stored_id.clone(),
+                    source: Some(DESKTOP_SESSION_SOURCE.to_owned()),
+                    // omit_messages UNSET: the result carries the history.
+                    omit_messages: None,
+                    profile: None,
+                })
+                .unwrap_or_else(|_| json!({})),
+                SUBMIT_TIMEOUT,
+            )
+            .await;
+        let Ok(raw) = raw else {
+            self.fail_error("Session resume failed or timed out.");
+            return false;
+        };
+        let Ok(decoded) = serde_json::from_value::<wire::ResumedSession>(raw) else {
+            self.fail_error("session.resume decode failed.");
+            return false;
+        };
+        let runtime = decoded.session_id.unwrap_or_default();
+        if runtime.is_empty() {
+            self.fail_error("session.resume returned no runtime id.");
+            return false;
+        }
+        self.state.bind_runtime(&runtime, false);
+        // Canonical merge + store reload (fixture: memory-only).
+        if !self.fixture
+            && let Some(store) = self.store.clone()
+        {
+            let canonical =
+                build_canonical_rows(&stored_id, decoded.messages.as_deref().unwrap_or(&[]));
+            let stored_for_merge = stored_id.clone();
+            let merge_result = tokio::task::spawn_blocking(move || {
+                merge_canonical_rows(&store, &stored_for_merge, canonical)
+            })
+            .await;
+            match merge_result {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    self.fail_error(format!("canonical merge failed: {e}"));
+                    return false;
+                }
+                Err(e) => {
+                    self.fail_error(format!("canonical merge panicked: {e}"));
+                    return false;
+                }
+            }
+            if let Some(store) = self.store.clone() {
+                let _ = self.state.load_rows_from_store(&store);
+            }
+        }
+        self.run_writes(vec![WriteAction::UpsertSession(SessionRecord {
+            session_id: stored_id.clone(),
+            title: self.state.title.clone(),
+            created_at: now_ms(),
+            updated_at: now_ms(),
+        })]);
+        true
+    }
+
+    // ── gateway plumbing ──────────────────────────────────────────────────
+
+    async fn handle_incoming(&mut self, incoming: WsIncoming) {
+        match incoming {
+            WsIncoming::Event { envelope, .. } => self.on_envelope(envelope).await,
+            WsIncoming::ServerRequest { id, method, .. } => {
+                let event = GatewayEvent::ServerRequestNotice {
+                    id: id.as_str().to_owned(),
+                    method,
+                };
+                self.apply_gateway_event(None, event).await;
+            }
+            WsIncoming::RpcError { error, .. } => {
+                self.state.error = format!("rpc error {}: {}", error.code, error.message);
+                self.mark_dirty();
+            }
+            WsIncoming::RpcResult { .. } | WsIncoming::Unknown { .. } => {}
+        }
+    }
+
+    async fn on_envelope(&mut self, envelope: EventEnvelope) {
+        if envelope.event_type.as_deref() == Some("gateway.ready") {
+            // Epoch bookkeeping: a CHANGED epoch clears the per-session
+            // watermarks (mobile ReplayTracker.updateEpoch) and resyncs.
+            if let Some(epoch) = envelope
+                .payload
+                .as_ref()
+                .and_then(|p| p.get("replay_epoch"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .filter(|e| !e.is_empty())
+            {
+                let changed = self.state.epoch.is_some() && self.state.epoch != Some(epoch.clone());
+                if changed {
+                    self.state.seen_seqs.clear();
+                    self.schedule_resync("gateway replay epoch changed");
+                }
+                self.state.epoch = Some(epoch);
+                self.mark_dirty();
+            }
+            // The capabilities tail is the T5 client's own handshake.
+            return;
+        }
+        if !self.state.accepts(envelope.session_id.as_deref()) {
+            return;
+        }
+        let Some(event) = parse_gateway_event(&envelope) else {
+            return; // untraced type: recorded MVP subset (ignored)
+        };
+        let seq = envelope.seq;
+        self.apply_gateway_event(seq, event).await;
+    }
+
+    async fn apply_gateway_event(&mut self, seq: Option<i64>, event: GatewayEvent) {
+        let writes = core::reduce(&mut self.state, &TimedEvent { seq, event });
+        self.run_writes(writes);
+        self.mark_dirty();
+    }
+
+    async fn handle_status(&mut self, status: ConnectionStatus) {
+        self.gateway_label = match status {
+            ConnectionStatus::Disconnected => "disconnected",
+            ConnectionStatus::Connecting => "connecting",
+            ConnectionStatus::Connected => "connected",
+            ConnectionStatus::Reconnecting => "reconnecting",
+            ConnectionStatus::AuthExpired => "auth_expired",
+        };
+        if status == ConnectionStatus::AuthExpired {
+            // T4's typed stale message; the connect screen owns re-auth.
+            self.state.error = AUTH_STALE_MESSAGE.into();
+            self.state.error_auth_stale = true;
+        }
+        if status == ConnectionStatus::Connected {
+            if self.pending_restore {
+                // Restart parity: the first connect after activate restores
+                // the most recent registry session.
+                self.pending_restore = false;
+                self.restore_last().await;
+            } else {
+                self.trigger_replay().await;
+            }
+        }
+        self.mark_dirty();
+    }
+
+    /// Restart parity: resume the most recent registry session on the first
+    /// connect after an activate.
+    async fn restore_last(&mut self) {
+        self.reload_registry().await;
+        if let Some(latest) = self.sessions.first().cloned() {
+            let _ = self.resume_flow(latest.session_id).await;
+            self.mark_dirty();
+        }
+    }
+
+    /// Backfill: replay via the SAME reducer; resync on truncation/epoch/
+    /// failure. Replayed events are seq-checked against the watermark that
+    /// armed the replay.
+    async fn trigger_replay(&mut self) {
+        if self.replay_busy {
+            return;
+        }
+        let runtime = self.state.runtime_id.clone();
+        if runtime.is_empty() {
+            return;
+        }
+        let stored = self.state.stored_id.clone();
+        let Some(last) = self.state.seen_seqs.get(&stored).copied() else {
+            return; // no watermark for the session → nothing to replay
+        };
+        let ws = self.profile.as_ref().map(|p| p.ws.clone());
+        let Some(ws) = ws else {
+            return;
+        };
+        self.replay_busy = true;
+        // (last_seen in the params — plain JSON; the T3 typed params carry
+        // the same keys, and the tolerant decode lives in wire.)
+        let raw = ws
+            .call_with_timeout(
+                "session.events.since",
+                json!({"session_id": runtime, "last_seen": last}),
+                REPLAY_TIMEOUT,
+            )
+            .await;
+        self.replay_busy = false;
+        match raw {
+            Ok(result) => {
+                let Ok(decoded) = serde_json::from_value::<wire::EventsSince>(result) else {
+                    self.schedule_resync("events replay decode failed");
+                    return;
+                };
+                let epoch_changed = decoded.epoch.as_deref().is_some_and(|fresh| {
+                    self.state
+                        .epoch
+                        .as_deref()
+                        .is_some_and(|known| known != fresh)
+                });
+                if decoded.truncated == Some(true) || epoch_changed {
+                    self.schedule_resync("replay buffer could not cover the gap");
+                    return;
+                }
+                for value in decoded.events.unwrap_or_default() {
+                    let Ok(envelope) = serde_json::from_value::<EventEnvelope>(value) else {
+                        continue;
+                    };
+                    if !self.state.accepts(envelope.session_id.as_deref()) {
+                        continue;
+                    }
+                    let seq = envelope.seq;
+                    if seq.is_some_and(|s| s <= last) {
+                        continue; // mobile replay watermark check
+                    }
+                    if let Some(event) = parse_gateway_event(&envelope) {
+                        let writes = core::reduce(&mut self.state, &TimedEvent { seq, event });
+                        self.run_writes(writes);
+                    }
+                }
+                if let Some(latest) = decoded.latest_seq {
+                    let entry = self.state.seen_seqs.entry(stored).or_insert(last);
+                    if *entry < latest {
+                        *entry = latest;
+                    }
+                }
+                self.mark_dirty();
+            }
+            Err(_) => {
+                self.schedule_resync("events replay failed");
+            }
+        }
+    }
+
+    /// Registry (re)load — the picker data (most recent first).
+    async fn reload_registry(&mut self) {
+        let registry = if self.fixture {
+            vec![SessionEntry {
+                session_id: FX_STORED_ID.to_owned(),
+                title: "Fixture chat".to_owned(),
+            }]
+        } else if let Some(store) = self.store.clone() {
+            let loaded = tokio::task::spawn_blocking(move || store.list_sessions()).await;
+            match loaded {
+                Ok(Ok(records)) => records
+                    .into_iter()
+                    .map(|record| SessionEntry {
+                        session_id: record.session_id,
+                        title: record.title,
+                    })
+                    .collect(),
+                Ok(Err(e)) => {
+                    self.state.error = format!("session registry load failed: {e}");
+                    self.sessions.clone()
+                }
+                Err(_) => self.sessions.clone(),
+            }
+        } else {
+            self.sessions.clone()
+        };
+        self.sessions = registry;
+        self.mark_dirty();
+    }
+
+    // ── store plumbing ────────────────────────────────────────────────────
+
+    /// Run reducer writes in order, each on the store's owner thread. With
+    /// no store (fixture mode) the writes drop — the transcript stays
+    /// memory-only; persistence is verified by the engine tests on temp dbs.
+    /// Fire-and-forget: the store actor serializes (and spawn_blocking
+    /// submissions run in queue order), so a detached handle is safe here.
+    #[allow(clippy::let_underscore_future)]
+    fn run_writes(&mut self, writes: Vec<WriteAction>) {
+        let Some(store) = self.store.clone() else {
+            return;
+        };
+        for action in writes {
+            let _ = tokio::task::spawn_blocking({
+                let store = store.clone();
+                move || match action {
+                    WriteAction::Persist(message) => store.upsert_message(*message),
+                    WriteAction::UpsertSession(record) => store.upsert_session(record),
+                    WriteAction::Rekey { id, to_session } => {
+                        store.rekey_message(id, to_session).map(|_moved| ())
+                    }
+                }
+            });
+        }
+    }
+
+    async fn remove_live_row(&mut self, id: &str) {
+        self.state.rows.retain(|r| r.id != id);
+        if let Some(store) = self.store.clone() {
+            let oid = id.to_owned();
+            let _ =
+                tokio::task::spawn_blocking(move || store.delete_unconfirmed_message(oid)).await;
+        }
+        self.mark_dirty();
+    }
+
+    // ── fixture gateway (--chatsmoke: canned, no sockets, no stores) ──────
+
+    fn start_fixture(&mut self) {
+        self.fixture = true;
+        // In-memory only by default (the shipped --chatsmoke: no sockets, no
+        // stores); the fixture_persist seam — engine tests — keeps the OPEN
+        // temp store so persistence round-trips without sockets.
+        if self.cfg.fixture_persist {
+            if let Some(error) = self.open_stores() {
+                self.state.error = error;
+                self.mark_dirty();
+            }
+        } else {
+            self.store = None;
+            self.profiles = None;
+        }
+        self.state.reset_for_session(FX_STORED_ID);
+        self.state.bind_runtime(FX_RUNTIME_ID, false);
+        self.state.title = "Fixture chat".into();
+        self.sessions = vec![SessionEntry {
+            session_id: FX_STORED_ID.to_owned(),
+            title: "Fixture chat".to_owned(),
+        }];
+        // With the persist seam the registry row exists too (restart-parity
+        // coverage for the picker); in-memory mode drops it with the rest.
+        self.run_writes(vec![WriteAction::UpsertSession(SessionRecord {
+            session_id: FX_STORED_ID.to_owned(),
+            title: "Fixture chat".to_owned(),
+            created_at: now_ms(),
+            updated_at: now_ms(),
+        })]);
+        self.gateway_label = "connected";
+        self.mark_dirty();
+    }
+
+    fn spawn_fixture_turn(&mut self) {
+        let sequence = fixture_turn_sequence();
+        let tx = self.fixture_tx.clone();
+        tokio::spawn(async move {
+            for (delay, event) in sequence {
+                tokio::time::sleep(delay).await;
+                if tx.send(event).await.is_err() {
+                    break; // the engine dropped
+                }
+            }
+        });
+    }
+
+    fn spawn_fixture_sentinel(&mut self) {
+        let tx = self.fixture_tx.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(60)).await;
+            let _ = tx
+                .send(GatewayEvent::MessageComplete {
+                    text: "Operation interrupted.".into(),
+                    reasoning: None,
+                    completion_id: None,
+                    usage: None,
+                })
+                .await;
+        });
+    }
+
+    fn fail_error(&mut self, message: impl Into<String>) {
+        self.state.error = message.into();
+        self.mark_dirty();
+    }
+}
+
+/// Deterministic canned fixture turn: stream an interim narration, run a
+/// tool, then complete with the FULL text (which repeats the sealed
+/// narration) — pinning the #842 strip — plus usage stats.
+fn fixture_turn_sequence() -> Vec<(Duration, GatewayEvent)> {
+    let narration = "I'll check the system state for you.\n";
+    vec![
+        (Duration::from_millis(30), GatewayEvent::MessageStart),
+        (
+            Duration::from_millis(35),
+            GatewayEvent::Token {
+                text: narration.to_owned(),
+            },
+        ),
+        (
+            Duration::from_millis(10),
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("fx-tool-1".into()),
+                payload: json!({"command": "true"}),
+            },
+        ),
+        (
+            Duration::from_millis(45),
+            GatewayEvent::ToolComplete {
+                name: Some("bash".into()),
+                tool_id: Some("fx-tool-1".into()),
+                payload: json!({"exit": 0}),
+            },
+        ),
+        (
+            Duration::from_millis(35),
+            GatewayEvent::Token {
+                text: "The answer is **final**.\n".into(),
+            },
+        ),
+        (
+            Duration::from_millis(25),
+            GatewayEvent::MessageComplete {
+                // The gateway re-sends the FULL text including the sealed
+                // narration (#842) — the reducer must strip it back down.
+                text: "I'll check the system state for you.\nThe answer is **final**.\n".to_owned(),
+                reasoning: Some("fixture thinking trace".into()),
+                completion_id: Some("fx-completion-1".into()),
+                usage: Some(json!({"output_tokens": 42, "avg_tps": 9.5})),
+            },
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use hermes_store::Role;
+
+    /// The handle builds hermetically (no config dirs touched, no work
+    /// spawned) and the pump finds no snapshot before any op.
+    #[test]
+    fn engine_handle_constructs_hermetically() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        assert!(
+            rx.lock().expect("rx mutex").try_recv().is_err(),
+            "no snapshot before any op"
+        );
+    }
+
+    /// Credential classification mirrors mobile's mapping.
+    #[test]
+    fn rest_errors_map_to_credential_classes() {
+        let auth_expired = credential_error_from_rest(RestError::AuthExpired {
+            message: "401".into(),
+        });
+        assert!(matches!(auth_expired, CredentialError::AuthExpired(_)));
+        let transient = credential_error_from_rest(RestError::Http {
+            code: 429,
+            message: "rate".into(),
+        });
+        assert!(matches!(transient, CredentialError::Transient(_)));
+        let rejected = credential_error_from_rest(RestError::Http {
+            code: 404,
+            message: "nf".into(),
+        });
+        assert!(matches!(rejected, CredentialError::Rejected(_)));
+    }
+
+    // ── engine pipeline helpers (fixture gateway = no sockets) ──────────
+
+    /// A unique temp dir (no tempfile dep: time + counter; callers clean
+    /// up with remove_dir_all in an ensure? guard... simply leak — CI
+    /// containers wipe /tmp).
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "hermes-chat-test-{tag}-{seq}-{}",
+            std::process::id()
+        ));
+        // The store/profile overrides contract mirrors Store::open_default's
+        // handled dirs: the override DIRS exist (the default flow creates
+        // its XDG dirs with 0700 hardening; overrides arrive pre-made).
+        std::fs::create_dir_all(dir.join("store")).expect("store dir created");
+        std::fs::create_dir_all(dir.join("profiles")).expect("profiles dir created");
+        dir
+    }
+
+    /// Pump until `probe` holds (engine reduces serially; every processed
+    /// message flushes one snapshot).
+    fn wait_snapshot(
+        rx: &Arc<Mutex<mpsc::Receiver<ChatSnapshot>>>,
+        probe: impl Fn(&ChatSnapshot) -> bool,
+        limit_ms: u128,
+    ) -> ChatSnapshot {
+        let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms as u64);
+        let mut last: Option<ChatSnapshot> = None;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("rx mutex");
+                let mut drained = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    drained = Some(snapshot);
+                }
+                drained
+            };
+            if let Some(snapshot) = got {
+                last = Some(snapshot);
+            }
+            if let Some(snapshot) = last.clone()
+                && probe(&snapshot)
+            {
+                return snapshot;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "chat snapshot condition not met within {limit_ms}ms"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Fixture turn END-to-END: user row → streamed narration → tool →
+    /// reopened stream → completed final row (#842 strip) with NOTHING
+    /// persisted (store stays None — chatsmoke parity).
+    #[test]
+    fn fixture_turn_streams_and_seals_in_memory() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        let first = wait_snapshot(&rx, |s| s.active && s.can_submit, 5_000);
+        assert!(first.active);
+        assert!(first.can_submit, "fixture gateway is usable");
+        assert_eq!(first.stored_id, "fx-stored");
+        assert_eq!(
+            first
+                .sessions
+                .iter()
+                .map(|s| s.session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["fx-stored"]
+        );
+
+        engine.send("check the system state", false);
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                !s.turning
+                    && s.rows.iter().any(|r| {
+                        r.kind == "agent" && r.text.contains("The answer") && r.status.is_empty()
+                    })
+            },
+            10_000,
+        );
+        assert_eq!(done.rows[0].kind, "user");
+        assert!(done.rows.iter().any(|r| r.kind == "tool"), "tool ran");
+        assert!(
+            done.rows
+                .iter()
+                .any(|r| r.kind == "agent" && r.text.contains("The answer")),
+            "final row completed"
+        );
+        assert!(
+            !done.rows.iter().any(|r| r.status == "streaming"),
+            "no stream row survives the completed turn"
+        );
+    }
+
+    /// The FULL canned turn with the #842 strip: narration seals as its own
+    /// row at tool.start, the final completion carries the repeated prefix,
+    /// the strip removes it, the final row persists under its completion id.
+    #[test]
+    fn fixture_full_turn_reduces_and_persists_rows() {
+        let root = temp_root("fixture-turn");
+        let engine = ChatEngine::with_config(EngineConfig {
+            store_dir: Some(root.join("store")),
+            profiles_dir: Some(root.join("profiles")),
+            fixture_persist: true,
+            ..EngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.start_fixture();
+        engine.send("check the system state", false);
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                !s.turning
+                    && s.rows.iter().any(|r| {
+                        r.status.is_empty() && r.kind == "agent" && r.text.contains("The answer")
+                    })
+            },
+            15_000,
+        );
+        // Transcript shape: user → narration (sealed) → tool → final.
+        let kinds: Vec<&str> = done.rows.iter().map(|r| r.kind).collect();
+        assert_eq!(kinds[0], "user");
+        assert!(kinds.contains(&"tool"));
+        let final_row = done
+            .rows
+            .iter()
+            .find(|r| r.kind == "agent" && r.text.contains("The answer"))
+            .expect("final row");
+        // #842: the sealed narration renders ONCE — the final row keeps only
+        // the remainder.
+        assert!(
+            !final_row.text.contains("I'll check"),
+            "sealed prefix must be stripped: {}",
+            final_row.text
+        );
+        let narration = done
+            .rows
+            .iter()
+            .find(|r| r.kind == "agent" && r.text.contains("I'll check"))
+            .expect("sealed narration row");
+        assert!(narration.status.is_empty(), "orphan row is done");
+
+        // Restart round trip: REOPEN the store (fresh handle, same db file)
+        // and verify everything persisted (plain text, no HTML in store).
+        let reopened = Store::open(root.join("store").join("chat.db")).expect("reopen chat.db");
+        let messages = reopened
+            .messages_for_session("fx-stored".to_owned())
+            .expect("session rows");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::User && m.content == "check the system state"),
+            "user row persists (persist-then-send)"
+        );
+        assert!(
+            messages.iter().any(|m| m.role == Role::Assistant
+                && m.content == "I'll check the system state for you.\n"),
+            "the sealed narration persists"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::Tool && m.tool_name.as_deref() == Some("bash")),
+            "the tool row persists"
+        );
+        let final_persisted = messages
+            .iter()
+            .find(|m| m.role == Role::Assistant && m.content.contains("The answer"))
+            .expect("final agent row");
+        assert!(
+            !final_persisted.content.contains("I'll check"),
+            "#842 strip is what PERSISTS (no re-render surprises)"
+        );
+        assert_eq!(
+            final_persisted.completion_id.as_deref(),
+            Some("fx-completion-1")
+        );
+        assert_eq!(final_persisted.token_count, Some(42));
+        let sessions = reopened.list_sessions().expect("registry");
+        assert!(sessions.iter().any(|s| s.session_id == "fx-stored"));
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    /// A duplicate submission within the 0.5 s window (mobile 3440-3443)
+    /// must not append a second user row.
+    #[test]
+    fn duplicate_submission_suppressed_within_half_a_second() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        engine.send("same text", false);
+        engine.send("same text", false);
+        let snapshot = wait_snapshot(&rx, |s| s.rows.iter().any(|r| r.kind == "user"), 5_000);
+        let user_rows = snapshot
+            .rows
+            .iter()
+            .filter(|r| r.kind == "user" && r.text == "same text")
+            .count();
+        assert_eq!(user_rows, 1, "0.5 s window suppresses the duplicate");
+    }
+
+    /// Fixture interrupt: the streamed partial seals (persisted), the
+    /// canned sentinel closes the turn as a SYSTEM notice.
+    #[test]
+    fn fixture_interrupt_seals_and_notifies() {
+        let root = temp_root("fixture-interrupt");
+        let engine = ChatEngine::with_config(EngineConfig {
+            store_dir: Some(root.join("store")),
+            profiles_dir: Some(root.join("profiles")),
+            fixture_persist: true,
+            ..EngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.start_fixture();
+        engine.send("tell me something long", false);
+        wait_snapshot(&rx, |s| s.turning, 5_000);
+        engine.interrupt();
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                !s.turning
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "system" && r.text == "Operation interrupted.")
+            },
+            5_000,
+        );
+        assert!(
+            !done.rows.iter().any(|r| r.status == "streaming"),
+            "interrupt seals the partial"
+        );
+        // The partial persisted + the notice persisted.
+        let store = Store::open(root.join("store").join("chat.db")).expect("reopen");
+        let messages = store
+            .messages_for_session("fx-stored".to_owned())
+            .expect("rows");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::User && m.content == "tell me something long"),
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::System && m.content == "Operation interrupted."),
+        );
+        std::fs::remove_dir_all(root).ok();
+    }
+
+    // ── live end-to-end (feature `live-e2e`, env LIVE_GW_URL) ───────────
+
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_turn_streams_steer_interrupt_persists() {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!(
+                    "SKIPPED: set LIVE_GW_URL (dashboard BASE url, token or no-gate mode) to run \
+                     the live chat end-to-end test"
+                );
+                return;
+            }
+        };
+        let dir = temp_root("live-e2e");
+        let profiles = temp_root("live-e2e-profiles");
+        let endpoint = ServerEndpoint::parse(&base_url).expect("LIVE_GW_URL parses");
+
+        // The REAL per-generation credential path (SPA re-mint with the
+        // stored token as fallback; loopback dashboards regenerate tokens
+        // per start).
+        let mint_endpoint = endpoint.clone();
+        let credential = Box::new(CallbackSource::new(move |_generation| {
+            let endpoint = mint_endpoint.clone();
+            Box::pin(async move {
+                let client = RestClient::builder(endpoint)
+                    .build()
+                    .map_err(CredentialError::Rejected)?;
+                let token = client
+                    .refresh_spa_token()
+                    .await
+                    .map_err(credential_error_from_rest)?;
+                Ok(Credential {
+                    param: WsAuthParam::Token,
+                    value: token,
+                })
+            })
+        }));
+
+        let engine = ChatEngine::with_config(EngineConfig {
+            credential: Some(credential),
+            ws_config: Some(WsConfig::new(base_url)),
+            store_dir: Some(dir.clone().join("store")),
+            profiles_dir: Some(profiles),
+            ..EngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.activate("live-e2e");
+        let connected = wait_snapshot(&rx, |s| s.can_submit, 20_000);
+        assert_eq!(connected.gateway_label, "connected");
+
+        engine.send("reply with exactly: ok", false);
+        let streamed = wait_snapshot(
+            &rx,
+            |s| {
+                s.turning
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "agent" && r.status == "streaming")
+            },
+            60_000,
+        );
+        assert!(streamed.active, "the turn bound a session");
+        // Steer while streaming (accepted statuses: queued|steered).
+        engine.send("also mention the dashboard", true);
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .any(|r| r.kind == "user" && r.text == "also mention the dashboard")
+            },
+            30_000,
+        );
+        // Interrupt mid-turn: the partial seals, the sentinel closes.
+        engine.interrupt();
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                !s.turning
+                    && s.rows.iter().any(|r| {
+                        r.kind == "system"
+                            && (r.text.starts_with("Operation interrupted")
+                                || r.text == crate::chat::REPETITION_LOOP_INTERRUPTED)
+                    })
+            },
+            60_000,
+        );
+        let stored_id = done.stored_id.clone();
+        assert!(!stored_id.is_empty());
+
+        // Restart round trip against the REAL store.
+        let reopened = Store::open(dir.join("store").join("chat.db")).expect("reopen");
+        let messages = reopened
+            .messages_for_session(stored_id)
+            .expect("persisted rows");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::User && m.content == "reply with exactly: ok"),
+            "the prompt persisted"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.role == Role::User && m.content == "also mention the dashboard"),
+            "the steered prompt persisted"
+        );
+        assert!(
+            messages.iter().any(|m| m.role == Role::Assistant),
+            "streamed agent rows persisted"
+        );
+    }
+}

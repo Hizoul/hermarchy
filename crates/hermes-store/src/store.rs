@@ -200,6 +200,22 @@ impl Store {
         })
     }
 
+    /// Move an UNCONFIRMED row to another session key (card T8: rows written
+    /// before `session.create` bound the stored id re-key onto it). Returns
+    /// whether the row moved. Desktop confirmed identity = a `rest-` id (the
+    /// canonical row id IS the row id — replaceCanonicalHistory parity,
+    /// `rest_id` stays NULL) AND never re-keys; only local rows move.
+    pub fn rekey_message(&self, id: String, to_session: String) -> Result<bool, StoreError> {
+        self.call(move |conn| {
+            let moved = conn.execute(
+                "UPDATE chat_messages SET session_id = ?2
+                 WHERE id = ?1 AND rest_id IS NULL AND id NOT LIKE 'rest-%'",
+                params![id, to_session],
+            )?;
+            Ok(moved > 0)
+        })
+    }
+
     /// Register/update a session in the local registry (`created_at` fixed on
     /// first upsert).
     pub fn upsert_session(&self, record: SessionRecord) -> Result<(), StoreError> {
