@@ -2245,6 +2245,222 @@ E2.3's card; deltas recorded at the end. One bullet per fact.
   removes, no-target confirm no-op), the failed-action rows-kept+
   actionError leg, and the silent `cron.changed` re-list.
 
+## Kanban board screen (E2.4 — decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `data/ws/KanbanEventsClient.kt`,
+`data/repository/{KanbanSyncCoordinator,KanbanRepository,KanbanDispatcherNudger}.kt`,
+`ui/kanban/KanbanViewModel.kt`, `ui/kanban/KanbanScreen.kt`,
+`ui/kanban/components/KanbanTaskCard.kt`,
+`ui/kanban/{KanbanColumnCollapseHelper,KanbanLaneGrouping,KanbanStatusConstraints,KanbanRuntimeState}.kt`,
+`data/local/KanbanPreferencesStore.kt`,
+`data/model/KanbanSettingsModels.kt`, `res/values/strings.xml` (kanban_*).
+Task-detail/comment/unblock is E2.5's card — every VIEW-side fact below
+drives the board screen only; model wire shapes were pinned by E2.1.
+
+### Events tail (mobile `KanbanEventsClient.kt`)
+
+- Transport: a SEPARATE plain WebSocket at `api/plugins/kanban/events`
+  (backend plugin_api.py `stream_events`) — NOT the gateway JSON-RPC
+  socket; no RPC framing, one-way server→client rows of `task_events`.
+- Handshake pins the BOARD: query params `board=<slug>` and, when the
+  tail starts from a snapshot, `since=<cursor>` (omitted entirely when
+  the cursor is None — `KanbanEventsClient.kt:274-285`). The desktop
+  builds the URL from E2.1's ws URL builder with extra query pairs.
+- Auth = the gateway WS credential shape: per attempt the client mints a
+  credential (`HermesWsClient.mintWsTicket()`, `KanbanEventsClient.kt:258`)
+  and signs the URL with `authParameter` = the server store's
+  `wsAuthParam` (blank → `"token"`) + the credential value. On the desktop
+  this is the `WireAuth::acquire` seam (per-attempt re-acquisition, T5
+  discipline) — never a stale token held across reconnects.
+- Credential mint failure (null/blank) → `AUTH_FAILED`, no retry
+  (`KanbanEventsClient.kt:263-270`).
+- Cursor: every parsed frame advances the CLIENT cursor with
+  `max(cursor ?: 0, envelope.cursor)` (`:331-333`); an envelope with
+  `events: []` still advances the cursor (mobile parity: the
+  `shouldDispatch` check runs AFTER the cursor update) but never
+  dispatches the batch.
+- Reconnect: any non-1008 close/failure → `DISCONNECTED` status prompt +
+  reconnect with 1 s backoff doubling to 30 s capped
+  (`INITIAL_BACKOFF_MS`/`MAX_BACKOFF_MS`); a successful open RESETS the
+  backoff to 1 s (`:306`). Reconnect resumes with the client's advanced
+  cursor (`openSocket` reads `cursor`, `:253`) — no fresh snapshot is
+  taken solely for a reconnect.
+- Close code 1008 POLICY_VIOLATION = the board is archived/deleted →
+  `BOARD_UNAVAILABLE` and NO reconnect (`:375-390`).
+- Frame parse: invalid/heartbeat/partial frames decode → ignored
+  (E2.1 `parse_kanban_events_frame` mirror).
+- Client teardown keeps NO board/cursor state (`disconnect()` clears
+  board/cursor/endpoint/scope); board switch always opens a FRESH tail.
+
+### Sync semantics (mobile `KanbanSyncCoordinator.kt`)
+
+- Status set: `Live` / `Polling(lastSyncEpoch)` / `AuthFailed` /
+  `BoardUnavailable` / `Disconnected`; `connect()` no-ops when the same
+  board + scope is already `Live` (`:56`).
+- SNAPSHOT FIRST (#1557): a board entry does
+  `getBoard(board)` and only a SUCCESSFUL snapshot establishes the tail
+  subscription with `latestEventId` as the cursor; a failed/absent cursor
+  answer drops to `Polling` + one reload (`:72-87`) — a failed snapshot
+  never opens a socket.
+- Events → debounced reload 250 ms (cancel + relaunch per batch — a
+  burst coalesces into ONE reload); status mapping: CONNECTED → Live,
+  DISCONNECTED → Polling, AUTH_FAILED → AuthFailed, BOARD_UNAVAILABLE →
+  BoardUnavailable (`:112-131`).
+- Backstop: `startVisiblePolling` ticks every 60 s and calls the poll
+  callback ONLY while the status is not `Live`; the tick itself flips the
+  status to `Polling(now)` (`:135-151`).
+- Nudge: `scheduleNudge(board)` debounces 400 ms (cancel + relaunch) and
+  POSTs `api/plugins/kanban/dispatch` once per settled window (`:158-168`
+  + `KanbanDispatcherNudger.kt`).
+- FACT: the coordinator is NOT wired into mobile's shipping board screen —
+  it has only its own unit test (`KanbanSyncCoordinatorTest.kt`); the
+  shipping `KanbanViewModel` drives `KanbanEventsClient` directly with an
+  `isLive` boolean and NO backstop poll. The desktop locks the
+  COORDINATOR's semantics (the E2.4 card mandates them: sync-status
+  surface + 60 s backstop), a deliberate desktop superset, not a
+  regression.
+
+### Boards + board load (mobile `KanbanViewModel.kt`)
+
+- `loadBoards()` loads the boards list (include_archived=false) and
+  PREFETCHES the previously selected board's snapshot in parallel
+  (`:228-241`); target chain: previouslySelectedId → the response's
+  `current` → id `"default"` (ignore case) → first board (`:246-250`);
+  the selection persists per endpoint in the preferences store.
+- Only a first (content-less) load shows the loading spinner; a reload
+  over existing content stays silent (`:220-222`); list failure copies
+  "Failed to load Kanban boards: <msg>".
+- `selectBoard()`: bump the load generation, `selectedBoard = board`,
+  setLoading, load the board snapshot, then `connectEvents` (`:293-313`).
+- `connectEvents` no-op gate: same board + endpoint + load generation and
+  already Live → nothing (`:1041-1047`); it also refuses when the load
+  generation is stale or the snapshot has not landed
+  (`latestBoardCursor ?: return`, `:1054`).
+- `reloadBoardSilently()` (the debounced event reload, no spinner):
+  re-fetches the board and — IMPORTANT — updates the cursor state to the
+  fresh snapshot's `latestEventId` on every successful reload
+  (`:1124-1130`). A failed reload changes NOTHING (rows/cursor kept).
+- Board-unavailable reconcile (`:1073-1099`): after 1008 the engine
+  re-reads the boards list; if the board is STILL listed it is left
+  alone (never reconnect into the same close); if gone, fall back
+  current → "default" → first, or clear to the no-boards state; the
+  mobile toast copy ("Board … is no longer available") surfaces as an
+  error line on the desktop (no toast host).
+
+### Board screen chrome (mobile `KanbanScreen.kt` + helpers)
+
+- Board switcher = scrollable tab row of boards rendered by
+  `displayName`; columns render left-to-right (LazyRow, 280 dp wide
+  columns) in wire order (`:466-548`); `tasksByColumn` re-groups the
+  FLAT task list by `status.lowercase()` per column name (`:153-156`)
+  — desktop snapshot re-groups the same way (status decides the column).
+- Status tone map (card + column, `KanbanTaskCard.kt:57-64`): ready →
+  info, running → success, blocked → error, review → warning, done →
+  success, else outline/neutral.
+- Column header "Name (count)" (first char uppercased) + collapse
+  affordance; collapsed rail = status dot + count + first-3-uppercase
+  label expand affordance (`:558-636`). Collapse rule
+  (`KanbanColumnCollapseHelper`): an explicit override wins, else an
+  EMPTY column auto-collapses only when the board has work elsewhere
+  (`boardHasWork && count == 0`). Collapsed state is session-only
+  (never persisted — the prefs store persists only selected board /
+  view mode / includeArchived / groupRunning).
+- Card (mobile `KanbanTaskCard.kt`): status dot + UPPERCASE status,
+  `#<id minus t_ prefix, 6 chars>` monospace, title (2-line elide),
+  summary = `latestSummary ?: body` (2-line elide), assignee, priority
+  `> 0` in the warning tone, progress `done/total`, comment count,
+  links (parents+children), warnings count in the error tone. Mobile's
+  runtime arc cue (RUNNING `· <elapsed>` / `· STALE` / `· WON'T RUN`
+  from `KanbanRuntimeState.arcState`/`formatElapsed` with a 5 s tick +
+  the QUEUED "(Default)" assignee display) is a DELTA: no ticking clock
+  and no orchestration default-assignee in the view-only card.
+- Copy: title "Kanban Board"; empty states "No boards found." / "No
+  columns found for this board." / "No tasks"; pill "Live"/"Offline"
+  (`strings.xml:455-476`).
+- The sync-status surface: mobile shows ONLY the two-state pill; the
+  desktop chip renders the full coordinator status (Live / Polling /
+  Auth failed / Board unavailable / Offline) — the E2.4 card mandates
+  the coordinator status set.
+
+### Out of MVP scope (recorded deltas; card mandates)
+
+- Board management: create/rename/settings/archive/delete/export/import
+  (mobile board menu), orchestration dialog, profiles/projects panels.
+- Task mutations: create/detail/actions/move/unblock (E2.5's card is
+  task detail + unblock + comment; nothing else), multi-select, bulk
+  ops, the runtime arc cue.
+- Filters: the search bar, the filter sheet (assignee/tenant/
+  includeArchived/groupRunning) and workflow-template/currentStepKey
+  filters (`KanbanViewModel.setWorkflowFilters`/`filterKanbanTasks`) —
+  the isolated dashboard's own board does not exercise them; the engine
+  calls `get_kanban_board` with `include_archived=false` ALWAYS and
+  tenant/workflow_template_id/current_step_key ALWAYS None (the E2.1
+  client keeps the typed params for a later card).
+- Nudge trigger: mobile nudges after every successful task mutation
+  (`KanbanRepository.kt:281-384,466` — create/update/delete/bulk/
+  reassign/reclaim/terminate). A view-only card makes NO mutations, so
+  the desktop ships the engine op (400 ms debounce, wire-tested) for
+  E2.5's action cards to trigger exactly like mobile's updateTask →
+  nudge; no user-visible nudge control in the board screen.
+- Persistence: the selected-board memory and collapse overrides are
+  ENGINE state per session (mobile persists the selected board in the
+  preferences store); a disk-backed store is a delta (the app has no
+  prefs table in hermes-store yet).
+
+### Desktop decisions locked for E2.4
+
+- Files: Qt-free engine `crates/hermes-app/src/kanban.rs` (pure display
+  core: cursor math + debouncers + collapse + snapshot builder + the
+  sync-coordinator port + fixture) and the events-socket client as the
+  NEW small module `crates/hermes-app/src/kanban_events.rs` (mobile
+  `KanbanEventsClient` port — a plain tungstenite socket with the T5
+  per-attempt credential re-acquisition; NOT the JSON-RPC `WsClient`
+  channel; tokio-tungstenite rides hermes-proto's version line so the
+  app crate adds the dependency directly). Bridge:
+  `crates/hermes-app/src/kanban_bridge.rs` (parallel QStringList
+  properties, ONE notify).
+- Transports: ONE `RestClient` for `api/plugins/kanban/*` (the cron
+  engine's activation arm: token → SPA mint first + stored fallback,
+  ticket → cookie-only, stale → `AUTH_STALE_MESSAGE` + `error_auth_stale`
+  flag; re-activation rebuilds it — cron delta parity) + the events
+  socket client (per-attempt `WireAuth` copy). NO JSON-RPC ws: kanban
+  has no `*.changed` broadcast on the gateway socket — its live channel
+  IS the events WS.
+- Engine state machine = the coordinator port: snapshot-first
+  (#1557), debounced reload (trailing 250 ms, exactly ONE reload per
+  settled burst), 60 s backstop tick gated by `status != Live` (the
+  REAL interval task runs every 60 s; the fixture smoke drives the tick
+  handler directly), 400 ms nudge debounce, reload success refreshes
+  the cursor, 1008 → BoardUnavailable + reconcile + no reconnect, and
+  board switch = fresh snapshot + fresh tail with the new board's
+  `latestEventId`.
+- URL building: proto `ws::url` gains an ADDITIVE
+  `build_ws_url_with_params` (+ `ws_query_encode`) so the events-socket
+  handshake can carry board/since pairs with the SAME one encoder rule;
+  the REST surface and drift tests are untouched.
+- Events client statuses = mobile's four (`Connected`, `Disconnected`,
+  `AuthFailed`, `BoardUnavailable`); a credential `Rejected`
+  (unparseable/other-4xx mint) idles in `Disconnected` without auto
+  retry (T5 policy; backstop polling owns freshness in that state).
+- Snapshot = parallel QStringList rows: boards (ids/labels/selected),
+  columns (names/status slots/starts/counts/collapsed), the flat
+  VISIBLE card list (the engine applies collapse before flattening so a
+  middle collapsed column hides its own cards only), sync
+  status/slot, loading/error (+auth-stale), refresh_seq.
+- Fixture legs (`--kanbansmoke`, registered AFTER `--cronsmoke` in the
+  smoke gate): canned boards + board A/B snapshots + canned event
+  batches + canned 1008 — proves: snapshot render (every card field),
+  3-batch burst → EXACTLY ONE debounced re-fetch, 1008 →
+  BoardUnavailable with no reconnect and event pushes ignored,
+  backstop tick reloads only while NOT Live, board switch re-tails
+  with the fresh cursor (asserted via a fixture-only debug tail-state
+  string carrying `board/since/gen`). Real-socket wire tests live in
+  `kanban_events.rs`/engine test mods (tokio-tungstenite accept server
+  + wiremock — cron.rs wire-test precedent): exact handshake
+  path+query shape, batch → exactly one `GET /api/plugins/kanban/board`
+  reload, reconnect resumes with the ADVANCED cursor, nudge burst →
+  exactly one dispatch POST.
+
 ## Cron editor (E2.3 — decisions before code, 2026-10-14)
 
 Traced mobile sources (read-only): `ui/cron/CronJobsViewModel.kt`
