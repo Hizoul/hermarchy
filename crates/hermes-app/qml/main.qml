@@ -1,8 +1,11 @@
-// Root window for the T2 smoke shell, extended by card T7: hosts the
-// connect screen and the engine event pump. QML stays dumb: displayed state
-// comes from the Rust `App` bridge object. Colors are the platform palette
-// for now; theme tokens replace them when card T10 lands (no color literals,
-// AGENTS.md).
+// Root window, card T6: keyboard-first shell — nav rail + screen stack +
+// the modal `?` command palette. The single key sink is keyRoot's
+// Keys.onPressed forwarding RAW events to shell.handleKey; no QML element
+// maps a key to an action (AGENTS.md), so the palette always reflects the
+// real registry. Colors come exclusively from the Theme singleton tokens.
+//
+// Card-T7 pieces kept as-is: the `App` bridge object and its pumpEvents
+// Timer; the connect screen renders as the "connect" stack page.
 import QtQuick
 import QtQuick.Controls
 
@@ -14,11 +17,15 @@ ApplicationWindow {
     height: 600
     width: 720
     title: qsTr("rusty-hermes desktop")
+    color: Theme.colorBackground
 
-    // The Rust-owned root object; marks the --selftest smoke ready.
     App {
         id: app
         Component.onCompleted: app.markQmlReady()
+    }
+
+    Shell {
+        id: shell
     }
 
     // Engine results arrive on an mpsc channel; the pump applies them to the
@@ -31,7 +38,105 @@ ApplicationWindow {
         onTriggered: app.pumpEvents()
     }
 
-    ConnectScreen {
+    // Key sink: raw key events reach here from any focused item that does
+    // not consume them (bubble), or directly while the shell root holds
+    // focus. Consumed events must be marked accepted so nothing else acts.
+    Item {
+        id: keyRoot
         anchors.fill: parent
+        focus: true
+
+        Keys.onPressed: (event) => {
+            if (shell.handleKey(event.key, event.modifiers, event.text))
+                event.accepted = true
+        }
+
+        NavRail {
+            id: rail
+            anchors {
+                top: parent.top
+                bottom: parent.bottom
+                left: parent.left
+            }
+        }
+
+        // StackView keyed on the registry's screen id — rail, palette and
+        // this stack all derive from the ONE screens table (no drift).
+        StackView {
+            id: stack
+            anchors {
+                top: parent.top
+                bottom: parent.bottom
+                left: rail.right
+                right: parent.right
+            }
+
+            property string shown: ""
+
+            Component {
+                id: chatPage
+                ChatPlaceholder {}
+            }
+            Component {
+                id: connectPage
+                ConnectScreen {}
+            }
+            readonly property var pages: ({
+                "chat": chatPage,
+                "connect": connectPage
+            })
+
+            function ensurePage() {
+                if (shown === shell.currentScreen)
+                    return
+                shown = shell.currentScreen
+                replace(pages[shown])
+                // A page whose focused child got replaced leaves the window
+                // focus-less; hand focus back to the shell key sink so the
+                // keyboard stays in control (Tab re-enters the page).
+                keyRoot.forceActiveFocus()
+            }
+            Component.onCompleted: stack.ensurePage()
+
+            Connections {
+                target: shell
+                function onStateChanged() {
+                    stack.ensurePage()
+                }
+            }
+        }
+
+        // Modal command palette overlay — Shell owns query buffer and the
+        // row selection; this only renders registry-derived state.
+        Palette {
+            anchors.fill: parent
+        }
+
+        // Card-T6 offscreen replay driver, instantiated ONLY in selftest
+        // mode; it drives shell.handleKey with synthetic Qt key codes.
+        Loader {
+            anchors.fill: parent
+            active: shell.selftest
+            source: "Selftest.qml"
+        }
+    }
+
+    // Qt-side plumbing for Shell's typed lifecycle signals: cxx has no static
+    // C++ member bindings (traced, card T6), so quit / selftest-completion
+    // arrive as signals; QQmlApplicationEngine exits the app on Qt.quit().
+    Connections {
+        target: shell
+        function onQuitRequested() { Qt.quit() }
+        function onSelftestDone() { Qt.quit() }
+    }
+
+    // Selftest watchdog: if the replay driver never finishes (broken load, a
+    // hung step), fail loudly instead of hanging the smoke forever.
+    Timer {
+        interval: 10000
+        running: shell.selftest
+        onTriggered: shell.finishSelftest(
+            true,
+            "selftest FAILED: watchdog timeout — the replay driver never finished")
     }
 }

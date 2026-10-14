@@ -15,6 +15,7 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;
 
 use crate::qobjects::QML_READY;
+use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
@@ -61,10 +62,30 @@ fn main() {
             );
             std::process::exit(1);
         }
+
+        // Run the event loop until the T6 replay driver answers its verdict
+        // with Qt.quit() (watchdog-capped in main.qml); the Selftest.qml
+        // driver exercises the REAL dispatch through the shell bridge.
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+
+        if !SELFTEST_DONE.load(Ordering::SeqCst) {
+            eprintln!("selftest FAILED: the replay driver never finished");
+            std::process::exit(1);
+        }
         println!(
-            "selftest ok: QML root window instantiated, appVersion {}",
-            env!("CARGO_PKG_VERSION")
+            "{}",
+            SELFTEST_REPORT.lock().expect("selftest report poisoned")
         );
+        // What offscreen cannot simulate (asserted at bridge level only):
+        // real OS key delivery / IME / layout variants, focus-ring
+        // rendering, transition animation, and a real quit() teardown.
+        if SELFTEST_FAILED.load(Ordering::SeqCst) {
+            eprintln!("selftest FAILED: the shell replay found regressions");
+            std::process::exit(1);
+        }
+        println!("selftest ok: shell, palette and shortcut replay green");
         return;
     }
 

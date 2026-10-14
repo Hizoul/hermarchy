@@ -20,8 +20,13 @@ fn main() {
                 "qml/LoadingState.qml",
                 "qml/ErrorState.qml",
                 "qml/EmptyState.qml",
+                // Card T6 shell:
+                "qml/NavRail.qml",
+                "qml/Palette.qml",
+                "qml/ChatPlaceholder.qml",
+                "qml/Selftest.qml",
             ]),
     )
-    .files(["src/qobjects.rs", "src/theme.rs"])
+    .files(["src/qobjects.rs", "src/shell.rs", "src/theme.rs"])
     .build();
 }

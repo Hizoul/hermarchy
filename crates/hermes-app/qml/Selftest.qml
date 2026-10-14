@@ -1,0 +1,240 @@
+// Card T6 offscreen selftest driver — instantiated ONLY when shell.selftest
+// (main.qml Loader). It replays RAW key events through the REAL dispatch
+// (shell.handleKey with synthetic Qt key codes), asserts bridge-visible
+// state one step per Timer tick (letting the event loop settle), then hands
+// the log to shell.finishSelftest (main.rs consumes the verdict / exit code).
+//
+// What offscreen CANNOT simulate — asserted here only at bridge level, never
+// faked: real OS/wire key delivery and its bubbling through a TextField,
+// IME and layout variations, focus-ring rendering, StackView transition
+// animation completing, and the process teardown of an actual quit() — quit
+// is verified by matching only (shell.debugMatchAction). See the task
+// comment and docs/protocol-notes.md.
+import QtQuick
+
+import com.m57.rustyhermes 1.0
+
+Item {
+    id: driver
+
+    // Synthetic Qt key codes + modifier bits — mirrors of the registry's
+    // mirrored constants (shortcuts.rs `qt` module; shell unit tests pin
+    // both sides of the same codes).
+    readonly property int keyEscape: 0x01000000
+    readonly property int keyBackspace: 0x01000003
+    readonly property int keyReturn: 0x01000004
+    readonly property int keyEnter: 0x01000005
+    readonly property int keyUp: 0x01000013
+    readonly property int keyDown: 0x01000015
+    readonly property int keyQuestion: 0x3f
+    readonly property int keySlash: 0x2f
+    readonly property int keyL: 0x4c
+    readonly property int keyQ: 0x51
+    readonly property int keyF5: 0x01000034
+    readonly property int modShift: 0x02000000
+    readonly property int modCtrl: 0x04000000
+
+    property var log: []
+    property bool failed: false
+    property int checks: 0
+    property int step: 0
+    property int baselineSeq: 0
+
+    readonly property var steps: [
+        // ── baseline: screens surfaced, chat landing ──
+        function() {
+            driver.baselineSeq = shell.composerFocusSeq
+            driver.expect(shell.currentScreen === "chat",
+                          "landing screen is chat", shell.currentScreen)
+            driver.expect(shell.screenIds.length === 2
+                          && shell.screenLabels.join(",") === "Chat,Connect",
+                          "screens table surfaced from the registry")
+        },
+        // ── ? opens the palette with registry order + first row selected ──
+        function() {
+            var opened = shell.handleKey(driver.keyQuestion, 0, "?")
+            driver.expect(opened === true,
+                          "? opens the palette (key consumed)")
+            driver.expect(shell.paletteOpen === true, "palette is open")
+            driver.expect(shell.paletteIndex === 0,
+                          "selection starts at the first row",
+                          shell.paletteIndex)
+            driver.expect(
+                shell.paletteIds.join(",") === "nav.chat,nav.connect,chat.focus_composer,app.open_palette,app.quit",
+                "registry order before filtering")
+        },
+        // ── typing edits the Rust-owned buffer and filters ──
+        function() {
+            driver.typeText("conn")
+            driver.expect(shell.paletteQuery === "conn",
+                          "typing writes the query buffer", shell.paletteQuery)
+            driver.expect(shell.paletteIds.length === 1
+                          && shell.paletteIds[0] === "nav.connect",
+                          "fuzzy filter narrows to nav.connect")
+        },
+        function() {
+            shell.handleKey(driver.keyDown, 0, "")
+            driver.expect(shell.paletteIndex === 0,
+                          "Down clamps on a single-row list",
+                          shell.paletteIndex)
+        },
+        // ── Enter executes the selected command ──
+        function() {
+            var ran = shell.handleKey(driver.keyReturn, 0, "\r")
+            driver.expect(ran === true && shell.paletteOpen === false,
+                          "Enter is consumed and closes the palette")
+            driver.expect(shell.currentScreen === "connect",
+                          "commit executed nav.connect",
+                          shell.currentScreen)
+            driver.expect(shell.paletteQuery === "",
+                          "query buffer reset on commit")
+        },
+        // ── the palette listing is screen-scoped ──
+        function() {
+            shell.handleKey(driver.keyQuestion, 0, "?")
+            driver.expect(shell.paletteIds.length === 4,
+                          "connect screen lists 4 commands",
+                          shell.paletteIds.length)
+            driver.expect(
+                shell.paletteIds.indexOf("chat.focus_composer") === -1,
+                "chat-scoped composer action is absent on connect")
+            driver.expect(shell.paletteIds.indexOf("app.quit") !== -1,
+                          "quit stays listed (Always scope)")
+        },
+        function() {
+            driver.typeText("cha")
+            shell.handleKey(driver.keyEnter, 0, "\r")
+            driver.expect(shell.currentScreen === "chat",
+                          "commit executed nav.chat", shell.currentScreen)
+            driver.expect(shell.paletteOpen === false,
+                          "palette closed after commit")
+        },
+        // ── modal printing: ? edits the buffer instead of re-opening ──
+        function() {
+            shell.handleKey(driver.keyQuestion, 0, "?")
+            shell.handleKey(driver.keyQuestion, 0, "?")
+            driver.expect(shell.paletteOpen === true,
+                          "palette stays open while typing ?")
+            driver.expect(shell.paletteQuery === "?",
+                          "? goes to the query buffer inside the palette")
+            shell.handleKey(driver.keyBackspace, 0, "")
+            driver.expect(shell.paletteQuery === "",
+                          "Backspace pops the query buffer")
+            shell.handleKey(driver.keyEscape, 0, "")
+            driver.expect(shell.paletteOpen === false && shell.paletteQuery === "",
+                          "Esc closes and resets the buffer")
+        },
+        // ── selection clamps at both ends; no rows keeps the palette sane ──
+        function() {
+            shell.handleKey(driver.keyQuestion, 0, "?")
+            for (var i = 0; i < 5; i++)
+                shell.handleKey(driver.keyDown, 0, "")
+            driver.expect(shell.paletteIndex === 4,
+                          "Down clamps at the last of 5 rows",
+                          shell.paletteIndex)
+            for (var j = 0; j < 5; j++)
+                shell.handleKey(driver.keyUp, 0, "")
+            driver.expect(shell.paletteIndex === 0,
+                          "Up clamps back at the first row",
+                          shell.paletteIndex)
+            driver.typeText("zzz")
+            driver.expect(shell.paletteIds.length === 0,
+                          "a missed filter empties the row list")
+            driver.expect(shell.paletteIndex === 0,
+                          "selection is sane on an empty list")
+            driver.expect(
+                shell.handleKey(driver.keyReturn, 0, "\r") === true,
+                "empty-list Enter is still consumed")
+            driver.expect(shell.paletteOpen === true,
+                          "no-row Enter does not close the palette")
+            shell.handleKey(driver.keyEscape, 0, "")
+        },
+        // ── lenient text combos survive layout variants ──
+        function() {
+            var opened = shell.handleKey(driver.keySlash, driver.modShift, "?")
+            driver.expect(opened === true && shell.paletteOpen === true,
+                          "Shift+/ text-combo opens the palette too")
+            shell.handleKey(driver.keyEscape, 0, "")
+        },
+        // ── focus composer: consumed, seq bumps observable ──
+        function() {
+            var ran = shell.handleKey(driver.keyL, driver.modCtrl, "")
+            driver.expect(ran === true,
+                          "Ctrl+L consumed on the chat screen")
+            driver.expect(
+                shell.composerFocusSeq === driver.baselineSeq + 1,
+                "focus composer bumped the observable seq",
+                shell.composerFocusSeq)
+        },
+        function() {
+            var ran = shell.handleKey(driver.keyF5, 0, "")
+            driver.expect(ran === false, "unbound keys fall through")
+        },
+        // ── quit is verified by MATCHING only (never executed) ──
+        function() {
+            driver.expect(
+                shell.debugMatchAction(driver.keyQ, driver.modCtrl, "q") === "app.quit",
+                "Ctrl+Q matches app.quit (match-only)")
+            driver.expect(
+                shell.debugMatchAction(driver.keyQuestion, driver.modShift, "?") === "app.open_palette",
+                "? matches app.open_palette (match-only)")
+            driver.expect(
+                shell.debugMatchAction(driver.keyF5, 0, "") === "",
+                "unbound keys match nothing")
+        }
+    ]
+
+    Timer {
+        interval: 40
+        running: true
+        repeat: true
+        onTriggered: driver.runStep()
+    }
+
+    function expect(cond, name, detail) {
+        driver.checks++
+        if (cond) {
+            driver.log.push("ok   " + name)
+        } else {
+            driver.failed = true
+            driver.log.push("FAIL " + name
+                            + (detail !== undefined ? " — " + detail : ""))
+        }
+    }
+
+    // Type a query string one printable keystroke at a time.
+    function typeText(text) {
+        for (var i = 0; i < text.length; i++) {
+            var ch = text[i]
+            shell.handleKey(ch.charCodeAt(0), 0, ch)
+        }
+    }
+
+    function runStep() {
+        if (driver.step >= driver.steps.length) {
+            var verdict = (driver.failed ? "FAILED" : "all ok")
+            shell.finishSelftest(driver.failed,
+                driver.log.join("\n")
+                + "\n" + driver.checks + " checks, " + verdict
+                + " — offscreen replay through shell.handleKey/"
+                + "debugMatchAction (registry dispatch)")
+            return
+        }
+        var run = driver.steps[driver.step]
+        driver.step++
+        try {
+            run()
+        } catch (err) {
+            driver.failed = true
+            driver.log.push("FAIL step " + (driver.step - 1)
+                            + " threw: " + err)
+        }
+        if (driver.failed) {
+            // Stop collecting: the first group of failures defines the bug.
+            shell.finishSelftest(true, driver.log.join("\n")
+                + "\n stopped early after step " + (driver.step - 1)
+                + " of " + driver.steps.length
+                + " — offscreen replay through shell.handleKey")
+        }
+    }
+}
