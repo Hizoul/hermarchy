@@ -27,6 +27,11 @@ fn main() {
                 // Card T8 chat:
                 "qml/ChatScreen.qml",
                 "qml/ChatSmoke.qml",
+                // Card E1.3 processes panel:
+                "qml/ProcessesPanel.qml",
+                // Card E1.2 sessions:
+                "qml/SessionsScreen.qml",
+                "qml/SessionsSmoke.qml",
             ]),
     )
     // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /
@@ -37,6 +42,7 @@ fn main() {
         "src/shell.rs",
         "src/theme.rs",
         "src/chat_bridge.rs",
+        "src/sessions_bridge.rs",
     ])
     .build();
 }

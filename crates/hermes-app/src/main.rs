@@ -10,6 +10,8 @@ mod chat_bridge;
 mod chat_engine;
 mod connect;
 mod qobjects;
+mod sessions;
+mod sessions_bridge;
 mod shell;
 mod shortcuts;
 mod theme;
@@ -19,18 +21,21 @@ use std::sync::atomic::Ordering;
 
 use crate::chat_bridge::{CHATSMOKE_DONE, CHATSMOKE_FAILED, CHATSMOKE_REPORT};
 use crate::qobjects::QML_READY;
+use crate::sessions_bridge::{SESSIONSMOKE_DONE, SESSIONSMOKE_FAILED, SESSIONSMOKE_REPORT};
 use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
 
-/// qrc URL of the root QML file. Chatsmoke loads its own driver root. Note
-/// the module URI's dots become path segments: the qrc registers under
-/// /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt cargo_without_cmake
-/// example.
-fn qml_main_url(chatsmoke: bool) -> String {
+/// qrc URL of the root QML file. Chatsmoke / sessionsmoke load their own
+/// driver roots. Note the module URI's dots become path segments: the qrc
+/// registers under /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt
+/// cargo_without_cmake example.
+fn qml_main_url(chatsmoke: bool, sessionsmoke: bool) -> String {
     let page = if chatsmoke {
         "ChatSmoke.qml"
+    } else if sessionsmoke {
+        "SessionsSmoke.qml"
     } else {
         "main.qml"
     };
@@ -46,8 +51,9 @@ fn qml_main_url(chatsmoke: bool) -> String {
 fn main() {
     let selftest = std::env::args().any(|arg| arg == "--selftest");
     let chatsmoke = std::env::args().any(|arg| arg == "--chatsmoke");
+    let sessionsmoke = std::env::args().any(|arg| arg == "--sessionsmoke");
 
-    if selftest || chatsmoke {
+    if selftest || chatsmoke || sessionsmoke {
         // Headless smokes: force the offscreen platform plugin unless the
         // caller already picked one. QApplication resolves this env when it
         // selects the platform plugin at startup.
@@ -71,9 +77,42 @@ fn main() {
     if let Some(engine) = engine.as_mut() {
         // load() instantiates the object tree synchronously; the bridge
         // object marks us ready from the root QML's Component.onCompleted.
-        // Chatsmoke loads its DRIVER as the root (below); normal runs and
+        // Smokes load their DRIVER as the root (below); normal runs and
         // the shell selftest load main.qml.
-        engine.load(&QUrl::from(&qml_main_url(chatsmoke)));
+        engine.load(&QUrl::from(&qml_main_url(chatsmoke, sessionsmoke)));
+    }
+
+    if sessionsmoke {
+        // The fixture driver needs the sessions + chat engines + pumps
+        // alive; run the event loop until the SessionsSmoke driver quits
+        // (verdict in the SESSIONSMOKE_* statics). A plain thread watchdog
+        // covers a BROKEN page load (ChatSmoke precedent).
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !SESSIONSMOKE_DONE.load(Ordering::SeqCst) {
+                eprintln!("sessionsmoke FAILED: watchdog timeout — the driver never finished");
+                std::process::exit(2);
+            }
+        });
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+        if !SESSIONSMOKE_DONE.load(Ordering::SeqCst) {
+            eprintln!("sessionsmoke FAILED: the driver never finished");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            SESSIONSMOKE_REPORT
+                .lock()
+                .expect("sessionsmoke report poisoned")
+        );
+        if SESSIONSMOKE_FAILED.load(Ordering::SeqCst) {
+            eprintln!("sessionsmoke FAILED: the fixture replay found regressions");
+            std::process::exit(1);
+        }
+        println!("sessionsmoke ok: sessions bridge + fixture engine pipeline green");
+        return;
     }
 
     if chatsmoke {
@@ -112,7 +151,7 @@ fn main() {
         if !QML_READY.load(Ordering::SeqCst) {
             eprintln!(
                 "selftest FAILED: engine load of {} did not produce the root object",
-                qml_main_url(false)
+                qml_main_url(false, false)
             );
             std::process::exit(1);
         }

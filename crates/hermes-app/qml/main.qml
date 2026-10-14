@@ -35,6 +35,12 @@ ApplicationWindow {
         id: chat
     }
 
+    // Card E1.2 sessions bridge: ONE instance for the whole app (chat
+    // parity); the SessionsScreen page binds to it.
+    Sessions {
+        id: sessions
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -45,6 +51,7 @@ ApplicationWindow {
         onTriggered: {
             app.pumpEvents()
             chat.pumpChats()
+            sessions.pumpSessions()
         }
     }
 
@@ -103,8 +110,13 @@ ApplicationWindow {
                 id: connectPage
                 ConnectScreen {}
             }
+            Component {
+                id: sessionsPage
+                SessionsScreen {}
+            }
             readonly property var pages: ({
                 "chat": chatPage,
+                "sessions": sessionsPage,
                 "connect": connectPage
             })
 

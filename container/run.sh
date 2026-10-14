@@ -7,10 +7,12 @@
 #   container/run.sh clippy   -> cargo clippy --workspace --all-targets -- -D warnings
 #   container/run.sh fmt      -> cargo fmt --all -- --check
 #   container/run.sh selftest -> build hermes-app + run the offscreen smoke
-#                                (T6 shell replay + T8 chatsmoke; forces QT_QPA_PLATFORM=
-#                                offscreen itself; exit code is the verdict)
+#                                (T6 shell replay + T8 chatsmoke + E1.2
+#                                sessionsmoke; offscreen platform forced
+#                                itself; exit code is the verdict)
 #   container/run.sh smoke    -> card gate scoped to hermes-app: fmt + clippy
 #                                + unit tests + color-literal guard + selftest
+#                                + chatsmoke + sessionsmoke
 #   container/run.sh hostnet CMD... -> same image/paths with --network host,
 #                                for the LIVE-dashboard legs (live-gw, live-e2e):
 #                                the podman bridge cannot reach a host-bound
@@ -35,12 +37,14 @@ case "${1:-bash}" in
   fmt)     set -- cargo fmt --all -- --check ;;
   selftest) set -- cargo run -q -p hermes-app -- --selftest ;;
   chatsmoke) set -- cargo run -q -p hermes-app -- --chatsmoke ;;
+  sessionsmoke) set -- cargo run -q -p hermes-app -- --sessionsmoke ;;
   smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
        cargo clippy -p hermes-app --all-targets -- -D warnings &&
        cargo test -p hermes-app &&
        scripts/check-color-literals.sh &&
        cargo run -q -p hermes-app -- --selftest &&
-       cargo run -q -p hermes-app -- --chatsmoke" ;;
+       cargo run -q -p hermes-app -- --chatsmoke &&
+       cargo run -q -p hermes-app -- --sessionsmoke" ;;
   bash|sh) : ;;
 esac
 exec podman run --rm -i \
