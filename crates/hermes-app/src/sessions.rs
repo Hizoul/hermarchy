@@ -2100,9 +2100,19 @@ mod tests {
             |s| s.rows.iter().any(|r| r.id == stored_a) && s.rows.iter().any(|r| r.id == stored_b),
             60_000,
         );
+        // Page-cap aware growth: `session.list` is most-recent-first with a
+        // 50-row window (contract: "stored sessions, most recent first").
+        // On a FULL page the two oldest pre-existing rows rotate out as the
+        // two created sessions land at the head — counting `before + 2`
+        // rows flakes on any long-lived dashboard (2026-10-14 live run, 95
+        // accumulated test sessions). The window must hold at least
+        // min(before + 2, PAGE_SIZE) rows either way.
         assert!(
-            final_list.rows.len() >= before.len() + 2,
-            "the real list grew by the two created sessions"
+            final_list.rows.len() >= (before.len() + 2).min(PAGE_SIZE as usize),
+            "the list window holds min(before+2, PAGE_SIZE) rows: actual={} before={} page={}",
+            final_list.rows.len(),
+            before.len(),
+            PAGE_SIZE
         );
     }
 }
