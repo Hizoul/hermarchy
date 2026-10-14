@@ -288,6 +288,10 @@ impl ShellRust {
                 self.set_screen(shortcuts::SCREENS[2].id);
                 Vec::new()
             }
+            ActionId::NavLogs => {
+                self.set_screen(shortcuts::SCREENS[3].id);
+                Vec::new()
+            }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -503,6 +507,7 @@ mod tests {
                 "nav.chat",
                 "nav.sessions",
                 "nav.connect",
+                "nav.logs",
                 "chat.focus_composer",
                 "app.open_palette",
                 "app.quit"
@@ -525,6 +530,7 @@ mod tests {
                 "nav.chat",
                 "nav.sessions",
                 "nav.connect",
+                "nav.logs",
                 "app.open_palette"
             ]
         );
@@ -537,6 +543,7 @@ mod tests {
                 "nav.chat",
                 "nav.sessions",
                 "nav.connect",
+                "nav.logs",
                 "app.open_palette"
             ]
         );
@@ -584,12 +591,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 6 rows on the chat screen
-        for _ in 0..8 {
+        let mut shell = shell_open(); // 7 rows on the chat screen (E1.4 table)
+        for _ in 0..10 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 5);
-        for _ in 0..8 {
+        assert_eq!(shell.palette_index, 6);
+        for _ in 0..10 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -657,9 +664,13 @@ mod tests {
         let (moved, _) = shell.nav_to(2);
         assert!(moved);
         assert_eq!(shell.current_screen.to_string(), "connect");
+        // E1.4: the appended 4th rail seat is the logs screen.
+        let (moved, _) = shell.nav_to(3);
+        assert!(moved);
+        assert_eq!(shell.current_screen.to_string(), "logs");
         let (moved, _) = shell.nav_to(9);
         assert!(!moved, "out-of-range rail index is rejected");
-        assert_eq!(shell.current_screen.to_string(), "connect");
+        assert_eq!(shell.current_screen.to_string(), "logs");
     }
 
     #[test]

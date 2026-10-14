@@ -15,6 +15,7 @@ pub enum ActionId {
     NavChat,
     NavSessions,
     NavConnect,
+    NavLogs,
     FocusComposer,
     FocusSearch,
     OpenPalette,
@@ -35,7 +36,7 @@ pub struct Screen {
     pub label: &'static str,
 }
 
-pub const SCREENS: [Screen; 3] = [
+pub const SCREENS: [Screen; 4] = [
     Screen {
         id: "chat",
         label: "Chat",
@@ -47,6 +48,13 @@ pub const SCREENS: [Screen; 3] = [
     Screen {
         id: "connect",
         label: "Connect",
+    },
+    // E1.4: APPEND-ONLY growth — the first three entries sit exactly where
+    // E1.2 left them (hotspot serialization); logs joins as the 4th rail
+    // entry (Ctrl+4).
+    Screen {
+        id: "logs",
+        label: "Logs",
     },
 ];
 
@@ -157,6 +165,7 @@ const CTRL: i32 = qt::MOD_CTRL;
 const KEYS_CTRL_1: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'1'), CTRL)];
 const KEYS_CTRL_2: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'2'), CTRL)];
 const KEYS_CTRL_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), CTRL)];
+const KEYS_CTRL_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), CTRL)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
@@ -175,7 +184,7 @@ const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
 const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 11] = [
+pub static REGISTRY: [ShortcutAction; 12] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -198,6 +207,14 @@ pub static REGISTRY: [ShortcutAction; 11] = [
         label: SCREENS[2].label,
         sequence: "Ctrl+3",
         keys: &KEYS_CTRL_3,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "nav.logs",
+        action_id: ActionId::NavLogs,
+        label: SCREENS[3].label,
+        sequence: "Ctrl+4",
+        keys: &KEYS_CTRL_4,
         scopes: &SCOPE_MAIN,
     },
     ShortcutAction {
@@ -569,17 +586,46 @@ mod tests {
         let chat = listed_actions("chat");
         let sessions = listed_actions("sessions");
         let connect = listed_actions("connect");
-        assert_eq!(chat.len(), 6); // 3 nav + composer + palette + quit
-        assert_eq!(sessions.len(), 6); // 3 nav + focus_search + palette + quit
-        assert_eq!(connect.len(), 5); // both screen-scoped actions absent
+        let logs = listed_actions("logs");
+        assert_eq!(chat.len(), 7); // 4 nav + composer + palette + quit
+        assert_eq!(sessions.len(), 7); // 4 nav + focus_search + palette + quit
+        assert_eq!(connect.len(), 6); // E1.2 table growth: 4 nav + palette + quit
+        assert_eq!(logs.len(), 6); // E1.4: 4 nav + palette + quit (no screen action)
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
+        assert!(chat.iter().any(|a| a.id == "nav.logs"));
+        assert_eq!(
+            logs.iter().map(|a| a.id).collect::<Vec<&str>>(),
+            vec![
+                "nav.chat",
+                "nav.sessions",
+                "nav.connect",
+                "nav.logs",
+                "app.open_palette",
+                "app.quit",
+            ],
+            "the logs screen lists the full nav row + shell actions"
+        );
         assert!(!connect.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(!connect.iter().any(|a| a.id == "sessions.focus_search"));
+        // E1.4 table growth rule: Ctrl+4 is nav.logs, the earlier seats did
+        // not move (Ctrl+3 stays nav.connect).
+        for (code, id) in [
+            (b'1', "nav.chat"),
+            (b'2', "nav.sessions"),
+            (b'3', "nav.connect"),
+            (b'4', "nav.logs"),
+        ] {
+            assert_eq!(
+                dispatch(&ctx("logs"), &ev(qt::key_ascii(code), qt::MOD_CTRL, "")).map(|a| a.id),
+                Some(id),
+            );
+        }
         assert_eq!(fuzzy_filter("chat", "").len(), chat.len());
         assert_eq!(fuzzy_filter("sessions", "").len(), sessions.len());
         assert_eq!(fuzzy_filter("connect", "").len(), connect.len());
+        assert_eq!(fuzzy_filter("logs", "").len(), logs.len());
     }
 
     #[test]
@@ -595,6 +641,7 @@ mod tests {
                 "nav.chat",
                 "nav.sessions",
                 "nav.connect",
+                "nav.logs",
                 "app.open_palette"
             ]
         );
