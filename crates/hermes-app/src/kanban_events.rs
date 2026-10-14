@@ -47,6 +47,19 @@ pub const MAX_BACKOFF_MS: u64 = 30_000;
 /// Close code that means "this board is archived/deleted" (mobile
 /// `WS_1008_POLICY_VIOLATION`) — report and STOP, never reconnect.
 pub const CLOSE_POLICY_VIOLATION: u16 = 1008;
+/// Re-subscribe cadence while Connected (desktop delta — mobile re-tails on
+/// lifecycle resumes and never sits open this long). Probed live against an
+/// isolated dashboard: the gateway routes board-close notifications (code
+/// 1008) only to freshly-dialled tail sockets — an events-idle socket of a
+/// few tens of seconds keeps receiving EVENTS but never sees the 1008 when
+/// its board is deleted or archived elsewhere, so a long-lived tail is a
+/// zombie `Live` (no update, no reconcile; the backstop poll is gated off
+/// while Live). Re-dialling re-registers the tail; the dial replays missed
+/// events as one batched `{cursor, events}` envelope from `since` (probed:
+/// 3 missing events arrive in a single frame), so the refresh is lossless,
+/// and a dial of a DELETED board answers 101 → immediate close 1008, driving
+/// the BoardUnavailable → reconcile path deterministically.
+pub const TAIL_REFRESH_SECS: u64 = 30;
 
 /// Connection state of the events stream (mobile `KanbanLiveStatus`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +222,10 @@ struct ClientTask {
     closed: bool,
     /// Armed by every non-1008 close/failure; fires the next attempt.
     reconnect_at: Option<Instant>,
+    /// Tail refresh deadline: the re-subscribe while Connected (see
+    /// `TAIL_REFRESH_SECS`; armed on Opened, cleared whenever the attempt
+    /// leaves Connected).
+    refresh_at: Option<Instant>,
     /// Message pipe to THIS task (constructed last; clones go to attempts).
     msgs_tx: tio_mpsc::UnboundedSender<TailMessage>,
     msgs_rx: tio_mpsc::UnboundedReceiver<TailMessage>,
@@ -238,6 +255,7 @@ async fn client_task(
         backoff_ms: INITIAL_BACKOFF_MS,
         closed: true,
         reconnect_at: None,
+        refresh_at: None,
         msgs_tx,
         msgs_rx,
     }
@@ -264,6 +282,9 @@ impl ClientTask {
                     self.reconnect_at = None;
                     self.connect_attempt();
                 }
+                () = sleep_to(self.refresh_at), if self.refresh_at.is_some() => {
+                    self.refresh_registration();
+                }
             }
         }
         if let Some(attempt) = self.attempt.take() {
@@ -288,6 +309,7 @@ impl ClientTask {
                 self.board = Some(board.clone());
                 self.cursor = since;
                 self.backoff_ms = INITIAL_BACKOFF_MS;
+                self.refresh_at = None;
                 // socketAttempt resets per connect (mobile parity: the
                 // "no reconnect" probes read attempts within a gen).
                 self.attempts = 0;
@@ -305,6 +327,7 @@ impl ClientTask {
                 self.closed = true;
                 self.board = None;
                 self.cursor = None;
+                self.refresh_at = None;
                 {
                     let mut dbg = self.debug.lock().unwrap_or_else(|e| e.into_inner());
                     dbg.closed = true;
@@ -359,6 +382,7 @@ impl ClientTask {
                 }
                 self.backoff_ms = INITIAL_BACKOFF_MS;
                 self.set_status(TailStatus::Connected);
+                self.refresh_at = Some(Instant::now() + Duration::from_secs(TAIL_REFRESH_SECS));
             }
             TailMessage::Events {
                 generation,
@@ -381,7 +405,10 @@ impl ClientTask {
                 self.attempt = None;
                 if code == Some(CLOSE_POLICY_VIOLATION) {
                     // Mobile BOARD_UNAVAILABLE: nothing about credentials,
-                    // never reconnect into the same close.
+                    // never reconnect into the same close — and no tail
+                    // refresh either (the board is gone; only the engine's
+                    // reconcile may select a new one).
+                    self.refresh_at = None;
                     self.set_status(TailStatus::BoardUnavailable);
                     return;
                 }
@@ -399,6 +426,7 @@ impl ClientTask {
                     return;
                 }
                 self.attempt = None;
+                self.refresh_at = None;
                 self.set_status(TailStatus::AuthFailed);
             }
         }
@@ -408,7 +436,32 @@ impl ClientTask {
         let delay = self.backoff_ms.min(MAX_BACKOFF_MS);
         self.backoff_ms = self.backoff_ms.saturating_mul(2).min(MAX_BACKOFF_MS);
         self.set_status(TailStatus::Disconnected);
+        self.refresh_at = None;
         self.reconnect_at = Some(Instant::now() + Duration::from_millis(delay));
+    }
+
+    /// The TAIL_REFRESH_SECS re-subscribe while Connected: abort the live
+    /// attempt and re-dial the same board with the current cursor. Status
+    /// intentionally NEVER leaves Connected across a refresh (the new dial
+    /// re-asserts it via Opened; a deleted board answers its 1008 right
+    /// after the 101 and flows into BoardUnavailable from there). The dial
+    /// replays everything after `since` batched — the sub-millisecond abort
+    /// window (frame parsed-but-not-yet-delivered) may replay one batch, an
+    /// idempotent extra debounced reload, never a missed event.
+    fn refresh_registration(&mut self) {
+        self.refresh_at = None;
+        if self.closed || self.attempt.is_none() {
+            return;
+        }
+        if std::env::var("LIVE_TAIL_DEBUG").is_ok() {
+            let board = self.board.clone().unwrap_or_default();
+            eprintln!(
+                "[tail] gen {} refresh-re-dial board={board}",
+                self.generation
+            );
+        }
+        self.supersede();
+        self.connect_attempt();
     }
 }
 
@@ -449,13 +502,28 @@ async fn attempt_task(
     // T5 re-acquisition discipline). AuthExpired/Rejected acquire failures
     // stop (mobile mint failure → AUTH_FAILED); transient failures retry
     // with backoff via the Failed path.
+    let dbg_on = std::env::var("LIVE_TAIL_DEBUG").is_ok();
     let credential = match credential.acquire(generation).await {
-        Ok(credential) => credential,
-        Err(CredentialError::Transient(_)) => {
+        Ok(credential) => {
+            if dbg_on {
+                eprintln!(
+                    "[tail] gen {generation} acquired ({} chars)",
+                    credential.value.len()
+                );
+            }
+            credential
+        }
+        Err(CredentialError::Transient(err)) => {
+            if dbg_on {
+                eprintln!("[tail] gen {generation} acquire transient: {err}");
+            }
             let _ = msgs.send(TailMessage::Failed { generation });
             return;
         }
-        Err(_) => {
+        Err(err) => {
+            if dbg_on {
+                eprintln!("[tail] gen {generation} acquire auth-failed: {err}");
+            }
             let _ = msgs.send(TailMessage::AuthFailed { generation });
             return;
         }
@@ -473,15 +541,30 @@ async fn attempt_task(
             ("since", cursor.map(|c| c.to_string())),
         ],
     );
+    if dbg_on {
+        let shown = match url.as_ref() {
+            Ok(u) => u.as_str().split('?').next().unwrap_or_default().to_owned(),
+            Err(_) => "<build error>".to_owned(),
+        };
+        eprintln!("[tail] gen {generation} url={shown}");
+    }
     {
         let mut dbg = debug.lock().unwrap_or_else(|e| e.into_inner());
         dbg.last_handshake = Some((board, cursor));
     }
     let mut stream = match url {
         Ok(url) => match tokio_tungstenite::connect_async(url.as_str()).await {
-            Ok((stream, _response)) => stream,
+            Ok((stream, _response)) => {
+                if dbg_on {
+                    eprintln!("[tail] gen {generation} opened");
+                }
+                stream
+            }
             Err(WsError::Http(response)) => {
                 let status = response.status().as_u16();
+                if dbg_on {
+                    eprintln!("[tail] gen {generation} handshake http {status}");
+                }
                 if status == 401 || status == 403 {
                     // T5/mobile: handshake 401(3) is terminal auth.
                     let _ = msgs.send(TailMessage::AuthFailed { generation });
@@ -490,12 +573,18 @@ async fn attempt_task(
                 }
                 return;
             }
-            Err(_) => {
+            Err(err) => {
+                if dbg_on {
+                    eprintln!("[tail] gen {generation} connect error: {err}");
+                }
                 let _ = msgs.send(TailMessage::Failed { generation });
                 return;
             }
         },
-        Err(_) => {
+        Err(err) => {
+            if dbg_on {
+                eprintln!("[tail] gen {generation} url build error: {err}");
+            }
             let _ = msgs.send(TailMessage::Failed { generation });
             return;
         }
@@ -519,12 +608,25 @@ async fn attempt_task(
                 // Ack the close like mobile onClosing → webSocket.close().
                 // CloseFrame's code is a CloseCode (0.28) — u16::from.
                 let code = frame.as_ref().map(|f| u16::from(f.code));
+                if dbg_on {
+                    eprintln!("[tail] gen {generation} server close code={code:?}");
+                }
                 let _ = stream.send(Message::Close(frame)).await;
                 let _ = msgs.send(TailMessage::Closed { generation, code });
                 return;
             }
             Some(Ok(_)) => {}
-            Some(Err(_)) | None => {
+            Some(Err(err)) => {
+                if dbg_on {
+                    eprintln!("[tail] gen {generation} pump error: {err}");
+                }
+                let _ = msgs.send(TailMessage::Failed { generation });
+                return;
+            }
+            None => {
+                if dbg_on {
+                    eprintln!("[tail] gen {generation} pump eof");
+                }
                 let _ = msgs.send(TailMessage::Failed { generation });
                 return;
             }
