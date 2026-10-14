@@ -13,6 +13,7 @@
 // then a second turn interrupted → SYSTEM notice row.
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Layouts
 
 import com.m57.rustyhermes 1.0
 
@@ -27,8 +28,18 @@ ApplicationWindow {
         id: chat
     }
 
+    // Card E1.3: the processes panel under test — the smoke instantiation
+    // resolves the same `chat` scope ChatScreen's Drawer host does.
+    ProcessesPanel {
+        id: panel
+        visible: false
+    }
+
     property var report: []
     property int failures: 0
+    // Transcript size at the start of the panel leg (the panel must not
+    // touch the transcript rows; only the stop-all notice may add one).
+    property int transcriptRows: 0
 
     function check(cond, name, detail) {
         const ok = !!cond
@@ -61,6 +72,19 @@ ApplicationWindow {
         return findRow(function(kind, text, status) {
             return kind === "agent" && status === "streaming"
         }) !== -1
+    }
+
+    // Card E1.3 helpers: find a panel row by stable process id.
+    function procIndex(id) {
+        for (var i = 0; i < chat.procIds.length; ++i) {
+            if (chat.procIds[i] === id)
+                return i
+        }
+        return -1
+    }
+
+    function opsLog() {
+        return chat.fixtureOps()
     }
 
     Component.onCompleted: {
@@ -176,7 +200,76 @@ ApplicationWindow {
             check(root.findRow(function(kind, text, status) {
                 return kind === "agent" && status === "streaming"
             }) === -1, "interrupt seals the streamed partial")
+            root.transcriptRows = chat.rowIds.length
+            panel.visible = true   // the panel-open trigger refreshes
             root.step = 6
+            return
+        }
+        case 6: {
+            // The panel-open trigger rides process.list; the canned
+            // registry answers through the same decode→apply path.
+            if (chat.procIds.length !== 3)
+                return
+            check(chat.procIds[0] === "fx-proc-1" && chat.procIds[1] === "fx-proc-2"
+                  && chat.procIds[2] === "fx-proc-3", "panel lists the fixture registry", chat.procIds.join(","))
+            check(chat.procTitles[0] === "watch -n1 date",
+                  "title = the command's first line", chat.procTitles[0])
+            check(chat.procTitles[1] === "python -u -m hermes.stream",
+                  "second row title", chat.procTitles[1])
+            check(chat.procDetails[0] === "pid 101 · 1m 5s · /tmp/demo",
+                  "subtitle = pid · uptime · cwd", chat.procDetails[0])
+            check(chat.procDetails[2] === "pid 103 · 6m 40s · exit 0",
+                  "exited row shows the exit code", chat.procDetails[2])
+            check(chat.procStatuses[0] === "running" && chat.procStatuses[2] === "exited",
+                  "status chips normalized")
+            check(chat.procScoped[1] === "1" && chat.procScoped[0] === "0",
+                  "session_scoped cue flags the shared-session row")
+            check(chat.procTails[0].length > 0 && chat.procTails[2] === "done",
+                  "output tails ride the panel")
+            check(chat.procRunningCount === 2, "running count", chat.procRunningCount)
+            check(panel.rowsCount === 3, "the panel renders the rows", panel.rowsCount)
+            check(opsLog().indexOf('process.list {"session_id":"fx-runtime"}') !== -1,
+                  "process.list wire shape", opsLog())
+            // Transcript rows untouched by the panel (parallel property sets).
+            check(chat.rowIds.length === root.transcriptRows,
+                  "panel data is parallel, not transcript rows", chat.rowIds.length)
+            // The expanded view binds the tail.
+            panel.expandedIndex = 0
+            check(panel.expandedTail.indexOf("10:59:00") !== -1,
+                  "expanded row shows the output tail", panel.expandedTail)
+            panel.expandedIndex = -1
+            chat.killProcess("fx-proc-2")
+            root.step = 7
+            return
+        }
+        case 7: {
+            // kill → ack → auto re-sync (mobile finally-refresh parity): the
+            // canned ack flips the row to exited.
+            const idx = root.procIndex("fx-proc-2")
+            if (idx === -1 || chat.procStatuses[idx] !== "exited")
+                return
+            check(idx !== -1, "the killed row refreshes to exited")
+            check(chat.procDetails[idx].indexOf(" · exit 143") !== -1,
+                  "the refreshed row carries the kill exit code", chat.procDetails[idx])
+            check(chat.procRunningCount === 1, "running count drops", chat.procRunningCount)
+            check(opsLog().indexOf('process.kill {"process_id":"fx-proc-2","session_id":"fx-runtime"}')
+                  !== -1, "process.kill wire shape (session_id + process_id)", opsLog())
+            chat.stopAllProcesses()
+            root.step = 8
+            return
+        }
+        case 8: {
+            // The canned process.stop flips every running row (global, no
+            // session_id) + the outcome lands as a SYSTEM notice.
+            if (chat.procRunningCount !== 0)
+                return
+            check(chat.procRunningCount === 0, "stop-all exits every running row")
+            check(root.findRow(function(kind, text, status) {
+                return kind === "system" && text === "Stopped 1 background process."
+            }) !== -1, "stop-all outcome becomes a SYSTEM notice")
+            check(opsLog().indexOf("process.stop {}") !== -1,
+                  "process.stop wire shape (session_id omitted)", opsLog())
+            root.step = 9
             root.finish()
             return
         }

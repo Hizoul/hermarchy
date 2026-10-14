@@ -14,9 +14,15 @@ import com.m57.rustyhermes 1.0
 Item {
     id: root
 
+    // Processes panel open state (the Drawer owns visibility; the smoke
+    // drives it through this property).
+    property bool processesOpen: false
+
     // Page (re)creation: attach to the SELECTED connection profile ("").
     // First visit connects; later visits reconnect/re-resume as needed.
-    Component.onCompleted: chat.activate("")
+    // Chatsmoke skips it — fixture mode has no profile store and the smoke
+    // must stay configuration-dir-free.
+    Component.onCompleted: if (!chat.chatsmoke) chat.activate("")
 
     // Composer submission. chat.send() picks steer-vs-submit from the LIVE
     // turning mirror (Enter while a turn streams = session.steer).
@@ -69,6 +75,11 @@ Item {
                 text: qsTr("New chat")
                 activeFocusOnTab: true
                 onClicked: chat.newSession()
+            }
+            Button {
+                text: qsTr("Processes")
+                activeFocusOnTab: true
+                onClicked: root.processesOpen = true
             }
             Label {
                 text: chat.gatewayLabel
@@ -219,6 +230,29 @@ Item {
         target: shell
         function onComposerFocusRequested() {
             composer.forceActiveFocus()
+        }
+    }
+
+    // ── processes panel (E1.3): the chat-attached side list ──
+    // A Drawer anchored right (card allows sheet-or-side-list; the drawer
+    // chrome is the desktop-native shape). The panel owns its triggers and
+    // binds the chat bridge itself.
+    Drawer {
+        id: processDrawer
+        edge: Qt.RightEdge
+        width: Math.min(processesPanel.implicitWidth, root.width)
+        height: root.height
+        visible: root.processesOpen
+
+        ProcessesPanel {
+            id: processesPanel
+            anchors.fill: parent
+        }
+        Connections {
+            target: processesPanel
+            function onClosed() {
+                root.processesOpen = false
+            }
         }
     }
 }
