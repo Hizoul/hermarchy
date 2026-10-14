@@ -1598,6 +1598,122 @@ One bullet per fact.
   `ProcessInspectionCard.subtitle` parity; the uptime minute-arm renders
   `Nm Ms`, e.g. `1m 5s`).
 
+## REST logs screen (E1.4 — decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `ui/logs/LogsScreen.kt`, `ui/logs/LogsViewModel.kt`,
+`data/model/LogResponse.kt`, `data/remote/HermesApiService.kt` (`getLogs`),
+`data/local/SwrCache.kt`, `ui/common/ViewModelExt.kt` (`safeLaunchSwrLoad`) and
+`app/src/main/res/values/strings.xml` (logs_* copy). One bullet per fact.
+
+### Mobile trace facts
+
+- Wire ground truth: `@GET("api/logs")` with query args `file` / `lines` /
+  `level` / `component` whose defaults are `agent` / `100` / `ALL` / `all`
+  (`HermesApiService.kt:672-682`); the VM doc comment says the filters mirror
+  the desktop dashboard's own LogsPage. Retrofit sends ALL four args every
+  call (default values are values, not omissions).
+- `LogResponse {lines?, logs?}` — TWO documented spellings for the same
+  payload; either may be absent. The VM renders `data.lines ?: data.logs ?:
+  emptyList()` (`LogsViewModel.kt:62-64, 77-79`).
+- Poll cadence: `startAutoRefresh()` launches `while (isActive) { delay(5_000);
+  loadLogs() }` — **5 000 ms**, armed only while the screen is visible
+  (`LifecycleStartEffect` calls startAutoRefresh, `onStopOrDispose`
+  stopAutoRefresh — LogsScreen.kt:126-129); re-arming is guarded by an active
+  job check. Polling continues while SCROLLING is paused — the Pause toggle
+  pauses only the auto-scroll-to-bottom, never the poll (LogsScreen.kt:134-138,
+  155-163).
+- SWR: `SwrCache<String, LogResponse>` keyed
+  `${file}:${level}:${component}:${lines}` (LogsViewModel.kt:47, 55), defaults
+  50 capacity / 5-min TTL (`SwrCache.kt:59-62`). A non-forced load with a
+  cache hit renders the stale data instantly (`onCacheHit`, isLoading=false)
+  and revalidates in the background; a failure WITH a cached view present is
+  swallowed (`cached == null || forceRefresh` rule, ViewModelExt.kt:96);
+  failure copy = `"Failed to load logs: <message>"` (VM:81-88).
+- Filter change: `setFilters` stores the new filters and reloads immediately
+  (VM:92-96) — every chip tap is a fresh server fetch.
+- Filter option lists (LogsScreen.kt:82-108): files `[agent, errors,
+  gateway]`; levels `[ALL, DEBUG, INFO, WARNING, ERROR]`; components `[all,
+  gateway, agent, tools, cli, cron]`; lines `[50, 100, 200, 500]`.
+- Client-side free-text search filters the SERVER-returned lines (ignoreCase
+  contains; blank = unfiltered) — LogsScreen.kt:110-118.
+- Render order: the server-returned array renders AS-IS (no client reversal)
+  and the list AUTO-SCROLLS TO THE BOTTOM whenever the item COUNT changes and
+  scrolling is not paused (LaunchedEffect(filteredLogs.size); paused → a
+  jump-to-bottom FAB appears). Net effect: newest LAST.
+- State views: `isLoading && logs.isEmpty()` → SkeletonListState;
+  errorMessage → ErrorState (retry → loadLogs, NOT forced); logs empty →
+  EmptyState ("No logs available" / "Log output from Hermes will appear
+  here."); otherwise the list. No toast: the VM implements ToastHost but
+  never sets toastMessage (clearToast only).
+- Line rendering (mobile): monospace 12sp, no wrap, ~2dp vertical padding.
+  Mobile has NO mono font theme token for desktop to port (see deltas).
+- Export = share intent + clipboard copy of the FILTERED lines joined "\n"
+  ("Hermes Logs" label), enabled only with a non-empty filtered view.
+- Copy: screen title "Logs", search placeholder "Search logs...",
+  pause/resume "Pause"/"Resume", jump-bottom "Scroll to bottom", filter
+  labels Agent/Errors/Gateway/All/Debug/Info/Warning/Error/Tools/CLI/Cron.
+
+### Desktop architecture + decisions (before code)
+
+- Transport = the T4 `RestClient`: new typed `RestClient::get_logs(&filters)`
+  — all four query pairs ride the GET (mobile default-args parity); stamping,
+  no-3xx-redirect and typed errors unchanged; **401 → `RestError::AuthExpired`
+  with no retry** (T4 policy). `LogFilters` defaults = the mobile defaults;
+  `LogResponse` decodes both spellings tolerantly (`Option` fields, empty
+  view when either is absent).
+- Logs engine = `crates/hermes-app/src/logs.rs` + `logs_bridge.rs` per the
+  T7/T8 split. The engine owns NO WsClient (pure REST): poll scheduling lives
+  in the bridge behind a QML `Timer` (T10 theme-watcher poll precedent —
+  GUI-thread rule); the engine stays op-driven.
+- Profile attach: `Activate {profile_id}` mirrors the sessions engine —
+  open the ProfileStore, read profile + secrets, build ONE RestClient:
+  token profile → SPA-mint the token first, stored token fallback (mobile
+  per-generation re-acquire parity), ticket/gated profile → `AuthMode::Basic`
+  + the stored session cookie (issue #470 mode rule). Profile/unparseable-URL
+  and store failures surface class-only; a missing credential surfaces via
+  the fetch's typed 401 (AuthExpired → the sessions-class stale flag → the
+  Connect screen owns re-auth).
+- Cadence: engine constant `POLL_INTERVAL_MS = 5_000` (mobile `delay(5_000)`)
+  surfaced through the snapshot as `pollIntervalMs`; the page's QML Timer
+  binds `interval: logs.pollIntervalMs`, `running: logs.autoRefresh`,
+  onTriggered → `logs.refresh()` — the SAME op the manual refresh/retry
+  sends. Screen-visibility gate = page ALIVENESS: StackView replace destroys
+  the page (Timer dies → polling stops) and a revisit recreates it
+  (mobile LifecycleStartEffect parity without Android lifecycle).
+- Auto-refresh toggle = bridge `autoRefresh` bool + `startAutoRefresh()` /
+  `stopAutoRefresh()` invokables (mobile VM method parity, active-guard
+  included); the page sets it in `Component.onCompleted`. The scroll
+  (display) pause stays a QML page concern, exactly mobile's `pauseScroll`.
+- Order: the wire array renders as-is, newest last (mobile parity); the
+  size-keyed auto-scroll re-anchors only when the line count changes.
+- **SWR cache NOT ported** (recorded decision): no store schema changes, no
+  in-memory multi-filter cache — the engine holds only the CURRENT filter's
+  rows; revisits refetch (the 5 s poll replaces the cache's value on-screen;
+  the 5-min TTL / 50-entry machinery has no desktop consumer). Delta: a
+  previously-used filter shows a fresh fetch instead of stale-cached data.
+- Failure semantics: rows kept on a failed refresh (never wiped); an empty
+  view shows the error surface (mobile's no-cache-error parity); every
+  completed fetch bumps `refreshSeq` (the smoke's refetch proof). The SWR
+  "swallow errors with cache present" rule does NOT port — with rows kept
+  the UI shows no spinner and the error property only surfaces when the
+  view is empty (equivalent to mobile's visible behaviour).
+- Shell integration: SCREENS 3 → 4 by APPEND-ONLY growth — `[chat, sessions,
+  connect]` stays exactly as E1.2 left it; `logs` joins as the 4th entry
+  (Ctrl+4), nav action + rail + palette automatic. No `logs.focus_*` screen-
+  scoped action (the card adds none; the search field is Tab-reachable).
+- UI-scope deltas (recorded, not silent): no share/export affordance (the
+  card's UI spec lists filter controls + auto-refresh + state views; a
+  clipboard surface is untraced cxx-qt territory — can land later), no
+  pull-to-refresh (ErrorState retry + the poll cover it), no skeleton
+  shimmer (T7 LoadingState), no chip check icons (desktop checked styling),
+  no monospace font family (theme carries no mono token — T8 already
+  recorded the same; a `fontMono` token is theme-card territory).
+- Fixture (`--logssmoke`): canned in-memory `LogResponse` per filter — a
+  deterministic function of file/level/component/lines so a filter change
+  provably REFETCHES (changed contents + fetch counter), file `agent` →
+  `lines` spelling, `gateway` → `logs` spelling, `errors` → neither (empty
+  view), no sockets, no stores (T8 fixture discipline).
+
 ## Sessions screen (E1.2 — verification pass, 2026-10-14)
 
 Facts observed while landing the card's tests/smoke (run 24 committed the
