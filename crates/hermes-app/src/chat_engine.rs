@@ -634,6 +634,12 @@ impl EngineTask {
         let generation = self.generation + 1;
         self.generation = generation;
         let ws = WsClient::spawn_boxed(ws_config, credential);
+        // First connect of the fresh generation: spawn_boxed starts
+        // DISCONNECTED on purpose (mobile parity — the explicit connect() is
+        // the only way in; re-activate's connect() above is the AUTH_EXPIRED
+        // exit). Without this a fresh activation never opens a socket and
+        // can_submit stays false forever (T11 live-e2e catch).
+        ws.connect();
         // Status forwarder.
         let mut status_rx = ws.subscribe_status();
         let status_inbox = self.inbox_tx.clone();
@@ -1501,7 +1507,8 @@ mod tests {
             }
             assert!(
                 std::time::Instant::now() < deadline,
-                "chat snapshot condition not met within {limit_ms}ms"
+                "chat snapshot condition not met within {limit_ms}ms\n\
+                 last snapshot: {last:?}",
             );
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -1736,7 +1743,7 @@ mod tests {
             Box::pin(async move {
                 let client = RestClient::builder(endpoint)
                     .build()
-                    .map_err(CredentialError::Rejected)?;
+                    .map_err(|e| CredentialError::Rejected(e.to_string()))?;
                 let token = client
                     .refresh_spa_token()
                     .await
@@ -1760,14 +1767,22 @@ mod tests {
         let connected = wait_snapshot(&rx, |s| s.can_submit, 20_000);
         assert_eq!(connected.gateway_label, "connected");
 
-        engine.send("reply with exactly: ok", false);
+        // A long guaranteed stream: `ok`-style prompts complete before the
+        // test can interrupt (fast models — 2026 glm replies in ~2s), and an
+        // interrupt on an already-idle session emits no sentinel.
+        engine.send(
+            "Count from one to eight hundred, one number per line, with no other text",
+            false,
+        );
         let streamed = wait_snapshot(
             &rx,
             |s| {
                 s.turning
-                    && s.rows
-                        .iter()
-                        .any(|r| r.kind == "agent" && r.status == "streaming")
+                    && s.rows.iter().any(|r| {
+                        r.kind == "agent"
+                            && r.status == "streaming"
+                            && r.text.trim_end().chars().count() > 20
+                    })
             },
             60_000,
         );
@@ -1783,17 +1798,28 @@ mod tests {
             },
             30_000,
         );
-        // Interrupt mid-turn: the partial seals, the sentinel closes.
+        // Interrupt mid-stream (the stream is provably up: >20 chars live).
+        // Real gateway close shape (T11 wire probe, 2026-10-14): the turn
+        // seals via `message.complete {status:"interrupted", text:<partial>}`
+        // — the desktop finalizes the partial through the standard close
+        // (no SYSTEM notice for a user interrupt; the "Operation
+        // interrupted…" sentinel text only appears on retry-abort closes,
+        // fixture-pinned). So wait for the turn END, then assert the
+        // interrupted close persisted a partial (the last streamed number
+        // `800` never renders if the interrupt was accepted).
         engine.interrupt();
         let done = wait_snapshot(
             &rx,
             |s| {
                 !s.turning
-                    && s.rows.iter().any(|r| {
+                    && (s.rows.iter().any(|r| {
                         r.kind == "system"
                             && (r.text.starts_with("Operation interrupted")
                                 || r.text == crate::chat::REPETITION_LOOP_INTERRUPTED)
-                    })
+                    }) || s
+                        .rows
+                        .iter()
+                        .all(|r| !(r.kind == "agent" && r.text.contains("800"))))
             },
             60_000,
         );
@@ -1808,7 +1834,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|m| m.role == Role::User && m.content == "reply with exactly: ok"),
+                .any(|m| m.role == Role::User && m.content.contains("eight hundred")),
             "the prompt persisted"
         );
         assert!(
