@@ -47,9 +47,9 @@ Item {
             driver.baselineSeq = shell.composerFocusSeq
             driver.expect(shell.currentScreen === "chat",
                           "landing screen is chat", shell.currentScreen)
-            driver.expect(shell.screenIds.length === 5
-                          && shell.screenLabels.join(",") === "Chat,Sessions,Connect,Logs,Cron",
-                          "screens table surfaced from the registry (E2.2: 5th = Cron)")
+            driver.expect(shell.screenIds.length === 6
+                          && shell.screenLabels.join(",") === "Chat,Sessions,Connect,Logs,Cron,Kanban",
+                          "screens table surfaced from the registry (E2.4: 6th = Kanban)")
         },
         // ── ? opens the palette with registry order + first row selected ──
         function() {
@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,chat.focus_composer,app.open_palette,app.quit",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,chat.focus_composer,app.open_palette,app.quit",
                 "registry order before filtering")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -93,8 +93,8 @@ Item {
         // ── the palette listing is screen-scoped ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            driver.expect(shell.paletteIds.length === 7,
-                          "connect screen lists 7 commands (E2.2: 5 nav rows)",
+            driver.expect(shell.paletteIds.length === 8,
+                          "connect screen lists 8 commands (E2.4: 6 nav rows)",
                           shell.paletteIds.length)
             driver.expect(shell.paletteIds.indexOf("chat.focus_composer") === -1,
                           "chat-scoped composer action is absent on connect")
@@ -135,8 +135,8 @@ Item {
             shell.handleKey(driver.keyQuestion, 0, "?")
             for (var i = 0; i < 10; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 7,
-                          "Down clamps at the last of 8 rows (E2.2 table)",
+            driver.expect(shell.paletteIndex === 8,
+                          "Down clamps at the last of 9 rows (E2.4 table)",
                           shell.paletteIndex)
             for (var j = 0; j < 10; j++)
                 shell.handleKey(driver.keyUp, 0, "")
@@ -264,6 +264,12 @@ Item {
             shell.navTo(4)
             driver.expect(shell.currentScreen === "cron",
                           "rail invokable navTo reaches the cron screen (E2.2)",
+                          shell.currentScreen)
+            // E2.4: the appended 6th rail seat (the kanban page instantiates
+            // with its hermetic no-op: no sockets in selftest mode).
+            shell.navTo(5)
+            driver.expect(shell.currentScreen === "kanban",
+                          "rail invokable navTo reaches the kanban screen (E2.4)",
                           shell.currentScreen)
             shell.navTo(0)
             driver.expect(shell.currentScreen === "chat",
