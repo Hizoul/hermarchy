@@ -2196,6 +2196,307 @@ mod tests {
         );
     }
 
+    /// LIVE processes-panel leg (E1.5): spawn long-running background
+    /// commands THROUGH real chat turns — ONE spawn per turn, because a
+    /// single "do this twice" prompt once returned the same tool call
+    /// twice and the runner dedupes identical calls (2026-10-14 agent.log)
+    /// — watch each row ride the panel (list + an uptime that advances),
+    /// kill one live (exit surfaces in the row), then the /stop
+    /// semantics: the global `process.stop {}` kills the rest and its
+    /// outcome notice persists — with NO interrupt sentinel on an idle
+    /// interrupt (E1.3 live fact).
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_processes_spawn_kill_stopall() {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!(
+                    "SKIPPED: set LIVE_GW_URL (dashboard BASE url) to run the live processes \
+                     end-to-end test"
+                );
+                return;
+            }
+        };
+        let dir = temp_root("live-e2e-procs");
+        let profiles = temp_root("live-e2e-procs-profiles");
+        let endpoint = ServerEndpoint::parse(&base_url).expect("LIVE_GW_URL parses");
+
+        let mint_endpoint = endpoint.clone();
+        let credential = Box::new(CallbackSource::new(move |_generation| {
+            let endpoint = mint_endpoint.clone();
+            Box::pin(async move {
+                let client = RestClient::builder(endpoint)
+                    .build()
+                    .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+                let token = client
+                    .refresh_spa_token()
+                    .await
+                    .map_err(credential_error_from_rest)?;
+                Ok(Credential {
+                    param: WsAuthParam::Token,
+                    value: token,
+                })
+            })
+        }));
+
+        let engine = ChatEngine::with_config(EngineConfig {
+            credential: Some(credential),
+            ws_config: Some(WsConfig::new(base_url)),
+            store_dir: Some(dir.clone().join("store")),
+            profiles_dir: Some(profiles),
+            ..EngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.activate("live-e2e-procs");
+        wait_snapshot(&rx, |s| s.can_submit, 30_000);
+
+        // The REAL background-process tool is the terminal tool's background
+        // mode (the gateway's registry); a plain (foreground) terminal call
+        // never registers a row (2026-10-14 probe). While a row merely runs
+        // NO event arrives, so the panel surfaces it only through a poll:
+        // this leg drives the SAME refresh op the page could.
+        let spawn_prompt = "Use the terminal tool once with command `sleep 240` and \
+             parameter background=true (background mode starts the command and returns \
+             its process id immediately; never run sleep 240 in the foreground). Then \
+             reply with exactly: spawned";
+
+        // Spawn turn 1: gate on the FULL client seal — a completed TOOL ROW
+        // (a pre-send snapshot ALSO says !turning, so the turn state is no
+        // start gate) and then the agent row sealed (empty status). A prompt
+        // submitted while the server still counts the previous turn
+        // `running` takes the busy path (redirect → fallback hard interrupt
+        // + durable queue, 2026-10-14 live) — never race that settle window.
+        engine.send(spawn_prompt, false);
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .any(|r| r.kind == "tool" && r.status == "completed")
+            },
+            120_000,
+        );
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .any(|r| r.kind == "agent" && r.text.contains("spawned") && r.status.is_empty())
+            },
+            120_000,
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        let first = poll_running_rows(&rx, &engine, 1, 45_000);
+        assert!(
+            first
+                .processes
+                .iter()
+                .any(|p| p.status == "running" && p.title.contains("sleep")),
+            "the first spawn turn left no running panel row: {:?}",
+            first.processes
+        );
+
+        // Spawn turn 2: the same settle discipline — TWO completed tool rows
+        // (turn 1's already sits in the transcript), the sealed turn-2 agent
+        // row, then the margin.
+        engine.send(spawn_prompt, false);
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .filter(|r| r.kind == "tool" && r.status == "completed")
+                    .count()
+                    >= 2
+            },
+            120_000,
+        );
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .filter(|r| {
+                        r.kind == "agent" && r.text.contains("spawned") && r.status.is_empty()
+                    })
+                    .count()
+                    >= 2
+            },
+            120_000,
+        );
+        std::thread::sleep(Duration::from_secs(2));
+        let second = poll_running_rows(&rx, &engine, 2, 45_000);
+        let sleep_rows: Vec<ProcessView> = second
+            .processes
+            .iter()
+            .filter(|p| p.status == "running" && p.title.contains("sleep"))
+            .cloned()
+            .collect();
+        assert!(
+            sleep_rows.len() >= 2,
+            "two spawn turns should leave two running panel rows: {:?}",
+            second.processes
+        );
+
+        // Uptime renders and ADVANCES: detail carries an uptime arm now and
+        // a different one after a live second.
+        let before_uptime = sleep_rows[0].detail.clone();
+        std::thread::sleep(Duration::from_secs(4));
+        engine.refresh_processes();
+        let advanced = wait_snapshot(
+            &rx,
+            |s| {
+                s.processes.iter().any(|p| {
+                    p.process_id == sleep_rows[0].process_id
+                        && p.status == "running"
+                        && p.detail != before_uptime
+                })
+            },
+            10_000,
+        );
+        let advanced_uptime = advanced
+            .processes
+            .iter()
+            .find(|p| p.process_id == sleep_rows[0].process_id)
+            .expect("the row survives the refresh")
+            .detail
+            .clone();
+        assert_ne!(advanced_uptime, before_uptime, "uptime advanced live");
+
+        // Per-row kill: exact wire shape `process.kill {session_id: <active>,
+        // process_id: <row>}`; the tail refresh surfaces the exit.
+        let victim = &sleep_rows[0];
+        engine.kill_process(&victim.process_id);
+        let killed = wait_snapshot(
+            &rx,
+            |s| {
+                s.processes
+                    .iter()
+                    .any(|p| p.process_id == victim.process_id && p.status == "exited")
+            },
+            30_000,
+        );
+        let exited_row = killed
+            .processes
+            .iter()
+            .find(|p| p.process_id == victim.process_id)
+            .expect("the killed row stays visible");
+        assert!(
+            exited_row.detail.contains("exit"),
+            "the exit code renders on the exited row: {}",
+            exited_row.detail
+        );
+
+        // The count post-kill is what /stop should report: exactly the rows
+        // stop-all kills. (Exactly one here — the victim already died.)
+        let expected_killed = killed
+            .processes
+            .iter()
+            .filter(|p| p.status == "running")
+            .count() as i64;
+        assert_eq!(
+            expected_killed, 1,
+            "exactly one spawned row survives the victim kill: {:?}",
+            killed.processes
+        );
+
+        // Stop-all on an IDLE session (full /stop parity): interrupt emits
+        // NOTHING here, the global `process.stop {}` kills the rest, and
+        // the persisted notice carries the mobile copy for the kill count.
+        engine.stop_all_processes();
+        let stopped = wait_snapshot(
+            &rx,
+            |s| s.proc_running_count == 0 && s.rows.iter().any(|r| r.kind == "system"),
+            60_000,
+        );
+        assert!(
+            stopped
+                .rows
+                .iter()
+                .any(|r| r.kind == "system"
+                    && r.text == crate::chat::stop_notice_text(expected_killed)),
+            "the stop-all outcome notice persists for killed={expected_killed}: {:?}",
+            stopped
+                .rows
+                .iter()
+                .filter(|r| r.kind == "system")
+                .map(|r| r.text.clone())
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !stopped
+                .rows
+                .iter()
+                .any(|r| r.kind == "system" && r.text.starts_with("Operation interrupted")),
+            "an idle interrupt sent no sentinel (E1.3 live fact)"
+        );
+        assert!(
+            stopped.processes.iter().all(|p| p.status == "exited"),
+            "stop-all exited every running row"
+        );
+    }
+
+    /// Drain+probe pump WITHOUT a deadline assert (live legs drive bounded
+    /// poll loops of their own; None past the limit).
+    #[cfg(feature = "live-e2e")]
+    fn try_chat_snapshot(
+        rx: &Arc<Mutex<mpsc::Receiver<ChatSnapshot>>>,
+        probe: impl Fn(&ChatSnapshot) -> bool,
+        limit_ms: u128,
+    ) -> Option<ChatSnapshot> {
+        let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms as u64);
+        let mut last: Option<ChatSnapshot> = None;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("rx mutex");
+                let mut drained = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    drained = Some(snapshot);
+                }
+                drained
+            };
+            if let Some(snapshot) = got {
+                last = Some(snapshot);
+            }
+            if let Some(snapshot) = last.clone()
+                && probe(&snapshot)
+            {
+                return Some(snapshot);
+            }
+            if std::time::Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The panel's bounded poll: drive the refresh op and pump until
+    /// `want` running rows render, retrying window by window.
+    #[cfg(feature = "live-e2e")]
+    fn poll_running_rows(
+        rx: &Arc<Mutex<mpsc::Receiver<ChatSnapshot>>>,
+        engine: &ChatEngine,
+        want: usize,
+        budget_ms: u128,
+    ) -> ChatSnapshot {
+        let deadline = std::time::Instant::now() + Duration::from_millis(budget_ms as u64);
+        loop {
+            engine.refresh_processes();
+            if let Some(shown) = try_chat_snapshot(
+                rx,
+                |s| s.processes.iter().filter(|p| p.status == "running").count() >= want,
+                5_000,
+            ) {
+                return shown;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no {want} running panel rows within {budget_ms}ms of polls"
+            );
+        }
+    }
+
     // ── processes panel (E1.3) ─────────────────────────────────────────────
 
     /// Serializes the fixture-ops-log tests: FIXTURE_OPS is a process-wide
