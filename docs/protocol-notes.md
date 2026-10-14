@@ -2887,3 +2887,73 @@ gateway `~/.hermes/hermes-agent`) and the reference dashboard TS
   ALPHABETICALLY (serde_json BTreeMap without preserve_order) —
   `{"author":"desktop","body":…}` is the real wire shape; the E2.1 rest
   client and the E2.5 fixture record byte-identical bodies.
+
+## E2 integration pass (E2.6 — live-dashboard facts, 2026-10-14)
+
+Executed against the dedicated loopback dashboard (`hermes dashboard
+--isolated --port 9219 --host 127.0.0.1`, token mode, gate down) through
+the hostnet runner (`container/run.sh hostnet env LIVE_GW_URL=…`), the
+E1.5 shape. Engine-level legs: `crates/hermes-app/src/cron.rs` +
+`crates/hermes-app/src/kanban.rs` (`#[cfg(feature = "live-e2e")]`, env
+`LIVE_GW_URL`). All live probes below were hand-written web-socket probes
+against the same dashboard; every probe/leg touches only leg-local
+scratch state (`e26-live-*` board slugs / job names), hard-deleted at
+teardown.
+
+- **Gateway tail registrations lapse on events-idle; delete-closes only
+  reach FRESH dials.** Probed: a WS subscriber that had received events
+  seconds ago stops receiving close notifications once its events-idle
+  window grows (10 s idle → missed; a 2 s-old dial → got it), while
+  EVENT delivery on such an aged socket persists (arrivals verified
+  after 25 s idle). Client-side pings do NOT keep the registration (a
+  pinging client ponged every 15 s still missed the delete-close).
+  Consequence: a long-lived tail becomes a zombie `Live` — no
+  1008-policy close, no reconcile, and the backstop poll is gated off
+  while Live — so the board view silently never updates again. Desktop
+  delta (mobile re-tails on lifecycle resumes and never sits open this
+  long): the tail RE-SUBSCRIBES every `TAIL_REFRESH_SECS = 30` while
+  Connected (`crates/hermes-app/src/kanban_events.rs`): abort + re-dial
+  the same board+cursor, status intentionally never leaves Connected
+  (the chip never flickers), and the dial replays missed events.
+- **Dialing a deleted/nonexistent board answers 101 → immediate close
+  1008** (`op=8`, `0x03F0`) — NOT an HTTP handshake error — so the
+  periodic refresh of a died board lands deterministically in
+  BoardUnavailable → the engine's 1008 reconcile (boards re-read →
+  fallback) exactly as the fixture smoke models (`canned 1008`). The
+  board DELETE close to a still-fresh subscriber also carries 1008.
+- **The dial replays missed events as ONE batched `{cursor, events}`
+  envelope from `since`** (probe: 3 task creates before the dial → a
+  single frame carrying cursor=3, events=3) — reconnect/refresh is
+  lossless, matching the mobile reconnect-cursor contract.
+- **The sync chip could go stale between flushes** (live-leg finding,
+  invisible to the fixture smoke: canned events always forced their own
+  flushes): tail statuses arrive with no other engine work on a quiet
+  board, and `handle_tail_status` previously marked dirty only on the
+  BoardUnavailable arm. Fix: every tail-status transition marks dirty
+  (`crates/hermes-app/src/kanban.rs`); the reconcile keeps its own dirty
+  marks.
+- **Kanban task create defaults to status `ready`, NOT `todo`** (probe on
+  a scratch board; the default-status field is not pinned by any fixture
+  the desktop reads). Live board lanes: triage, todo, scheduled, ready,
+  running, blocked, review, done. The kanban live leg therefore asserts
+  the plugin-created statuses verbatim instead of a hard-coded lane.
+- **Board create/delete and task create have no typed proto client
+  (E2.1 scope)** — the leg drives them via a scripted curl helper
+  (`POST/DELETE api/plugins/kanban/boards`, `POST
+  api/plugins/kanban/tasks?board=<slug>`); delete answers
+  `{result: {slug, action: "deleted", new_path: ""}, current: …}`.
+- **The cron jobs list has no window caps** (no pagination on
+  `api/cron/jobs`; every REST cron write broadcasts `cron.changed`), so
+  the cron live leg may assert absolute row counts — unlike the sessions
+  leg's page-cap discipline (E1.5).
+- **Live-leg diagnostics**: `LIVE_TAIL_DEBUG=1` turns on env-gated stderr
+  traces in the events client (credential LENGTH only, dial URL path,
+  close codes, refreshes — never tokens/headers; the house
+  secret-free-logging rule holds). A failed live leg leaves its scratch
+  board/jobs behind — clean up by hand (`DELETE …/boards/{slug}?delete=true`)
+  before re-running.
+- **Live-leg discipline for this card**: re-list/re-fetch deltas are
+  asserted RELATIVELY on cron (every cron REST write broadcasts) and
+  exactly-once on kanban (debounced reload); engine-level E2E first,
+  fixture smokes carry the QML wiring (cronsomke 40 / kanbansmoke 58);
+  see the review handoff for the honest gaps.
