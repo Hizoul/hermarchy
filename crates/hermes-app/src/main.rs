@@ -7,7 +7,9 @@
 
 mod connect;
 mod qobjects;
+mod shell;
 mod shortcuts;
+mod theme;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;

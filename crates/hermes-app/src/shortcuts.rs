@@ -52,6 +52,9 @@ pub mod qt {
     pub const MOD_CTRL: i32 = 0x0400_0000;
     pub const MOD_ALT: i32 = 0x0800_0000;
     pub const MOD_META: i32 = 0x1000_0000;
+    /// Keypad bit — deliberately NOT in RELEVANT_MODS so numpad Enter/digits
+    /// still match their normal-code entries; only tests pin that behaviour.
+    #[cfg(test)]
     pub const MOD_KEYPAD: i32 = 0x2000_0000;
     /// The four modifiers strict combos may forbid; keypad deliberately
     /// excluded so numpad Enter/digits match their normal-code entries.
@@ -67,6 +70,10 @@ pub mod qt {
     pub const KEY_ENTER: i32 = 0x0100_0005;
     pub const KEY_UP: i32 = 0x0100_0013;
     pub const KEY_DOWN: i32 = 0x0100_0015;
+    /// Unbound key for the test-only "nothing claims this" cases (function
+    /// keys are unbound in the MVP registry).
+    #[cfg(test)]
+    pub const KEY_F5: i32 = 0x0100_0034;
     /// ASCII-range keys share their character codes in Qt::Key.
     pub const KEY_QUESTION: i32 = 0x3f;
     pub const fn key_ascii(c: u8) -> i32 {
@@ -349,7 +356,7 @@ pub fn fuzzy_filter(current_screen: &str, query: &str) -> Vec<&'static ShortcutA
 fn fuzzy_over(action: &ShortcutAction, query: &str) -> Option<i32> {
     let label = fuzzy_match(action.label, query);
     let id = fuzzy_match(action.id, query);
-    label.into_iter().chain(id.into_iter()).max()
+    label.into_iter().chain(id).max()
 }
 
 /// Case-insensitive subsequence match with a small deterministic score:

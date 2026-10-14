@@ -22,6 +22,6 @@ fn main() {
                 "qml/EmptyState.qml",
             ]),
     )
-    .files(["src/qobjects.rs"])
+    .files(["src/qobjects.rs", "src/theme.rs"])
     .build();
 }
