@@ -4514,4 +4514,291 @@ mod tests {
         );
         rt.block_on(server.verify());
     }
+
+    // ── E2.6 live leg (feature `live-e2e`, env LIVE_GW_URL) ─────────────
+    //
+    // The integration-card leg against a REAL dashboard: the editor's
+    // create/update/blueprint paths ride real POST/PUT round-trips, an
+    // EXTERNAL change (a second, separately-minted REST client pausing the
+    // seeded job) drives `cron.changed` → the silent re-list, and cleanup
+    // deletes every seeded job through the engine's confirm-gated delete.
+    // Every REST write also broadcasts `cron.changed`, so re-list counters
+    // are asserted RELATIVELY (captured before, grown after) — the
+    // coalescing rule itself is wiremock-proven. The trigger quick action
+    // is deliberately NOT fired live (it starts a real agent turn on the
+    // operator's machine); its wire shape stays wiremock-covered.
+    #[cfg(feature = "live-e2e")]
+    fn live_spa_credential(endpoint: ServerEndpoint) -> Box<dyn CredentialSource> {
+        Box::new(CallbackSource::new(move |_generation| {
+            let endpoint = endpoint.clone();
+            Box::pin(async move {
+                let rest = RestClient::builder(endpoint)
+                    .build()
+                    .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+                let token = rest
+                    .refresh_spa_token()
+                    .await
+                    .map_err(credential_error_from_rest)?;
+                Ok(Credential {
+                    param: WsAuthParam::Token,
+                    value: token,
+                })
+            })
+        }))
+    }
+
+    #[cfg(feature = "live-e2e")]
+    fn live_gated_base_url() -> Option<(String, ServerEndpoint)> {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!(
+                    "SKIPPED: set LIVE_GW_URL (isolated dashboard BASE url) to run the live \
+                     cron end-to-end test"
+                );
+                return None;
+            }
+        };
+        let endpoint = ServerEndpoint::parse(&base_url).expect("LIVE_GW_URL parses");
+        Some((base_url, endpoint))
+    }
+
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_editor_roundtrip_external_changed_and_cleanup() {
+        let Some((base_url, endpoint)) = live_gated_base_url() else {
+            return;
+        };
+        // A manual runtime for the test's OWN external REST calls (the
+        // engine owns its runtime; a tokio test context is illegal next to
+        // it — sessions/logs/cron rule).
+        let rt = tokio::runtime::Runtime::new().expect("external-call runtime");
+        let tag = format!("e26-live-{}", std::process::id());
+        // Token profile at the live base URL: the REST side SPA-mints first
+        // (the seeded stored token is a fallback only), the WS side rides
+        // the per-generation live mint.
+        let root = seed_mock_profile(&tag, "stored-fallback", &base_url);
+        let engine = CronEngine::with_config(CronEngineConfig {
+            profiles_dir: Some(root),
+            ws_config: Some(WsConfig::new(base_url.clone())),
+            credential: Some(live_spa_credential(endpoint.clone())),
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        let landed = wait_snapshot(&rx, |s| s.refresh_seq >= 1 && !s.loading, 30_000);
+        assert_eq!(landed.error, "", "the live list landed without error");
+        let ids_before: std::collections::HashSet<String> =
+            landed.rows.iter().map(|r| r.id.clone()).collect();
+        let baseline_other = landed
+            .rows
+            .iter()
+            .filter(|r| !r.name.starts_with(&tag))
+            .count();
+
+        // A separate, independently-minted REST client drives the EXTERNAL
+        // changes below (engine → its own transports; external → this one).
+        let mint_token = |rt: &tokio::runtime::Runtime| {
+            let minter = RestClient::builder(endpoint.clone())
+                .build()
+                .expect("minter");
+            rt.block_on(async { minter.refresh_spa_token().await.expect("SPA mint") })
+        };
+        let external = RestClient::builder(endpoint.clone())
+            .auth_mode(AuthMode::Token {
+                token: mint_token(&rt),
+            })
+            .build()
+            .expect("external client");
+
+        // 1) Editor CREATE through the real POST.
+        let job_name = format!("{tag}-create");
+        engine.open_editor_new();
+        wait_snapshot(
+            &rx,
+            |s| s.editor.as_ref().is_some_and(|e| e.is_open && !e.loading),
+            30_000,
+        );
+        engine.set_editor_field("name", &job_name);
+        // Far in the future so the seeded job never fires during the leg.
+        engine.set_editor_field("schedule", "0 5 1 1 *");
+        engine.set_editor_field("prompt", "e26 live leg: no-op prompt");
+        engine.save_editor();
+        let after_create = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor.is_none()
+                    && s.error.is_empty()
+                    && s.rows
+                        .iter()
+                        .any(|r| r.name == job_name && !ids_before.contains(&r.id))
+            },
+            30_000,
+        );
+        assert_eq!(after_create.error, "");
+        let row = after_create
+            .rows
+            .iter()
+            .find(|r| r.name == job_name)
+            .expect("created job renders");
+        assert_eq!(row.badge, "Scheduled", "a fresh scheduled job is ACTIVE");
+        assert!(row.can_pause && !row.can_resume);
+        let job_id = row.id.clone();
+
+        // 2) Re-open shows the SAVED shape (the GET round-trip).
+        engine.open_editor_edit(&job_id);
+        let reopened = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && !e.loading && e.job_id == job_id)
+            },
+            30_000,
+        );
+        let editor = reopened.editor.as_ref().expect("editor open");
+        assert_eq!(editor.name, job_name, "saved name round-trips");
+        assert_eq!(editor.schedule, "0 5 1 1 *", "saved schedule round-trips");
+        assert!(editor.prompt.contains("e26 live leg"));
+
+        // 3) Editor UPDATE through the real PUT; re-open proves it stuck.
+        engine.set_editor_field("schedule", "30 6 1 1 *");
+        engine.save_editor();
+        wait_snapshot(&rx, |s| s.editor.is_none(), 30_000);
+        engine.open_editor_edit(&job_id);
+        let re2 = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && !e.loading && e.schedule == "30 6 1 1 *")
+            },
+            30_000,
+        );
+        assert_eq!(
+            re2.editor.as_ref().expect("editor re-open").schedule,
+            "30 6 1 1 *",
+            "the updated schedule persisted server-side"
+        );
+        engine.close_editor();
+
+        // 4) Blueprint instantiate through the real POST.
+        engine.open_editor_new();
+        let editor_new = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && !e.loading && !e.blueprint_keys.is_empty())
+            },
+            30_000,
+        );
+        let editor = editor_new.editor.as_ref().expect("editor open");
+        assert!(
+            editor.blueprint_keys.iter().any(|k| k == "morning-brief"),
+            "the live dashboard ships the morning-brief blueprint"
+        );
+        engine.select_blueprint(Some("morning-brief".to_owned()));
+        let selected = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor.as_ref().is_some_and(|e| {
+                    e.selected_blueprint_key == "morning-brief" && !e.slot_names.is_empty()
+                })
+            },
+            30_000,
+        );
+        let editor = selected.editor.as_ref().expect("blueprint selected");
+        for (i, slot) in editor.slot_names.iter().enumerate() {
+            let value = if slot == "time" {
+                "20:00".to_owned()
+            } else {
+                editor.slot_options[i]
+                    .split('\n')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            };
+            engine.set_blueprint_value(slot, &value);
+        }
+        engine.save_editor();
+        let bp_after = wait_snapshot(
+            &rx,
+            |s| s.editor.is_none() && s.rows.iter().any(|r| !ids_before.contains(&r.id)),
+            40_000,
+        );
+        assert_eq!(bp_after.error, "", "the instantiate save surfaced no error");
+        let bp_id = bp_after
+            .rows
+            .iter()
+            .find(|r| !ids_before.contains(&r.id))
+            .expect("the instantiated job renders")
+            .id
+            .clone();
+
+        // 5) EXTERNAL change (a separate REST client pauses the seeded job)
+        // → the gateway broadcasts cron.changed → the SILENT re-list (no
+        // loader, rows update in place). The engine is quiet between legs:
+        // sequence and rows come from the snapshot the instantiate leg
+        // already delivered (wait_snapshot accepts only NEW snapshots — an
+        // idle engine delivers none).
+        let seq_before = bp_after.refresh_seq;
+        rt.block_on(async { external.pause_cron_job(&job_id).await })
+            .expect("external pause");
+        let paused = wait_snapshot(
+            &rx,
+            |s| {
+                s.refresh_seq > seq_before
+                    && !s.loading
+                    && s.rows
+                        .iter()
+                        .any(|r| r.id == job_id && r.badge == "Paused" && r.can_resume)
+            },
+            30_000,
+        );
+        assert_eq!(paused.error, "");
+        assert_eq!(
+            paused.action_error, "",
+            "the changed push never surfaces as an action error"
+        );
+
+        // 6) CLEANUP through the engine's confirm-gated delete; the store
+        // must end with exactly the baseline set (no e26 residue). The last
+        // delete's re-list is the final list — the follow-up cron.changed
+        // silent re-lists carry the identical set.
+        let mut after_last = None;
+        for id in [&bp_id, &job_id] {
+            engine.request_delete(id);
+            engine.confirm_delete();
+            after_last = Some(wait_snapshot(
+                &rx,
+                |s| !s.rows.iter().any(|r| r.id == *id),
+                30_000,
+            ));
+        }
+        let final_snap = after_last.expect("the last delete re-listed");
+        assert_eq!(
+            final_snap
+                .rows
+                .iter()
+                .filter(|r| r.name.starts_with(&tag))
+                .count(),
+            0,
+            "no seeded row survives cleanup"
+        );
+        let leftover = rt
+            .block_on(async { external.get_cron_jobs().await })
+            .expect("final jobs read")
+            .iter()
+            .filter(|j| j.name.starts_with(&tag))
+            .map(|j| j.id.clone())
+            .collect::<Vec<String>>();
+        assert!(
+            leftover.is_empty(),
+            "the server store held seeded jobs after cleanup: {leftover:?}"
+        );
+        // Exactly the baseline set remains (cap-unaware: the cron list has
+        // no window caps).
+        assert_eq!(final_snap.rows.len(), baseline_other);
+    }
 }

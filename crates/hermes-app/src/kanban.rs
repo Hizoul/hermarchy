@@ -3629,4 +3629,550 @@ mod tests {
                 && view.block_question.is_empty()
         );
     }
+
+    // ── E2.6 live leg (feature `live-e2e`, env LIVE_GW_URL) ─────────────
+    //
+    // The integration-card leg against a REAL dashboard, ISOLATED on a
+    // dedicated scratch board: the runbook creates the board + seed tasks
+    // over the plugin's scripted-curl surface (board create/delete and task
+    // create have no typed client yet — E2.1 scope), drives the board view
+    // + events tail + the external-transition exactly-one-reload assert +
+    // the blocked-question → answer → unblock flow through the ENGINE's
+    // real REST, then hard-deletes the board (which also lands the live
+    // 1008 → reconcile cleanup path). The board slug and both task ids are
+    // leg-local; nothing outside the scratch board is ever mutated.
+    #[cfg(feature = "live-e2e")]
+    fn live_seed_profile(tag: &str, token: &str, base_url: &str) -> std::path::PathBuf {
+        let root = std::env::temp_dir().join(format!("hermes-kanban-{tag}-live"));
+        // The override dir pre-exists; the store contract expects that.
+        std::fs::create_dir_all(&root).expect("profiles dir");
+        let port = base_url
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u16>().ok())
+            .expect("live port");
+        let store = ProfileStore::open(&root).expect("open seed profiles");
+        store
+            .upsert(
+                hermes_store::ConnectionProfile {
+                    id: format!("p-{tag}"),
+                    name: "e26-live".to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    base_url: base_url.to_owned(),
+                    auth_mode: ProfileAuthMode::Token,
+                },
+                Some(ProfileSecrets {
+                    token: Some(token.to_owned()),
+                    session_cookie: None,
+                }),
+            )
+            .expect("seed profile");
+        store
+            .set_selected(Some(format!("p-{tag}").as_str()))
+            .expect("select");
+        drop(store);
+        root
+    }
+
+    /// The scripted-curl surface (the card's seed/cleanup channel — board
+    /// create/delete + task create are plugin routes without typed clients).
+    /// Returns (curl_exit, body). curl's exit code is the transport verdict;
+    /// the HTTP payload verdict belongs to the CALLER's assert on the JSON
+    /// (a dashboard error answers `{"detail": ...}`, every success rides a
+    /// typed shape the caller already pins).
+    #[cfg(feature = "live-e2e")]
+    fn live_curl(
+        base: &str,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Option<&str>,
+    ) -> (i32, String) {
+        use std::process::{Command, Stdio};
+        let mut args: Vec<String> = vec![
+            "-s".into(),
+            "-S".into(),
+            "-X".into(),
+            method.into(),
+            format!("{base}/{path}"),
+            "-H".into(),
+            format!("Authorization: Bearer {token}"),
+        ];
+        if body.is_some() {
+            args.push("-H".into());
+            args.push("Content-Type: application/json".into());
+        }
+        if let Some(body) = body {
+            args.push("-d".into());
+            args.push(body.to_owned());
+        }
+        let out = Command::new("curl")
+            .args(&args)
+            .stdin(Stdio::null())
+            .output()
+            .expect("curl spawn");
+        (
+            out.status.code().unwrap_or(-1),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+        )
+    }
+
+    #[cfg(feature = "live-e2e")]
+    fn live_curl_json(
+        base: &str,
+        method: &str,
+        path: &str,
+        token: &str,
+        body: Option<&str>,
+    ) -> serde_json::Value {
+        let (code, out) = live_curl(base, method, path, token, body);
+        assert!(
+            code == 0,
+            "curl {method} {path} transport failed ({code}): {out}"
+        );
+        let parsed: serde_json::Value = serde_json::from_str(&out)
+            .unwrap_or_else(|e| panic!("curl {method} {path} → non-JSON: {out:?} ({e})"));
+        assert!(
+            parsed.get("detail").is_none(),
+            "curl {method} {path} refused: {out}"
+        );
+        parsed
+    }
+
+    #[cfg(feature = "live-e2e")]
+    fn wait_snapshot(
+        rx: &Arc<Mutex<mpsc::Receiver<KanbanSnapshot>>>,
+        probe: impl Fn(&KanbanSnapshot) -> bool,
+        limit_ms: u64,
+    ) -> KanbanSnapshot {
+        let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms);
+        let mut last = None;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("kanban receiver poisoned");
+                let mut got = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    got = Some(snapshot);
+                }
+                got
+            };
+            if let Some(snapshot) = got {
+                last = Some(snapshot);
+            }
+            if let Some(snapshot) = last.clone()
+                && probe(&snapshot)
+            {
+                return snapshot;
+            }
+            if std::time::Instant::now() >= deadline {
+                // None — never a stale snapshot: the probe pass is the ONLY
+                // acceptance; the deadline turns into the caller's expect.
+                panic!(
+                    "live kanban wait timed out; last status: {:?}",
+                    last.as_ref().map(|s| (
+                        s.sync_status,
+                        &s.error,
+                        s.selected_board_id.clone(),
+                        s.refresh_seq,
+                        &s.tail_state
+                    ))
+                );
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// Settle loop starting from a KNOWN delivered snapshot (the receiver
+    /// is drained by the previous wait — a quiet engine sends nothing): wait
+    /// for at least one snapshot with `refresh_seq > from_seq`, then until
+    /// it is stable for `stable_ms` (the tail's debounced reloads drained).
+    #[cfg(feature = "live-e2e")]
+    fn wait_settled(
+        rx: &Arc<Mutex<mpsc::Receiver<KanbanSnapshot>>>,
+        from_seq: u64,
+        stable_ms: u64,
+    ) -> KanbanSnapshot {
+        let deadline = std::time::Instant::now() + Duration::from_millis(90_000);
+        let mut last_seq: Option<u64> = None;
+        let mut last_snapshot: Option<KanbanSnapshot> = None;
+        let mut stable_since: Option<std::time::Instant> = None;
+        let mut landed = false;
+        loop {
+            let got = {
+                let guard = rx.lock().expect("kanban receiver poisoned");
+                let mut got = None;
+                while let Ok(snapshot) = guard.try_recv() {
+                    got = Some(snapshot);
+                }
+                got
+            };
+            if let Some(snapshot) = got {
+                if !landed && snapshot.refresh_seq > from_seq {
+                    landed = true;
+                }
+                if Some(snapshot.refresh_seq) != last_seq {
+                    last_seq = Some(snapshot.refresh_seq);
+                    stable_since = None;
+                }
+                last_snapshot = Some(snapshot);
+            }
+            if landed {
+                match stable_since {
+                    Some(at) => {
+                        if at.elapsed() >= Duration::from_millis(stable_ms) {
+                            return last_snapshot.expect("a settled snapshot");
+                        }
+                    }
+                    None => stable_since = Some(std::time::Instant::now()),
+                }
+            }
+            if std::time::Instant::now() >= deadline {
+                panic!(
+                    "the tail never settled past seq {from_seq} within 90s; last: {:?}",
+                    last_snapshot
+                        .as_ref()
+                        .map(|s| (s.refresh_seq, &s.tail_state))
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_board_tail_patch_answer_unblock_and_teardown() {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!(
+                    "SKIPPED: set LIVE_GW_URL (isolated dashboard BASE url) to run the live \
+                     kanban end-to-end test"
+                );
+                return;
+            }
+        };
+        let rt = tokio::runtime::Runtime::new().expect("external-call runtime");
+        let endpoint = ServerEndpoint::parse(&base_url).expect("LIVE_GW_URL parses");
+        let minter = RestClient::builder(endpoint.clone())
+            .build()
+            .expect("minter");
+        let token = rt.block_on(async { minter.refresh_spa_token().await.expect("SPA mint") });
+        let raw = RestClient::builder(endpoint)
+            .auth_mode(AuthMode::Token {
+                token: token.clone(),
+            })
+            .build()
+            .expect("raw client");
+
+        // ── seed: scratch board + two tasks (scripted curl surface) ──
+        let slug = format!("e26-live-{}", std::process::id());
+        let seeded = live_curl_json(
+            &base_url,
+            "POST",
+            "api/plugins/kanban/boards",
+            &token,
+            Some(&format!("{{\"slug\": \"{slug}\"}}")),
+        );
+        assert_eq!(seeded["board"]["slug"], slug.as_str(), "board created");
+        let seed_task = |title: &str| {
+            let created = live_curl_json(
+                &base_url,
+                "POST",
+                &format!("api/plugins/kanban/tasks?board={slug}"),
+                &token,
+                Some(&format!(
+                    "{{\"title\": \"{title}\", \"body\": \"e26 \
+                 live leg seed task\"}}"
+                )),
+            );
+            let id = created["task"]["id"]
+                .as_str()
+                .expect("task id in create response")
+                .to_owned();
+            (
+                id,
+                created["task"]["status"].as_str().unwrap_or("").to_owned(),
+            )
+        };
+        let (id_a, status_a) = seed_task("e26 seed external transition");
+        let (id_b, status_b) = seed_task("e26 seed answer flow");
+        eprintln!("live kanban seed: board={slug} a={id_a} b={id_b}");
+
+        // ── the engine, activated like the shipping screen with REAL
+        //    credentials on BOTH transports (no test seams) ──
+        let profiles_root =
+            live_seed_profile(&format!("e26-{}", std::process::id()), &token, &base_url);
+        let engine = KanbanEngine::with_config(KanbanEngineConfig {
+            profiles_dir: Some(profiles_root),
+            ..KanbanEngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        wait_snapshot(
+            &rx,
+            |s| !s.board_ids.is_empty() && !s.loading && s.error.is_empty(),
+            30_000,
+        );
+        engine.select_board(&slug);
+        // The select_board reload and the tail's re-subscribe are two
+        // transitions: the reload's first snapshot can still carry the OLD
+        // board's tail_state (the previous connection only dies with the
+        // new handshake). Accept the board only once the tail's Connected
+        // flush names the scratch board — that flush re-carries the fresh
+        // reload view, so the board asserts below ride it unchanged.
+        let live = wait_snapshot(
+            &rx,
+            |s| {
+                s.selected_board_id == slug
+                    && !s.loading
+                    && s.sync_status == "Live"
+                    && s.tail_state.contains(&format!("b={slug}"))
+            },
+            30_000,
+        );
+        eprintln!("live kanban tail: {}", live.tail_state);
+        assert!(
+            live.tail_state.contains(&format!("b={slug}")) && live.tail_state.contains("since="),
+            "the events tail is subscribed to the scratch board: {}",
+            live.tail_state
+        );
+        // The Live flush IS the settled first board view (fresh, just
+        // delivered); the tail has drained nothing else since.
+        let snapshot = live;
+        assert!(
+            snapshot.board.cards.iter().any(|c| c.id == id_a)
+                && snapshot.board.cards.iter().any(|c| c.id == id_b),
+            "both seeded cards render in the real board snapshot"
+        );
+        // A seeded card's lane = the status the plugin reported at create.
+        // Probed live: a fresh task defaults to `ready`, NOT `todo` (lanes:
+        // triage/todo/scheduled/ready/running/blocked/review/done), so the
+        // leg asserts the reported status instead of a hard-coded lane.
+        for (id, status) in [
+            (id_a.as_str(), status_a.as_str()),
+            (id_b.as_str(), status_b.as_str()),
+        ] {
+            let card = snapshot
+                .board
+                .cards
+                .iter()
+                .find(|c| c.id == id)
+                .unwrap_or_else(|| panic!("card {id} renders"));
+            assert_eq!(
+                card.status.to_lowercase(),
+                status,
+                "rendered status matches the create response"
+            );
+            assert!(
+                snapshot
+                    .board
+                    .columns
+                    .iter()
+                    .any(|c| c.name.to_lowercase() == status),
+                "the default lane {status} renders on the live board"
+            );
+        }
+
+        // ── EXTERNAL transition → EXACTLY ONE debounced re-fetch ──
+        rt.block_on(async {
+            raw.update_kanban_task(
+                &id_a,
+                Some(&slug),
+                &hermes_proto::rest::UpdateTaskBody {
+                    priority: Some(3),
+                    ..hermes_proto::rest::UpdateTaskBody::default()
+                },
+            )
+            .await
+        })
+        .expect("external priority patch");
+        let after_patch = wait_settled(&rx, snapshot.refresh_seq, 1_500);
+        assert_eq!(
+            after_patch.refresh_seq,
+            snapshot.refresh_seq + 1,
+            "one external event batch → exactly ONE debounced board re-fetch"
+        );
+        assert_eq!(after_patch.sync_status, "Live", "the tail stays Live");
+
+        // ── blocked question → answer → unblock, through the engine ──
+        rt.block_on(async {
+            raw.update_kanban_task(
+                &id_b,
+                Some(&slug),
+                &hermes_proto::rest::UpdateTaskBody {
+                    status: Some("ready".to_owned()),
+                    ..hermes_proto::rest::UpdateTaskBody::default()
+                },
+            )
+            .await
+        })
+        .expect("external ready patch");
+        let after_ready = wait_settled(&rx, after_patch.refresh_seq, 400);
+        rt.block_on(async {
+            raw.update_kanban_task(
+                &id_b,
+                Some(&slug),
+                &hermes_proto::rest::UpdateTaskBody {
+                    status: Some("blocked".to_owned()),
+                    block_reason: Some("E26 live: what is 2+2?".to_owned()),
+                    ..hermes_proto::rest::UpdateTaskBody::default()
+                },
+            )
+            .await
+        })
+        .expect("external block patch");
+        let after_block = wait_settled(&rx, after_ready.refresh_seq, 400);
+        engine.open_task(&id_b);
+        let detail = wait_snapshot(
+            &rx,
+            |s| {
+                s.detail_open
+                    && s.detail_task_id == id_b
+                    && !s.detail_busy
+                    && s.detail_error.is_empty()
+            },
+            30_000,
+        );
+        assert_eq!(detail.detail_status, "blocked");
+        assert!(
+            detail.detail_question.contains("what is 2+2?"),
+            "the block_reason lead shows the human question: {:?}",
+            detail.detail_question
+        );
+        assert!(
+            detail
+                .detail_actions
+                .iter()
+                .any(|a| matches!(a, KanbanTaskAction::Unblock)),
+            "blocked detail offers Unblock per the gate table"
+        );
+        let seq_before_answer = detail.refresh_seq;
+        engine.apply_answer("e26 live answer: it is 4");
+        let answered = wait_snapshot(
+            &rx,
+            |s| {
+                s.detail_open
+                    && s.detail_task_id == id_b
+                    && s.detail_status == "ready"
+                    && !s.detail_busy
+            },
+            30_000,
+        );
+        assert!(
+            answered
+                .detail_comments
+                .iter()
+                .any(|c| c.body.contains("it is 4")),
+            "the answer comment landed in the re-fetched detail"
+        );
+        let after_answer = wait_settled(
+            &rx,
+            answered.refresh_seq.max(after_block.refresh_seq),
+            1_500,
+        );
+        assert!(
+            after_answer.refresh_seq > seq_before_answer,
+            "the unblock re-snapshots the board"
+        );
+        let card = after_answer
+            .board
+            .cards
+            .iter()
+            .find(|c| c.id == id_b)
+            .expect("the answer card stays visible");
+        assert_eq!(
+            card.status.to_lowercase(),
+            "ready",
+            "the card sits in ready"
+        );
+
+        // ── comment-only op on the OTHER card: the detail gains it ──
+        engine.open_task(&id_a);
+        wait_snapshot(
+            &rx,
+            |s| s.detail_open && s.detail_task_id == id_a && !s.detail_busy,
+            30_000,
+        );
+        engine.submit_comment("e26 live note on the external card");
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.detail_open
+                    && s.detail_comments
+                        .iter()
+                        .any(|c| c.body.contains("live note on the external card"))
+            },
+            30_000,
+        );
+        engine.fetch_task_log();
+        let logged = wait_snapshot(
+            &rx,
+            |s| {
+                s.detail_log_state.contains("exists=false")
+                    || s.detail_log_state.contains("exists=true")
+            },
+            15_000,
+        );
+        assert!(
+            logged.detail_log_state.contains("exists=false"),
+            "a card with no worker log shows the empty-state tail: {}",
+            logged.detail_log_state
+        );
+        engine.close_detail();
+
+        // ── cleanup: delete the tasks, then HARD-DELETE the board ──
+        rt.block_on(async {
+            raw.update_kanban_task(
+                &id_a,
+                Some(&slug),
+                &hermes_proto::rest::UpdateTaskBody {
+                    status: Some("archived".to_owned()),
+                    ..hermes_proto::rest::UpdateTaskBody::default()
+                },
+            )
+            .await
+        })
+        .ok(); // best-effort pre-delete tidy (archived hides from lanes)
+        let removed_board = live_curl_json(
+            &base_url,
+            "DELETE",
+            &format!("api/plugins/kanban/boards/{slug}?delete=true"),
+            &token,
+            None,
+        );
+        assert_eq!(
+            removed_board["result"]["action"], "deleted",
+            "board hard-deleted"
+        );
+        // The deletion 1008s the tail → BoardUnavailable → the reconcile
+        // re-reads the boards list → the gone board falls back to another
+        // one; the engine must end up on a DIFFERENT board without an
+        // auth-stale surface. (Live proof of the 1008 cleanup leg.)
+        let recovered = wait_snapshot(
+            &rx,
+            |s| s.selected_board_id != slug && !s.selected_board_id.is_empty(),
+            60_000,
+        );
+        assert!(
+            recovered.sync_status != "BoardUnavailable",
+            "the engine reconciled onto another board: {} ({})",
+            recovered.selected_board_id,
+            recovered.sync_status
+        );
+        let boards_after = rt
+            .block_on(async { raw.get_kanban_boards(false).await })
+            .expect("boards re-read");
+        let listed = boards_after
+            .boards
+            .unwrap_or_default()
+            .iter()
+            .any(|b| b.id == slug);
+        assert!(!listed, "the scratch board is gone from the boards list");
+        // The seed tasks died WITH the board — no residue anywhere.
+        eprintln!(
+            "live kanban teardown ok: board deleted, engine reconciled to {}",
+            recovered.selected_board_id
+        );
+    }
 }
