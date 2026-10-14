@@ -28,6 +28,13 @@ ApplicationWindow {
         id: shell
     }
 
+    // Card T8 chat bridge: ONE instance for the whole app (owned here, not
+    // per page) — the transcript + engine survive screen switches; the chat
+    // page plus the chatsmoke driver both bind to it.
+    Chat {
+        id: chat
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -35,7 +42,10 @@ ApplicationWindow {
         interval: 33
         running: true
         repeat: true
-        onTriggered: app.pumpEvents()
+        onTriggered: {
+            app.pumpEvents()
+            chat.pumpChats()
+        }
     }
 
     // Card-T10 theme watcher: re-stat the Omarchy state files every 2 s and
@@ -87,7 +97,7 @@ ApplicationWindow {
 
             Component {
                 id: chatPage
-                ChatPlaceholder {}
+                ChatScreen {}
             }
             Component {
                 id: connectPage
