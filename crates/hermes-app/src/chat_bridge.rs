@@ -80,6 +80,59 @@ pub mod qobject {
             READ,
             NOTIFY = chat_changed
         )]
+        // ── processes panel (E1.3): the panel's OWN parallel set — separate
+        // from the transcript row* vectors (locked architecture; the two
+        // lists can never collide). All notify through the shared
+        // chat_changed pump. proc_scoped is "1"/"0" per row (no bool list).
+        #[qproperty(
+            QStringList,
+            proc_ids,
+            cxx_name = "procIds",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            QStringList,
+            proc_titles,
+            cxx_name = "procTitles",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            QStringList,
+            proc_statuses,
+            cxx_name = "procStatuses",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            QStringList,
+            proc_details,
+            cxx_name = "procDetails",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            QStringList,
+            proc_tails,
+            cxx_name = "procTails",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            QStringList,
+            proc_scoped,
+            cxx_name = "procScoped",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            i32,
+            proc_running_count,
+            cxx_name = "procRunningCount",
+            READ,
+            NOTIFY = chat_changed
+        )]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
         type Chat = super::ChatRust;
@@ -144,6 +197,34 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "finishChatsmoke"]
         fn finish_chatsmoke(self: Pin<&mut Self>, failed: bool, report: &QString);
+
+        // ── processes panel (E1.3) ─────────────────────────────────────────
+
+        /// Panel open / storedId change: pull the active session's
+        /// `process.list` snapshot (explicit + event-driven triggers only —
+        /// no cadence; locked architecture).
+        #[qinvokable]
+        #[cxx_name = "refreshProcesses"]
+        fn refresh_processes(self: Pin<&mut Self>);
+
+        /// Kill one background process (the row's stable process id).
+        #[qinvokable]
+        #[cxx_name = "killProcess"]
+        fn kill_process(self: Pin<&mut Self>, process_id: &QString);
+
+        /// Stop-all — the full `/stop` parity: interrupt + global
+        /// `process.stop` `{}`.
+        #[qinvokable]
+        #[cxx_name = "stopAllProcesses"]
+        fn stop_all_processes(self: Pin<&mut Self>);
+
+        /// --chatsmoke/tests only: the fixture wire log — one
+        /// `<method> <params json>` line per canned process op; the
+        /// offscreen leg's proof of the exact wire shapes. Empty in
+        /// production runs.
+        #[qinvokable]
+        #[cxx_name = "fixtureOps"]
+        fn fixture_ops(self: Pin<&mut Self>) -> QString;
     }
 }
 
@@ -164,6 +245,13 @@ pub struct ChatRust {
     status_label: QString,
     error: QString,
     error_auth_stale: bool,
+    proc_ids: QStringList,
+    proc_titles: QStringList,
+    proc_statuses: QStringList,
+    proc_details: QStringList,
+    proc_tails: QStringList,
+    proc_scoped: QStringList,
+    proc_running_count: i32,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
     engine: ChatEngine,
@@ -193,6 +281,13 @@ impl Default for ChatRust {
             status_label: QString::default(),
             error: QString::default(),
             error_auth_stale: false,
+            proc_ids: QStringList::default(),
+            proc_titles: QStringList::default(),
+            proc_statuses: QStringList::default(),
+            proc_details: QStringList::default(),
+            proc_tails: QStringList::default(),
+            proc_scoped: QStringList::default(),
+            proc_running_count: 0,
             chatsmoke: std::env::args().any(|arg| arg == "--chatsmoke"),
             engine,
             engine_rx,
@@ -237,6 +332,21 @@ impl qobject::Chat {
             rust.status_label = QString::from(snapshot.status_label.as_str());
             rust.error = QString::from(snapshot.error.as_str());
             rust.error_auth_stale = snapshot.error_auth_stale;
+            // Processes panel (E1.3): the panel's own parallel set.
+            rust.proc_ids = qsl(snapshot.processes.iter().map(|p| p.process_id.clone()));
+            rust.proc_titles = qsl(snapshot.processes.iter().map(|p| p.title.clone()));
+            rust.proc_statuses = qsl(snapshot.processes.iter().map(|p| p.status.clone()));
+            rust.proc_details = qsl(snapshot.processes.iter().map(|p| p.detail.clone()));
+            rust.proc_tails = qsl(snapshot.processes.iter().map(|p| p.tail.clone()));
+            rust.proc_scoped = qsl(snapshot.processes.iter().map(|p| {
+                if p.scoped {
+                    "1".to_owned()
+                } else {
+                    "0".to_owned()
+                }
+            }));
+            rust.proc_running_count =
+                i32::try_from(snapshot.proc_running_count).unwrap_or(i32::MAX);
         });
         self.as_mut().chat_changed();
     }
@@ -292,6 +402,36 @@ impl qobject::Chat {
         *CHATSMOKE_REPORT.lock().expect("chatsmoke report poisoned") = report.to_string();
         CHATSMOKE_FAILED.store(failed, Ordering::SeqCst);
         self.as_mut().chatsmoke_finish();
+    }
+
+    // ── processes panel (E1.3) ─────────────────────────────────────────────
+
+    pub fn refresh_processes(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.refresh_processes();
+        self.as_mut().chat_changed();
+    }
+
+    pub fn kill_process(mut self: Pin<&mut Self>, process_id: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .kill_process(&process_id.to_string());
+        self.as_mut().chat_changed();
+    }
+
+    pub fn stop_all_processes(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.stop_all_processes();
+        self.as_mut().chat_changed();
+    }
+
+    pub fn fixture_ops(mut self: Pin<&mut Self>) -> QString {
+        let ops = crate::chat_engine::FIXTURE_OPS
+            .lock()
+            .expect("fixture ops poisoned");
+        let joined = ops.join("\n");
+        drop(ops);
+        self.as_mut().chat_changed();
+        QString::from(joined.as_str())
     }
 
     // ── helper (GUI thread only) ─────────────────────────────────────────

@@ -45,6 +45,11 @@ pub const FONT_SMALL: i32 = 12;
 pub const FONT_DEFAULT: i32 = 14;
 pub const FONT_HEADING: i32 = 20;
 
+/// Monospace family token (E1.3 processes-panel output tails, mobile parity:
+/// the inspection logs render `FontFamily.Monospace`). A fontconfig alias —
+/// resolved per host at render time, so no concrete face is hard-pinned.
+pub const FONT_MONO_FAMILY: &str = "monospace";
+
 /// The modal-scrim veil alpha baked into every preset's scrim token (T6's
 /// scrim behaviour carried over; the color behind is per-preset now).
 const SCRIM_ALPHA: f32 = 0.45;
@@ -371,6 +376,7 @@ pub mod qobject {
         #[qproperty(i32, font_small, cxx_name = "fontSmall", READ, CONSTANT)]
         #[qproperty(i32, font_default, cxx_name = "fontDefault", READ, CONSTANT)]
         #[qproperty(i32, font_heading, cxx_name = "fontHeading", READ, CONSTANT)]
+        #[qproperty(QString, font_mono_family, cxx_name = "fontMonoFamily", READ, CONSTANT)]
         #[qproperty(i32, space_xs, cxx_name = "spaceXs", READ, CONSTANT)]
         #[qproperty(i32, space_sm, cxx_name = "spaceSm", READ, CONSTANT)]
         #[qproperty(i32, space_md, cxx_name = "spaceMd", READ, CONSTANT)]
@@ -490,6 +496,7 @@ pub struct ThemeRust {
     font_small: i32,
     font_default: i32,
     font_heading: i32,
+    font_mono_family: QString,
     space_xs: i32,
     space_sm: i32,
     space_md: i32,
@@ -541,6 +548,7 @@ impl ThemeRust {
             font_small: FONT_SMALL,
             font_default: FONT_DEFAULT,
             font_heading: FONT_HEADING,
+            font_mono_family: QString::from(FONT_MONO_FAMILY),
             space_xs: SPACE_XS,
             space_sm: SPACE_SM,
             space_md: SPACE_MD,
@@ -811,5 +819,6 @@ mod tests {
         assert_eq!(theme.theme_source.to_string(), "default");
         assert_eq!(theme.space_md, SPACE_MD);
         assert_eq!(theme.font_default, FONT_DEFAULT);
+        assert_eq!(theme.font_mono_family.to_string(), FONT_MONO_FAMILY);
     }
 }

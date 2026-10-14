@@ -30,9 +30,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use hermes_proto::jsonrpc2::EventEnvelope;
+use hermes_proto::methods::{PROCESS_KILL, PROCESS_LIST, PROCESS_STOP};
 use hermes_proto::params::{
-    DESKTOP_SESSION_SOURCE, SessionCorrectionParams, SessionCreateParams, SessionInterruptParams,
-    SessionResumeParams,
+    DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams, ProcessKillResult, ProcessListParams,
+    ProcessListResult, ProcessStopResult, SessionCorrectionParams, SessionCreateParams,
+    SessionInterruptParams, SessionResumeParams,
 };
 use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
@@ -49,8 +51,9 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc as tio_mpsc;
 
 use crate::chat::{
-    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, SessionEntry, TimedEvent,
-    WriteAction, build_canonical_rows, merge_canonical_rows, now_ms, parse_gateway_event,
+    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, SessionEntry,
+    TimedEvent, WriteAction, build_canonical_rows, merge_canonical_rows, now_ms,
+    parse_gateway_event,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 
@@ -61,9 +64,33 @@ pub const CREATE_TIMEOUT: Duration = Duration::from_secs(10);
 const SUBMIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// `session.events.since` replay timeout (mobile ReplayTracker 10 s).
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(10);
+/// `process.list` / `process.kill` — fast RPCs (the prompt.submit timeout
+/// shape; E1.3).
+const PROCESS_CALL_TIMEOUT: Duration = SUBMIT_TIMEOUT;
+/// `process.stop` — mobile parity: it rides `HermesWsClient.call()`, whose
+/// default is REQUEST_TIMEOUT_MS = 120 s (it may stop many processes
+/// server-side).
+const PROCESS_STOP_TIMEOUT: Duration = Duration::from_secs(120);
 
 const FX_STORED_ID: &str = "fx-stored";
 const FX_RUNTIME_ID: &str = "fx-runtime";
+
+/// The fixture wire log (fixture mode ONLY): one pre-formatted
+/// `<method> <compact params json>` line per process op the fixture path
+/// builds — the exact shape the real path would send. Consumed by the
+/// engine tests + the chatsmoke driver (bridge `fixtureOps`): the wire-shape
+/// proof without sockets (T8 fixture discipline — fixture mode is
+/// deliberately transport-free). Production never appends.
+pub static FIXTURE_OPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Append one fixture wire call (fixture ops only).
+fn record_fixture_call(method: &str, params: &Value) {
+    let encoded = serde_json::to_string(params).unwrap_or_else(|_| "<unserializable>".into());
+    FIXTURE_OPS
+        .lock()
+        .expect("fixture ops log poisoned")
+        .push(format!("{method} {encoded}"));
+}
 
 /// Engine inbox: strictly serial on the engine task (no shared locks).
 enum Inbox {
@@ -272,6 +299,11 @@ pub(crate) mod wire {
 pub struct ChatEngine {
     rx: Arc<Mutex<mpsc::Receiver<ChatSnapshot>>>,
     ops: tio_mpsc::UnboundedSender<Inbox>,
+    /// Fixture-channel clone — the tests/chatsmoke-only seed seam
+    /// ([`ChatEngine::fixture_event`]); the run loop drops canned events
+    /// unless fixture mode is on.
+    #[allow(dead_code)] // consumed by the test/chatsmoke seam below
+    fx_tx: tio_mpsc::Sender<GatewayEvent>,
     _rt: Runtime,
 }
 
@@ -294,7 +326,7 @@ impl ChatEngine {
                 cfg,
                 ops_tx.clone(),
                 ops_rx,
-                fixture_tx,
+                fixture_tx.clone(),
                 fixture_rx,
                 snapshot_tx,
             );
@@ -303,6 +335,7 @@ impl ChatEngine {
         ChatEngine {
             rx: Arc::new(Mutex::new(rx)),
             ops: ops_tx,
+            fx_tx: fixture_tx,
             _rt: rt,
         }
     }
@@ -346,6 +379,35 @@ impl ChatEngine {
     pub fn start_fixture(&self) {
         let _ = self.ops.send(Inbox::Op(ChatOp::StartFixture));
     }
+
+    // ── processes panel (E1.3) ─────────────────────────────────────────────
+
+    /// Panel open / storedId change: pull the active session's `process.list`
+    /// snapshot.
+    pub fn refresh_processes(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::RefreshProcesses));
+    }
+
+    /// Kill ONE background process (the row's stable id).
+    pub fn kill_process(&self, process_id: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::KillProcess {
+            process_id: process_id.to_owned(),
+        }));
+    }
+
+    /// `/stop` parity: interrupt the live turn + kill every background
+    /// process (global `process.stop`, session_id omitted).
+    pub fn stop_all_processes(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::StopAllProcesses));
+    }
+
+    /// Tests/chatsmoke only: ONE canned gateway event through the fixture
+    /// channel — the canned gateway's delivery pipe (the run loop drops it
+    /// unless fixture mode is on, so a live session can never see it).
+    #[allow(dead_code)] // tests/chatsmoke seam
+    pub(crate) fn fixture_event(&self, event: GatewayEvent) {
+        let _ = self.fx_tx.try_send(event);
+    }
 }
 
 /// Build the engine task with the inbox it consumes.
@@ -380,6 +442,11 @@ fn engine_task(
         replay_busy: false,
         pending_restore: false,
         dirty: true,
+        processes: Vec::new(),
+        fixture_processes: None,
+        stop_seq: 0,
+        fixture_turn: None,
+        fixture_drop: false,
     }
 }
 
@@ -415,6 +482,20 @@ struct EngineTask {
     /// The activate-time restore consumed.
     pending_restore: bool,
     dirty: bool,
+    // ── processes panel (E1.3): loop-owned, NOT reducer state ──
+    /// The panel rows of the last `process.list` snapshot (view-ready).
+    processes: Vec<ProcessView>,
+    /// Fixture mode: the canned process registry the canned gateway serves
+    /// (mutated by canned kill/stop). None on the real path.
+    fixture_processes: Option<Vec<ProcessEntry>>,
+    /// Uniqueness seed for the stop-outcome notice keys (one per stop).
+    stop_seq: u64,
+    /// Spawned fixture-turn task handle (abort on interrupt — real-gateway
+    /// parity: session.interrupt cancels the model call).
+    fixture_turn: Option<tokio::task::JoinHandle<()>>,
+    /// Drop canned fixture events until the next submit (interrupt residue
+    /// already buffered in the fixture channel).
+    fixture_drop: bool,
 }
 
 impl EngineTask {
@@ -425,6 +506,12 @@ impl EngineTask {
     fn active_runtime(&self) -> Option<String> {
         let runtime = &self.state.runtime_id;
         (!runtime.is_empty()).then(|| runtime.clone())
+    }
+
+    /// A chat turn is genuinely open (the `turning` predicate — one source
+    /// for the snapshot and the interrupt-sentinel guard).
+    fn turn_open(&self) -> bool {
+        self.state.streaming.is_some() || self.sending || !self.parked.is_empty()
     }
 
     /// The inbox loop: strictly serial reduction, one snapshot per message.
@@ -463,7 +550,17 @@ impl EngineTask {
                         self.schedule_resync("chat event stream overflowed");
                     }
                 }
-                Inbox::Fixture(event) => self.apply_gateway_event(None, event).await,
+                Inbox::Fixture(event) => {
+                    // Canned events belong to fixture mode only (the
+                    // fixture_event seed seam must never reach a live
+                    // session through a real gateway) — and once a turn was
+                    // interrupted the remaining canned residue is dropped:
+                    // real-gateway parity, `session.interrupt` cancels the
+                    // model call so nothing further streams for that turn.
+                    if self.fixture && !self.fixture_drop {
+                        self.apply_gateway_event(None, event).await;
+                    }
+                }
             }
             self.flush();
         }
@@ -479,7 +576,7 @@ impl EngineTask {
             return;
         }
         self.dirty = false;
-        let turning = self.state.streaming.is_some() || self.sending || !self.parked.is_empty();
+        let turning = self.turn_open();
         let snapshot = ChatSnapshot {
             rows: self.state.rows.clone(),
             active: !self.state.stored_id.is_empty(),
@@ -492,6 +589,8 @@ impl EngineTask {
             error: self.state.error.clone(),
             error_auth_stale: self.state.error_auth_stale,
             sessions: self.sessions.clone(),
+            processes: self.processes.clone(),
+            proc_running_count: core::running_process_count(&self.processes),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -525,14 +624,24 @@ impl EngineTask {
                     epoch: self.state.epoch.clone(),
                     ..core::EngineState::default()
                 };
+                // The panel rides the ACTIVE session — a switch drops the
+                // old rows (the next trigger re-lists).
+                self.processes.clear();
                 self.mark_dirty();
             }
             ChatOp::ResumeSession { session_id } => {
+                // Same drop-on-switch rule (the switch intent, before the
+                // flow — mobile's poll refreshes into the new session but
+                // the desktop has no cadence).
+                self.processes.clear();
                 let _ = self.resume_flow(session_id).await;
                 self.mark_dirty();
             }
             ChatOp::ReloadSessions => self.reload_registry().await,
             ChatOp::StartFixture => self.start_fixture(),
+            ChatOp::RefreshProcesses => self.op_refresh_processes().await,
+            ChatOp::KillProcess { process_id } => self.op_kill_process(process_id).await,
+            ChatOp::StopAllProcesses => self.op_stop_all().await,
         }
     }
 
@@ -953,15 +1062,40 @@ impl EngineTask {
     async fn op_interrupt(&mut self) {
         // Seal the streamed partial FIRST (the interrupt is local, instant):
         // the mobile path keeps the partial as its own finalized row.
+        let was_live = self.turn_open();
         let mut writes = Vec::new();
         self.state.seal_streaming(&mut writes);
         self.sending = false;
-        self.run_writes(writes);
-        self.mark_dirty();
         if self.fixture {
-            self.spawn_fixture_sentinel();
+            // REAL-gateway parity for `session.interrupt`: the model call is
+            // CANCELLED — the turn's remaining canned stream events never
+            // arrive. Abort the canned turn task and swallow whatever
+            // residue is already buffered (until the next submit; the
+            // sealed partial is persisted above). The interrupted-close
+            // SYSTEM notice rides ONLY a genuinely-open turn — an idle
+            // interrupt emits nothing (live-e2e fact). The notice rides the
+            // SAME key/display the wire sentinel reduces to
+            // (reduce_complete's is_interrupt_sentinel branch applies
+            // push_notice(text, text)).
+            if let Some(task) = self.fixture_turn.take() {
+                task.abort();
+            }
+            self.fixture_drop = was_live;
+            if was_live {
+                self.state.reasoning.clear();
+                self.state.sealed_orphans.clear();
+                self.state.push_notice(
+                    &mut writes,
+                    "Operation interrupted.",
+                    "Operation interrupted.",
+                );
+            }
+            self.run_writes(writes);
+            self.mark_dirty();
             return;
         }
+        self.run_writes(writes);
+        self.mark_dirty();
         if let (Some(runtime), Some(ws)) = (self.active_runtime(), self.ws()) {
             // Result ignored ("interrupted"/"not_interrupted"): the turn-side
             // sentinel → notice flow covers the transcript.
@@ -976,6 +1110,174 @@ impl EngineTask {
                 )
                 .await;
         }
+    }
+
+    // ── processes panel (E1.3) ─────────────────────────────────────────────
+
+    /// `process.list` for the ACTIVE session (mobile
+    /// `ChatProcessesDelegate.refresh(sessionId)` parity: the target derives
+    /// from the live binding — the serial loop makes the in-flight
+    /// session-switch guard unreachable). Failures keep the last list.
+    async fn op_refresh_processes(&mut self) {
+        let Some(runtime) = self.active_runtime() else {
+            return; // nothing bound — nothing to list
+        };
+        let params = serde_json::to_value(ProcessListParams {
+            session_id: runtime,
+        })
+        .unwrap_or_else(|_| json!({}));
+        if self.fixture {
+            // The canned gateway answers through the SAME decode→apply path
+            // (the wire-shape proof logs the exact params first).
+            record_fixture_call(PROCESS_LIST.name, &params);
+            let result = serde_json::to_value(ProcessListResult {
+                processes: Some(self.fixture_processes.clone().unwrap_or_default()),
+            })
+            .unwrap_or_else(|_| json!({}));
+            self.apply_process_list(result);
+            return;
+        }
+        let Some(ws) = self.ws() else {
+            return;
+        };
+        let result = ws
+            .call_with_options(
+                PROCESS_LIST.name,
+                params,
+                PROCESS_CALL_TIMEOUT,
+                true, // suppressErrorEvent parity: failures keep the list
+            )
+            .await;
+        if let Ok(raw) = result {
+            self.apply_process_list(raw);
+        } // failure parity: keep the last list
+    }
+
+    /// Tolerant `process.list` apply (E1.3 rule: the contract requires
+    /// nothing — absent `processes` decodes to an EMPTY list, never an
+    /// error; mobile `parseProcessList` parity).
+    fn apply_process_list(&mut self, raw: Value) {
+        let decoded: ProcessListResult = serde_json::from_value(raw).unwrap_or_default();
+        self.processes = core::process_views(decoded.processes.as_deref().unwrap_or(&[]));
+        self.mark_dirty();
+    }
+
+    /// Kill ONE process (`process.kill {session_id, process_id}` — the
+    /// process_id IS the row's stable session_id, mobile ProcessInfo doc).
+    /// The result fields don't drive the UI (statuses/errors surface
+    /// through the tail refresh; the result shape is drift-tested in
+    /// E1.1). Mobile parity: single kill, then the finally-refresh.
+    async fn op_kill_process(&mut self, process_id: String) {
+        let Some(runtime) = self.active_runtime() else {
+            return; // mobile kill() bails without a runtime session too
+        };
+        let params = serde_json::to_value(ProcessKillParams {
+            session_id: runtime,
+            process_id: process_id.clone(),
+        })
+        .unwrap_or_else(|_| json!({}));
+        if self.fixture {
+            record_fixture_call(PROCESS_KILL.name, &params);
+            let _ = self.canned_kill_result(&process_id);
+        } else if let Some(ws) = self.ws() {
+            // Both outcomes ride nothing directly: the tail refresh is the
+            // only action (suppression + keep-last-list parity).
+            let result = ws
+                .call_with_options(PROCESS_KILL.name, params, PROCESS_CALL_TIMEOUT, true)
+                .await;
+            let _ = result;
+        }
+        // The "finally" tail: always re-sync after the kill attempt.
+        self.op_refresh_processes().await;
+    }
+
+    /// Canned kill: flip the registry row to exited on a real kill.
+    fn canned_kill_result(&mut self, process_id: &str) -> ProcessKillResult {
+        let Some(registry) = self.fixture_processes.as_mut() else {
+            return ProcessKillResult::default();
+        };
+        match registry
+            .iter_mut()
+            .find(|entry| entry.session_id.as_deref() == Some(process_id))
+        {
+            Some(entry) if entry.status.as_deref() != Some("exited") => {
+                entry.status = Some("exited".into());
+                entry.exit_code = Some(143);
+                ProcessKillResult {
+                    status: Some("killed".into()),
+                    exit_code: Some(143),
+                    ..Default::default()
+                }
+            }
+            Some(_) => ProcessKillResult {
+                status: Some("already_exited".into()),
+                ..Default::default()
+            },
+            None => ProcessKillResult {
+                status: Some("not_found".into()),
+                ..Default::default()
+            },
+        }
+    }
+
+    /// `/stop` parity (mobile `stopSessionAndProcesses`): interrupt the live
+    /// turn through the composer-Stop path, then the GLOBAL
+    /// `process.stop {}` (session_id OMITTED — ProcessStop.kt: "the backend
+    /// call is global"); the outcome lands as a system notice with the
+    /// mobile copy, and the tail refresh re-syncs the panel.
+    async fn op_stop_all(&mut self) {
+        self.op_interrupt().await;
+        let notice = if self.fixture {
+            record_fixture_call(PROCESS_STOP.name, &json!({}));
+            core::stop_notice_text(self.canned_stop())
+        } else if let Some(ws) = self.ws() {
+            let result = ws
+                .call_with_options(
+                    PROCESS_STOP.name,
+                    json!({}),
+                    PROCESS_STOP_TIMEOUT,
+                    true, // suppressErrorEvent parity
+                )
+                .await;
+            match result {
+                Ok(raw) => match serde_json::from_value::<ProcessStopResult>(raw) {
+                    // mobile `killed ?: 0`
+                    Ok(stop) => core::stop_notice_text(stop.killed.unwrap_or(0)),
+                    Err(e) => format!("Could not stop background processes: {e}"),
+                },
+                Err(e) => format!("Could not stop background processes: {e}"),
+            }
+        } else {
+            "Could not stop background processes: not connected.".to_owned()
+        };
+        // mobile addSystemMessage parity (desktop persist delta recorded in
+        // protocol-notes): one notice per stop.
+        self.stop_seq += 1;
+        let mut writes = Vec::new();
+        self.state.push_notice(
+            &mut writes,
+            &format!("process-stop-{}", self.stop_seq),
+            &notice,
+        );
+        self.run_writes(writes);
+        self.mark_dirty();
+        self.op_refresh_processes().await;
+    }
+
+    /// Canned stop-all: flip every running registry row; return the count.
+    fn canned_stop(&mut self) -> i64 {
+        let Some(registry) = self.fixture_processes.as_mut() else {
+            return 0;
+        };
+        let mut killed = 0;
+        for entry in registry.iter_mut() {
+            if entry.status.as_deref() != Some("exited") {
+                entry.status = Some("exited".into());
+                entry.exit_code = Some(143);
+                killed += 1;
+            }
+        }
+        killed
     }
 
     /// Session switch / restore: fresh binding + transcript reload + the
@@ -1121,9 +1423,17 @@ impl EngineTask {
     }
 
     async fn apply_gateway_event(&mut self, seq: Option<i64>, event: GatewayEvent) {
+        let background_complete = matches!(event, GatewayEvent::BackgroundComplete);
         let writes = core::reduce(&mut self.state, &TimedEvent { seq, event });
         self.run_writes(writes);
         self.mark_dirty();
+        if background_complete {
+            // E1.3 event-driven panel trigger: a background job finished →
+            // re-list (idempotent; the current session only — the envelope
+            // already passed the accepts() filter). No other reaction: the
+            // mobile snackbar is deliberately not ported (protocol-notes).
+            self.op_refresh_processes().await;
+        }
     }
 
     async fn handle_status(&mut self, status: ConnectionStatus) {
@@ -1327,6 +1637,14 @@ impl EngineTask {
             session_id: FX_STORED_ID.to_owned(),
             title: "Fixture chat".to_owned(),
         }];
+        // E1.3: the canned process registry — the same rows the smoke +
+        // unit tests assert against (deterministic; no sockets involved).
+        self.fixture_processes = Some(fixture_process_registry());
+        self.processes = core::process_views(
+            self.fixture_processes
+                .as_deref()
+                .expect("registry just seeded"),
+        );
         // With the persist seam the registry row exists too (restart-parity
         // coverage for the picker); in-memory mode drops it with the rest.
         self.run_writes(vec![WriteAction::UpsertSession(SessionRecord {
@@ -1342,35 +1660,64 @@ impl EngineTask {
     fn spawn_fixture_turn(&mut self) {
         let sequence = fixture_turn_sequence();
         let tx = self.fixture_tx.clone();
-        tokio::spawn(async move {
+        self.fixture_turn = Some(tokio::spawn(async move {
             for (delay, event) in sequence {
                 tokio::time::sleep(delay).await;
                 if tx.send(event).await.is_err() {
                     break; // the engine dropped
                 }
             }
-        });
-    }
-
-    fn spawn_fixture_sentinel(&mut self) {
-        let tx = self.fixture_tx.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(60)).await;
-            let _ = tx
-                .send(GatewayEvent::MessageComplete {
-                    text: "Operation interrupted.".into(),
-                    reasoning: None,
-                    completion_id: None,
-                    usage: None,
-                })
-                .await;
-        });
+        }));
+        // A fresh submit re-opens canned delivery (an interrupt may have
+        // been dropping the PREVIOUS turn's residue — real-gateway parity:
+        // a new model call streams again).
+        self.fixture_drop = false;
     }
 
     fn fail_error(&mut self, message: impl Into<String>) {
         self.state.error = message.into();
         self.mark_dirty();
     }
+}
+
+/// The canned process registry (fixture mode): two running rows (one
+/// `session_scoped` — the possibly-forgotten cue) + one pre-exited row.
+/// Deterministic: the smoke + engine tests assert the exact derived shapes.
+fn fixture_process_registry() -> Vec<ProcessEntry> {
+    vec![
+        ProcessEntry {
+            session_id: Some("fx-proc-1".into()),
+            command: Some("watch -n1 date".into()),
+            cwd: Some("/tmp/demo".into()),
+            pid: Some(101),
+            started_at: Some("2026-10-14T10:59:00+02:00".into()),
+            uptime_seconds: Some(65),
+            status: Some("running".into()),
+            output_tail: Some("Tue Oct 14 10:59:00 2026\nTue Oct 14 10:59:02 2026".into()),
+            ..ProcessEntry::default()
+        },
+        ProcessEntry {
+            session_id: Some("fx-proc-2".into()),
+            command: Some("python -u -m hermes.stream".into()),
+            cwd: Some("/work".into()),
+            pid: Some(102),
+            uptime_seconds: Some(12),
+            status: Some("running".into()),
+            output_tail: Some("line one\nline two".into()),
+            session_scoped: Some(true),
+            ..ProcessEntry::default()
+        },
+        ProcessEntry {
+            session_id: Some("fx-proc-3".into()),
+            command: Some("echo done".into()),
+            pid: Some(103),
+            uptime_seconds: Some(400),
+            status: Some("exited".into()),
+            exit_code: Some(0),
+            output_tail: Some("done".into()),
+            ..ProcessEntry::default()
+        },
+    ]
 }
 
 /// Deterministic canned fixture turn: stream an interim narration, run a
@@ -1847,5 +2194,362 @@ mod tests {
             messages.iter().any(|m| m.role == Role::Assistant),
             "streamed agent rows persisted"
         );
+    }
+
+    // ── processes panel (E1.3) ─────────────────────────────────────────────
+
+    /// Serializes the fixture-ops-log tests: FIXTURE_OPS is a process-wide
+    /// static while tests run on parallel threads.
+    static FX_LOG_LOCK: Mutex<()> = Mutex::new(());
+
+    fn fixture_ops_reset() {
+        FIXTURE_OPS
+            .lock()
+            .expect("fixture ops log poisoned")
+            .clear();
+    }
+
+    fn fixture_ops_snapshot() -> Vec<String> {
+        FIXTURE_OPS
+            .lock()
+            .expect("fixture ops log poisoned")
+            .clone()
+    }
+
+    fn fixture_ops_contains(line: &str) -> bool {
+        fixture_ops_snapshot().iter().any(|op| op == line)
+    }
+
+    fn fixture_ops_position(line: &str) -> Option<usize> {
+        fixture_ops_snapshot().iter().position(|op| op == line)
+    }
+
+    fn find_proc<'snap>(
+        snapshot: &'snap ChatSnapshot,
+        process_id: &str,
+    ) -> Option<&'snap ProcessView> {
+        snapshot
+            .processes
+            .iter()
+            .find(|p| p.process_id == process_id)
+    }
+
+    /// Fixture panel: the seeded registry lists 3 rows and the panel-open
+    /// refresh rides `process.list {"session_id": <active>}` — the exact
+    /// wire shape, proven through the fixture-op log (no sockets; T8
+    /// fixture discipline).
+    #[test]
+    fn fixture_processes_list_the_registry_with_exact_params() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        let first = wait_snapshot(&rx, |s| s.processes.len() == 3, 5_000);
+        assert_eq!(first.proc_running_count, 2);
+        // Title derivation (ProcessInfo.title parity).
+        assert_eq!(
+            find_proc(&first, "fx-proc-1").expect("row 1").title,
+            "watch -n1 date"
+        );
+        // Detail derivation (ProcessInspectionCard.subtitle parity + deskop exit code).
+        let p1 = find_proc(&first, "fx-proc-1").expect("row 1");
+        assert_eq!(p1.detail, "pid 101 · 1m 5s · /tmp/demo");
+        assert_eq!(p1.status, "running");
+        assert!(p1.tail.contains("10:59:00"));
+        let p2 = find_proc(&first, "fx-proc-2").expect("row 2");
+        assert!(p2.scoped, "session_scoped rows flag the cue");
+        assert_eq!(p2.title, "python -u -m hermes.stream");
+        let p3 = find_proc(&first, "fx-proc-3").expect("row 3");
+        assert_eq!(p3.status, "exited");
+        assert_eq!(p3.detail, "pid 103 · 6m 40s · exit 0");
+        // The explicit refresh op rides the exact wire params.
+        engine.refresh_processes();
+        wait_snapshot(
+            &rx,
+            |_| fixture_ops_contains(r#"process.list {"session_id":"fx-runtime"}"#),
+            5_000,
+        );
+        assert!(fixture_ops_contains(
+            r#"process.list {"session_id":"fx-runtime"}"#
+        ));
+    }
+
+    /// kill → ack → auto re-sync: `process.kill` carries BOTH the session id
+    /// (derived from the live binding) and the row's stable process id, and
+    /// the tail `process.list` re-syncs the row to exited.
+    #[test]
+    fn fixture_kill_sends_the_exact_params_and_refreshes() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.processes.len() == 3, 5_000);
+        engine.kill_process("fx-proc-2");
+        let refreshed = wait_snapshot(
+            &rx,
+            |s| {
+                s.proc_running_count == 1
+                    && find_proc(s, "fx-proc-2").is_some_and(|p| p.status == "exited")
+            },
+            5_000,
+        );
+        // The refreshed row keeps the cwd (the registry reported it; the
+        // subtitle joins only the parts the gateway reported) + the kill
+        // exit code — the QML smoke asserts the same shape.
+        assert_eq!(
+            find_proc(&refreshed, "fx-proc-2").expect("row 2").detail,
+            "pid 102 · 12s · /work · exit 143"
+        );
+        // Wire shape + ordering: the kill is followed by the re-sync list.
+        let kill_pos = fixture_ops_position(
+            r#"process.kill {"process_id":"fx-proc-2","session_id":"fx-runtime"}"#,
+        )
+        .expect("kill line recorded with session_id + process_id");
+        let list_pos = fixture_ops_snapshot()[..=kill_pos]
+            .iter()
+            .rposition(|op| *op == r#"process.list {"session_id":"fx-runtime"}"#);
+        assert!(
+            list_pos.is_none(),
+            "the re-sync list must come AFTER the kill"
+        );
+        assert!(
+            fixture_ops_snapshot()
+                .get(kill_pos + 1)
+                .is_some_and(|op| op == r#"process.list {"session_id":"fx-runtime"}"#),
+            "the auto re-sync follows the kill"
+        );
+    }
+
+    /// An unknown process id kills nothing: not_found result, the list
+    /// unchanged (mobile kill catch parity).
+    #[test]
+    fn fixture_kill_unknown_process_keeps_the_rows() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        let before = wait_snapshot(&rx, |s| s.processes.len() == 3, 5_000);
+        engine.kill_process("fx-nope");
+        let after = wait_snapshot(
+            &rx,
+            |_| {
+                fixture_ops_contains(
+                    r#"process.kill {"process_id":"fx-nope","session_id":"fx-runtime"}"#,
+                )
+            },
+            5_000,
+        );
+        assert_eq!(after.processes, before.processes, "rows stay untouched");
+        assert_eq!(after.proc_running_count, 2);
+    }
+
+    /// `/stop` parity: interrupt (fixture sentinel) + the GLOBAL
+    /// `process.stop` with the params object `{}` — session_id OMITTED —
+    /// then every running row exits and the outcome lands as a system
+    /// notice with the mobile copy.
+    #[test]
+    fn fixture_stop_all_sends_the_global_shape_and_notices() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.processes.len() == 3, 5_000);
+        engine.stop_all_processes();
+        let after = wait_snapshot(
+            &rx,
+            |s| {
+                s.proc_running_count == 0
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "system" && r.text == "Stopped 2 background processes.")
+            },
+            5_000,
+        );
+        assert!(
+            fixture_ops_contains("process.stop {}"),
+            "stop-all omits session_id"
+        );
+        assert!(
+            !fixture_ops_snapshot()
+                .iter()
+                .any(|op| op.contains("process.stop") && op != "process.stop {}"),
+            "no session-scoped stop shape is ever sent"
+        );
+        // Rows keep the exited state (desktop Display spec: no filtering).
+        assert_eq!(
+            after
+                .processes
+                .iter()
+                .filter(|p| p.status == "exited")
+                .count(),
+            3
+        );
+        // /stop on an IDLE session: the REAL gateway emits NOTHING for an
+        // idle interrupt (live-e2e fact: an already-idle interrupt sends no
+        // sentinel) — only the stop-all outcome notice lands.
+        assert!(
+            !after
+                .rows
+                .iter()
+                .any(|r| r.kind == "system" && r.text == "Operation interrupted."),
+            "an idle /stop must not emit the interrupt sentinel"
+        );
+
+        // ── live second leg: /stop DURING a streamed turn ──
+        // mobile stopSessionAndProcesses parity: the live turn goes through
+        // the SAME composer-Stop path (interrupted-close sentinel becomes
+        // the SYSTEM notice), the turn's remaining canned stream events
+        // never land (real gateway cancels the model call — no "The answer"
+        // final), and the stale registry still answers process.stop.
+        engine.send("/stop live leg", false);
+        wait_snapshot(&rx, |s| s.turning, 5_000);
+        engine.stop_all_processes();
+        // ONE final-state wait: interrupt notice + global-stop notice +
+        // zero running rows ALL ride the same post-stop snapshot.
+        let live: ChatSnapshot = wait_snapshot(
+            &rx,
+            |s| {
+                s.proc_running_count == 0
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "system" && r.text == "Operation interrupted.")
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "system" && r.text == "No background processes to stop.")
+            },
+            5_000,
+        );
+        assert!(
+            !live.rows.iter().any(|r| r.text.contains("The answer")),
+            "the interrupted turn's canned final never lands (residue drop)"
+        );
+        assert!(
+            !live
+                .rows
+                .iter()
+                .any(|r| r.kind == "agent" && r.status == "streaming"),
+            "no stream row survives the /stop interrupt"
+        );
+        // Each stop-all rode the global shape — exactly once per stop.
+        assert_eq!(
+            fixture_ops_snapshot()
+                .iter()
+                .filter(|op| *op == "process.stop {}")
+                .count(),
+            2,
+            "one global process.stop per stop-all"
+        );
+    }
+
+    /// The locked-architecture event trigger: a `background.complete` push
+    /// re-lists the panel (event-driven only — no cadence).
+    #[test]
+    fn background_complete_triggers_the_event_driven_relist() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.processes.len() == 3, 5_000);
+        let lists_before = fixture_ops_snapshot()
+            .iter()
+            .filter(|op| op.starts_with("process.list "))
+            .count();
+        engine.fixture_event(GatewayEvent::BackgroundComplete);
+        wait_snapshot(
+            &rx,
+            |_| {
+                fixture_ops_snapshot()
+                    .iter()
+                    .filter(|op| op.starts_with("process.list "))
+                    .count()
+                    == lists_before + 1
+            },
+            5_000,
+        );
+    }
+
+    /// The fixture_event seed seam MUST be fixture-gated — a live session
+    /// (no fixture mode) never sees canned events.
+    #[test]
+    fn canned_events_drop_outside_fixture_mode() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        // The constructor sends nothing (the engine flushes only on
+        // PROCESSED messages) — so the canned events go FIRST, and the
+        // drain races nothing: outside fixture mode they must not produce
+        // a snapshot.
+        engine.fixture_event(GatewayEvent::BackgroundComplete);
+        engine.fixture_event(GatewayEvent::MessageComplete {
+            text: "canned".into(),
+            reasoning: None,
+            completion_id: None,
+            usage: None,
+        });
+        // The FIRST inbox message flushes the engine's constructor-seeded
+        // dirty=true baseline (default state — not canned content). Take it
+        // once, drain fully; beyond that point the dropped canned
+        // deliveries must produce NO further snapshot (dirty stays false).
+        wait_snapshot(&rx, |_| true, 5_000);
+        while rx.lock().expect("rx mutex").try_recv().is_ok() {}
+        std::thread::sleep(Duration::from_millis(250));
+        assert!(
+            rx.lock().expect("rx mutex").try_recv().is_err(),
+            "no snapshot from a canned event outside fixture mode"
+        );
+    }
+
+    /// Tolerant process.list decode (E1.3 rule): absent `processes` →
+    /// EMPTY list, never an error (fixture ugliness pre-recorded in E1.1).
+    #[test]
+    fn process_list_decode_is_tolerant() {
+        // Absent key.
+        let none = core::process_views(
+            &serde_json::from_value::<ProcessListResult>(json!({}))
+                .expect("{} decodes")
+                .processes
+                .unwrap_or_default(),
+        );
+        assert!(none.is_empty());
+        // Wrong-shape result (not an object) still yields empty, no error.
+        let garbage: Value = json!("not-an-object");
+        let decoded: ProcessListResult = serde_json::from_value(garbage).unwrap_or_default();
+        assert!(decoded.processes.is_none());
+        // A bare row (only the required session_id) renders the fallbacks.
+        let views = core::process_views(&[serde_json::from_value::<ProcessEntry>(json!({
+            "session_id": "p1"
+        }))
+        .expect("bare entry decodes")]);
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].title, "background process");
+        assert_eq!(views[0].status, "running");
+        assert!(views[0].detail.is_empty());
+        assert!(!views[0].scoped);
+        // Unknown extra keys stay tolerated (additionalProperties: true).
+        let extras: ProcessEntry = serde_json::from_value(json!({
+            "session_id": "p2",
+            "owner_task_id": "t1",
+            "completion_reason": "done"
+        }))
+        .expect("extras tolerated");
+        assert_eq!(extras.session_id.as_deref(), Some("p2"));
+    }
+
+    /// Uptime + notice copy exact shapes (mobile parity, pinned).
+    #[test]
+    fn uptime_and_stop_notice_formats() {
+        use crate::chat::{format_process_uptime, stop_notice_text};
+        assert_eq!(format_process_uptime(0), "0s");
+        assert_eq!(format_process_uptime(12), "12s");
+        assert_eq!(format_process_uptime(65), "1m 5s");
+        assert_eq!(format_process_uptime(400), "6m 40s");
+        assert_eq!(format_process_uptime(3600), "1h 0m");
+        assert_eq!(stop_notice_text(0), "No background processes to stop.");
+        assert_eq!(stop_notice_text(1), "Stopped 1 background process.");
+        assert_eq!(stop_notice_text(2), "Stopped 2 background processes.");
     }
 }

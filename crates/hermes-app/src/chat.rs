@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_proto::jsonrpc2::EventEnvelope;
+use hermes_proto::params::ProcessEntry;
 use hermes_proto::ws::{CredentialSource, WsConfig};
 use hermes_store::{Message, Provenance, Role, SessionRecord, Store, ToolStatus};
 use serde_json::{Value, json};
@@ -348,6 +349,11 @@ pub enum GatewayEvent {
         id: String,
         method: String,
     },
+    /// A scheduled/background job finished on the gateway (mobile
+    /// `WsEvent.BackgroundComplete`, #527). No transcript row on desktop:
+    /// the engine reacts with a processes-panel re-list (E1.3 event-driven
+    /// trigger, protocol-notes).
+    BackgroundComplete,
 }
 
 /// A (replayed or live) event with its seq — the watermark input of
@@ -415,6 +421,7 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
                 .or_else(|| payload_str(payload, "stored_session_id"))?,
             title: payload_str(payload, "title")?,
         }),
+        "background.complete" => Some(GatewayEvent::BackgroundComplete),
         _ => None,
     }
 }
@@ -426,6 +433,97 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
 pub struct SessionEntry {
     pub session_id: String,
     pub title: String,
+}
+
+// ── Processes panel (E1.3) ──────────────────────────────────────────────────
+
+/// One background-process row of the chat-attached processes panel: the
+/// PRE-COMPUTED display strings (QML is dumb). Derivations mirror mobile
+/// `ProcessInfo` + `ProcessInspectionCard.subtitle` parity (mobile paths
+/// cited in the protocol-notes E1.3 section); `tail` is the expanded
+/// `output_tail` view.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProcessView {
+    /// Stable process id — the value `process.kill.process_id` carries
+    /// (mobile ProcessInfo doc; NOT the owning session).
+    pub process_id: String,
+    pub title: String,
+    /// Normalized `running` | `exited` (mobile isRunning reads anything
+    /// that is not "exited" as running; an absent status runs).
+    pub status: String,
+    /// `"pid <n> · <uptime> · <cwd>"` (+ `" · exit <code>"` on exited rows)
+    /// — only the parts the gateway reported.
+    pub detail: String,
+    /// Buffered `output_tail` (empty when none) — the expanded row view.
+    pub tail: String,
+    /// `session_scoped` — the "possibly-forgotten" cue.
+    pub scoped: bool,
+}
+
+/// Build the panel rows from decoded `process.list` entries. Absent fields
+/// collapse per mobile parity: only the parts the gateway reported render.
+pub fn process_views(entries: &[ProcessEntry]) -> Vec<ProcessView> {
+    entries.iter().map(process_view).collect()
+}
+
+fn process_view(entry: &ProcessEntry) -> ProcessView {
+    let command = entry.command.as_deref().unwrap_or("");
+    let first_line = command.lines().next().unwrap_or("").trim();
+    let title = if first_line.is_empty() {
+        "background process"
+    } else {
+        first_line
+    };
+    let exited = entry.status.as_deref() == Some("exited");
+    let status = if exited { "exited" } else { "running" };
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(pid) = entry.pid {
+        parts.push(format!("pid {pid}"));
+    }
+    if let Some(seconds) = entry.uptime_seconds {
+        parts.push(format_process_uptime(seconds));
+    }
+    if let Some(cwd) = entry.cwd.as_deref()
+        && !cwd.is_empty()
+    {
+        parts.push(cwd.to_owned());
+    }
+    if exited && let Some(code) = entry.exit_code {
+        parts.push(format!("exit {code}"));
+    }
+    ProcessView {
+        process_id: entry.session_id.clone().unwrap_or_default(),
+        title: title.to_owned(),
+        status: status.to_owned(),
+        detail: parts.join(" · "),
+        tail: entry.output_tail.clone().unwrap_or_default(),
+        scoped: entry.session_scoped.unwrap_or(false),
+    }
+}
+
+/// Count the running rows of a panel snapshot (the Stop-all enablement).
+pub fn running_process_count(processes: &[ProcessView]) -> usize {
+    processes.iter().filter(|p| p.status == "running").count()
+}
+
+/// Mobile `formatProcessUptime` parity: `Ns` under a minute, `Nm Ms` under
+/// an hour, `Nh Mm` past that.
+pub(crate) fn format_process_uptime(seconds: i64) -> String {
+    let minutes = seconds / 60;
+    match minutes {
+        m if m <= 0 => format!("{seconds}s"),
+        m if m < 60 => format!("{m}m {}s", seconds % 60),
+        m => format!("{}h {}m", m / 60, m % 60),
+    }
+}
+
+/// The `/stop` outcome copy (mobile `stopSessionAndProcesses`, verbatim).
+pub fn stop_notice_text(killed: i64) -> String {
+    match killed {
+        0 => "No background processes to stop.".to_owned(),
+        1 => "Stopped 1 background process.".to_owned(),
+        n => format!("Stopped {n} background processes."),
+    }
 }
 
 /// Everything the Chat bridge renders, in one type. The engine emits this
@@ -450,6 +548,10 @@ pub struct ChatSnapshot {
     /// the connect screen owns re-auth).
     pub error_auth_stale: bool,
     pub sessions: Vec<SessionEntry>,
+    // ── processes panel (E1.3) — the panel's OWN data, pre-rendered ──
+    pub processes: Vec<ProcessView>,
+    /// `processes` rows still `running` (Stop-all enablement).
+    pub proc_running_count: usize,
 }
 
 impl ChatSnapshot {
@@ -481,6 +583,22 @@ pub enum ChatOp {
     ReloadSessions,
     /// --chatsmoke: canned gateway, in-memory only.
     StartFixture,
+    // ── processes panel (E1.3) ──
+    /// Refresh the ACTIVE session's background processes (`process.list`);
+    /// the session derives engine-side from the live binding (mobile
+    /// `refresh(runtimeSessionId())` parity — the bridge carries no session
+    /// state).
+    RefreshProcesses,
+    /// Kill ONE background process (`process.kill {session_id, process_id}`
+    /// — the session id derives engine-side as above; `process_id` is the
+    /// row's stable id).
+    KillProcess {
+        process_id: String,
+    },
+    /// `/stop` parity (mobile `stopSessionAndProcesses`): interrupt the live
+    /// turn through the composer-Stop path AND kill every background
+    /// process with the global `process.stop {}` (session_id omitted).
+    StopAllProcesses,
 }
 
 // ── Reducer state ───────────────────────────────────────────────────────────
@@ -975,6 +1093,10 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 format!("Pending server request ({method}) — respond to it in the web dashboard.");
             state.push_notice(writes, &key, &display);
         }
+        // Non-transcript event (E1.3): the panel's re-list lives in the
+        // ENGINE (apply_gateway_event intercept); the reducer only needs the
+        // variant to exist for the match to stay exhaustive.
+        GatewayEvent::BackgroundComplete => {}
     }
 }
 
