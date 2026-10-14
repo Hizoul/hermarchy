@@ -2686,3 +2686,204 @@ resolved here where the card ports them.
   copy ("HTTP <code>: <detail>") like the list/actions — not mobile's
   bare detail string (mobile `mapHttpError` flattens; the desktop keeps
   the typed prefix, consistent with E2.2's action_error leg).
+
+## Kanban task detail + unblock (E2.5 — decisions before code, 2026-10-14)
+
+Traced mobile sources (`../mobile/…`, read-only): `ui/kanban/KanbanViewModel.kt`
+(action enum + gate table + `moveTask`), `ui/kanban/KanbanTaskScreen.kt`
+(detail tabs, composer, event timeline), `ui/kanban/KanbanEventFormatter.kt`,
+`data/model/KanbanTaskModels.kt`, plus the SERVER truth for the block fields:
+`hermes_cli/kanban_db.py` + `plugins/kanban/dashboard/plugin_api.py` (installed
+gateway `~/.hermes/hermes-agent`) and the reference dashboard TS
+(`apps/desktop/src/plugins/kanban/{types,drawer,board,i18n}.tsx?`).
+
+### The block fields — where the human question LIVES (server trace)
+
+- The task JSON (board AND detail; server `_task_dict` =
+  `asdict(kanban_db.Task)`) carries `block_kind` (`VALID_BLOCK_KINDS`
+  `dependency|needs_input|capability|transient`; NULL on legacy un-typed
+  blocks) and `block_recurrences` (int, 0 on legacy). Deliberately KEPT across
+  unblock (kanban_db.py:3600 — only `complete_task` clears them), so the UI
+  renders the kind as CURRENT only while `status == "blocked"` (reference
+  drawer.tsx:1110-1124, #124391).
+- There is NO `block_reason` string field on any task payload. `block_reason`
+  exists as a PATCH-body member only (`UpdateTaskBody`, consumed just by the
+  server's `blocked`/`scheduled` transitions — plugin_api.py:597-598; the DB
+  has no block_reason column).
+- The detail response's `links` pair carries the id lists (`_links_for`) —
+  the meta row counts THEM (parents+children ids), not the card-level
+  `link_counts` pair (a board-response field the detail task dict lacks).
+- The answer-able TEXT (the human question) rides the `blocked` task EVENT's
+  payload: `{"reason": "...", "kind": ..., "recurrences": n,
+  "source_status": ...}` (`_route_block` → `_append_event(kind="blocked",
+  payload, run_id)`; routed variants: `dependency_wait` lands in `todo` (never
+  human-unblockable — it re-promotes itself), `block_loop_detected` parks in
+  `triage`; scheduled blocks append a `scheduled` event with the same
+  reason-payload shape). `block_task` also writes the reason into the
+  synthesized run's summary (`_end_or_synthesize_run(summary=reason)`).
+- Legacy/classified-in-place blocks may carry `reason: null` in the event
+  payload. Desktop lead block then falls back: the newest
+  `block_loop_detected`/`dependency_wait` reason → else the `block_kind`-chip
+  copy is all that shows (no invented text). `last_failure_error` stays a
+  separate meta row (crash evidence, NOT the human question — the TS drawer
+  renders it outside the block row too).
+- UNBLOCK appends an event kind `"unblocked"` with payload
+  `{"status": new_status, "resume_status": resume_status}` — payload None
+  when the task simply lands back `ready` (kanban_db.py:3610-3614). The
+  formatter renders "Unblocked (Status)" with a payload status, "Unblocked"
+  without.
+
+### Transition gate table (`kanbanActionsForStatus` verbatim; KanbanViewModel.kt:92-163)
+
+- `KanbanTaskAction(targetStatus, needsConfirm, needsSummary)`:
+  `TRIAGE("triage")`, `READY("ready")`, `UNBLOCK("ready")`,
+  `BLOCK("blocked", confirm)`, `COMPLETE("done", confirm, summary)`,
+  `ARCHIVE("archived", confirm)`.
+- Per status: `triage` → READY, ARCHIVE; `todo` → TRIAGE, READY, ARCHIVE;
+  `scheduled` → TRIAGE, READY, ARCHIVE; `ready` → TRIAGE, BLOCK, COMPLETE,
+  ARCHIVE; `running` → TRIAGE, READY, BLOCK, COMPLETE, ARCHIVE;
+  `blocked` → TRIAGE, UNBLOCK, COMPLETE, ARCHIVE; `review` → TRIAGE, READY,
+  ARCHIVE; `done` → TRIAGE, READY, ARCHIVE; `archived` → TRIAGE, READY;
+  anything else → none. (No action ever targets `running` — dispatcher-only —
+  or `review`; the backend refuses unknown moves with 400, refusals-on-parents
+  with 409.)
+- `Complete` is CONFIRM + SUMMARY gated (summary collected in a dialog, blank
+  → cannot proceed; mobile CompleteTaskDialog); `Block`/`Archive` are CONFIRM
+  gated; `Triage`/`Ready`/`Unblock` fire directly. Desktop keeps the same
+  dialog gates in the detail page.
+
+### Mutation wire shapes (mobile `moveTask` 899-987 + comment op)
+
+- Any gated action = `PATCH api/plugins/kanban/tasks/{id}` with body
+  `UpdateTaskBody{status: target}`; when `needsSummary && summary non-blank`
+  the body grows `summary` AND `result` set to the SAME string; unset members
+  never serialize (`encodeDefaults=false`; E2.1's
+  `update_task_body_serializes_only_set_members` pins it). UNBLOCK is exactly
+  `{"status": "ready"}` — the answer text rides a COMMENT, not the patch.
+- Comment = `POST …/tasks/{id}/comments` `{"body": text, "author":
+  "desktop"}` (E2.1 client; mobile author `"mobile"`). On SUCCESS mobile
+  re-fetches the detail (`loadTask`, KanbanTaskViewModel 489-518) — the new
+  comment row arrives via the fresh detail fetch, never local patching.
+- Nudge: mobile's REPOSITORY nudges after every successful task MUTATION
+  (`KanbanRepository.kt:293-304` updateTask → `nudger.scheduleNudge`) — but
+  NOT after `addComment` (330-344 plain). `scheduleNudge` = cancel + relaunch
+  delay(400 ms) → `POST api/plugins/kanban/dispatch` per board
+  (`KanbanDispatcherNudger`, `KanbanSyncCoordinator.kt:158-172`). Desktop:
+  E2.4's engine `nudge()` op (same 400 ms Debounced) arms after every
+  successful action PATCH; comment-submit arms nothing. DECISION recorded
+  (the card left it open: yes, nudge after unblock — mobile parity).
+- Failure: `RestError::Http{code:409}` carries the blocking-parent detail
+  ("Cannot move to 'ready': blocked by parent(s) not done — …",
+  plugin_api.py:651-656) — the desktop surfaces it on the DETAIL error row
+  (no optimistic move to revert: the detail state comes from the last fetch;
+  the failed action leaves everything as-is and the error text explains).
+
+### Detail surface (mobile KanbanTaskScreen + TS drawer mapping)
+
+- Mobile fields: title + `#shortid • board` header; tabs Overview /
+  Discussion / Runs / Activity / Files. MVP desktop renders on ONE drill-in
+  page: question lead (blocked), meta rows, body, result/latest summary,
+  comments + composer, event timeline, log expander, gated action buttons.
+  `runs` decode lives in the typed models; a RUNS section stays a delta
+  (runs inspect/terminate are out of MVP — E2.1 notes).
+- The desktop kanban detail's data source: E2.1's typed `get_task`
+  (`KanbanTaskDetailResponse`) — comments/events render from THIS fetch
+  only, never the board snapshot's vectors.
+- Task log: `get_task_log` tail 16384 → an expandable monospace tail box
+  (E1.3 ProcessesPanel output-tail pattern; read-only here). `exists=false`
+  shows the empty-state line; `truncated` noted in the box header; the fetch
+  is DEFERRED to a `TaskLog` op the expander triggers (mobile fetches on its
+  Activity tab entry).
+- Action labels (mobile): Triage / Ready / Unblock / Block / Complete /
+  Archive; confirm copy: "Mark this task as blocked? The worker's claim is
+  released." / "Complete this task? The worker's claim is released." /
+  "Archive this task? It disappears from the default board view." Complete
+  dialog: heading "Complete task", field placeholder "Completion summary",
+  hint "Stored as the task result".
+
+### Desktop decisions locked for E2.5
+
+- Drill-in page INSIDE the kanban surface: an inner StackView push owned by
+  the kanban page (NOT the SCREENS table — stays at 6; no
+  shortcuts.rs/shell.rs placement). Esc / the Back affordance pops to the
+  board; the page never navigates the registry.
+- Engine ops (kanban.rs): `Open{task_id}` (typed `get_task` + formatter),
+  `CloseDetail`, `SubmitComment{text}` (comment POST then detail re-fetch),
+  `ApplyAnswer{text}` (comment POST then UNBLOCK `{"status": "ready"}` — the
+  needs-input FIRST-CLASS flow; one op so the comment+unblock pair reads as
+  one user action), `ApplyAction{action, summary}` (gate-checked PURE fn →
+  PATCH; a gate refusal marks the detail error row, never the wire),
+  `TaskLog` (deferred fetch for the expander). Every successful action PATCH
+  re-snapshots the board (E2.4 reload path — ONE writer to board state) AND
+  re-fetches the detail (the status changed → next gate set), then arms the
+  nudge (400 ms). A successful comment re-fetches ONLY the detail (mobile
+  parity — no board reload, no nudge).
+- `block_reason` composition = pure fn `blocked_question(events)`: the
+  NEWEST event whose kind is `blocked` / `block_loop_detected` /
+  `dependency_wait` carrying a non-null string `reason` wins (events come
+  oldest→newest server-side).
+- Event formatter port = the mobile KanbanEventFormatter SUBSET with mobile
+  copy: created (in X/by Y), moved to X (+Parent X reopened / reason),
+  assigned to X / Unassigned, comment by X, claimed (review vs worker),
+  worker started (+PID), completed, Blocked (+reason), Unblocked(+status),
+  reclaimed (+reason), specified, promoted to ready, scheduled (+reason),
+  archived, priority set to N; unknown kinds → Title-Case label +
+  primitive-payload "k=v" joins.
+- Bridge: detail fields as QString properties ("" hides), comments and
+  events as parallel QStringList vectors, the per-status action rows as
+  parallel vectors (label + needsConfirm + needsSummary), fixture-wire debug
+  strings (`actionWire` = the exact LAST action-PATCH body JSON,
+  `commentWire` = the exact LAST comment-POST body — E2.3 `save_wire`
+  pattern; both "" outside the fixture).
+- Fixture legs (`--kanbansmoke` extension): canned detail for the blocked
+  fixture card t_k5 (block_kind needs_input, block_recurrences 2, blocked
+  event WITH reason + an earlier unblocked event, comments, canned log) plus
+  details for the other canned cards; fixture mutations record the wire
+  body, mutate the canned snapshot (t_k5 status flips ready — the board
+  re-snapshot provably reflects the UNBLOCK), and arm the nudge. Smoke legs:
+  lead question display, meta rows, comment exact wire shape, Answer&unblock
+  exact pair + PATCH body field-for-field, gate table hides illegal buttons
+  per status (blocked/ready/running/todo/done), Complete demands the summary
+  dialog (empty summary never PATCHes), Block/Archive confirm dialogs, log
+  expander, Esc pops to board, board re-snapshot + nudge after mutation.
+
+### Out of MVP scope this card (recorded deltas; card mandates)
+
+- Reassign/reclaim/specify/attach (upload/list/download/delete), task
+  CREATE/delete, description/body EDITING (mobile's editable Section — the
+  desktop renders the body read-only), runs inspect + terminate, the mobile
+  Files tab / attachment UI, links panel beyond the meta counts, "note &
+  requeue" (reclaim op, E2.1 scope), and everything bulk.
+- The TS reference's diagnostics Callout cards render no desktop rows yet
+  (the diagnostics decode + the warnings count already exist card-side from
+  E2.4's card views; a diagnostics panel is a later card).
+
+### Runtime facts pinned while landing (E2.5, 2026-10-14)
+
+- StackView push FORMS on this Qt: the object form
+  (`push({item: …, properties: …})`) silently fails to push (depth
+  unchanged, no error printed anywhere); a REQUIRED property on the pushed
+  root additionally rejects the initial-property application so the
+  incubated item is destroyed right after entering ("bare" push drops
+  within one tick). The two-arg form `push(component, {properties})` is
+  the reliable one; KanbanTaskDetail takes `taskId` as a plain property
+  (set before Component.onCompleted) and the push carries DATA only.
+- backRequested wiring rides `Connections { target: drill.currentItem }`
+  on the screen — a function-valued signal-handler member inside push
+  properties is not something this Qt accepts reliably.
+- A StackView can never pop its ONLY item (`pop()` no-ops at depth 1), so
+  the board is the stack's BASE (`initialItem: boardPage`): the detail
+  pushes depth 1→2, Esc pops 2→1, and the detail page paints its own
+  opaque background over the board that stays beneath it in the stack.
+- OFFSCREEN determinism: the drill-in runs ZERO-LENGTH transitions — under
+  an invisible window enter animations never deliver frames and the stack
+  stays in-flight; the desktop drill-in is deliberately static (recorded).
+- The board is a LANE view (tasks render only in their matching status
+  lane — the KanbanStatusConstraints port), so the fixture's status
+  override must complete the lane move (`fixture_board_response` pulls the
+  overridden row into the target lane); a status-mismatched row is
+  silently filtered from the flat card view.
+- Comment POST wire: `json!({"body": …, "author": "desktop"})` serializes
+  ALPHABETICALLY (serde_json BTreeMap without preserve_order) —
+  `{"author":"desktop","body":…}` is the real wire shape; the E2.1 rest
+  client and the E2.5 fixture record byte-identical bodies.
