@@ -35,7 +35,8 @@ pub use endpoint::{EndpointError, ServerEndpoint};
 // `rest::CronJob` etc., mirroring `rest::AuthMode` visibility above.
 pub use cron::{
     CreateCronJobRequest, CronBlueprint, CronBlueprintField, CronBlueprintListResponse, CronJob,
-    CronJobFireError, CronJobRepeat, InstantiateBlueprintRequest, UpdateCronJobRequest,
+    CronJobFireError, CronJobRepeat, DeliveryTarget, DeliveryTargetsResponse,
+    InstantiateBlueprintRequest, UpdateCronJobRequest,
 };
 pub use kanban::{
     ChildTaskResult, DispatchResult, KanbanAttachment, KanbanBoard, KanbanBoardResponse,

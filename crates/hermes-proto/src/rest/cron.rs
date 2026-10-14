@@ -287,6 +287,30 @@ pub struct CronBlueprintField {
     pub help: Option<String>,
 }
 
+/// `GET api/cron/delivery-targets` response (mobile
+/// `DeliveryTargetsResponse`): the editor's delivery picker feed —
+/// `origin` + the targets + `local`-if-missing ordering lives in the
+/// editor (mobile `CronJobEditorState.deliveryOptions`); the model is
+/// verbatim.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DeliveryTargetsResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub targets: Option<Vec<DeliveryTarget>>,
+}
+
+/// One delivery target (mobile `DeliveryTarget` field-for-field): `id`
+/// required, `name` blank → the editor displays the raw id.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct DeliveryTarget {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_target_set: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_env_var: Option<String>,
+}
+
 /// `POST api/cron/blueprints/instantiate` body (mobile
 /// `InstantiateBlueprintRequest`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -396,6 +420,18 @@ impl RestClient {
         &self,
     ) -> Result<CronBlueprintListResponse, crate::rest::RestError> {
         self.request_json(reqwest::Method::GET, "api/cron/blueprints", &[], None)
+            .await
+    }
+
+    /// `GET api/cron/delivery-targets` — the editor's deliver-picker feed
+    /// (E2.3; the E2.1 recorded "one GET + tiny structs if a later editor
+    /// card needs it" delta resolves here). Silent-failure semantics are
+    /// the caller's (mobile `loadDeliveryTargets` falls back to
+    /// origin/local).
+    pub async fn get_cron_delivery_targets(
+        &self,
+    ) -> Result<DeliveryTargetsResponse, crate::rest::RestError> {
+        self.request_json(reqwest::Method::GET, "api/cron/delivery-targets", &[], None)
             .await
     }
 
@@ -527,5 +563,30 @@ mod tests {
         let field = &b.fields.clone().unwrap()[0];
         assert_eq!(field.field_type.as_deref(), Some("text"));
         assert_eq!(field.default.as_ref().and_then(Value::as_str), Some("KNMI"));
+    }
+
+    #[test]
+    fn delivery_targets_decode_tolerantly() {
+        // E2.3: the editor's deliver-picker feed (mobile
+        // DeliveryTargetsResponse — id required, the rest defaulted).
+        let got: DeliveryTargetsResponse = serde_json::from_value(serde_json::json!({
+            "targets": [
+                {"id": "local", "name": "Local (save only)", "home_target_set": true},
+                {"id": "telegram", "home_env_var": "TELEGRAM_CHAT"}
+            ]
+        }))
+        .unwrap();
+        let targets = got.targets.clone().unwrap();
+        assert_eq!(targets[0].name.as_deref(), Some("Local (save only)"));
+        assert_eq!(targets[0].home_target_set, Some(true));
+        assert_eq!(targets[1].home_target_set, None);
+        assert_eq!(targets[1].name, None);
+        // Missing targets key = an empty picker feed (tolerant reader).
+        let none: DeliveryTargetsResponse = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(none.targets.is_none());
+        // id missing → decode failure (required).
+        assert!(
+            serde_json::from_value::<DeliveryTarget>(serde_json::json!({"name": "n"})).is_err()
+        );
     }
 }
