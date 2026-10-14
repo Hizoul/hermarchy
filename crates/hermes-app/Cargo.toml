@@ -30,6 +30,11 @@ serde_json = "1"
 # Card T8 chat engine: sync (mpsc/broadcast/watch channels), time (timers +
 # canned fixture delays), macros (tokio::select!/spawn in tests).
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+# Card E2.4: the kanban events socket (mobile KanbanEventsClient port) — a
+# plain tungstenite client, NOT the JSON-RPC WsClient channel. Same version
+# line as hermes-proto so one tungstenite build is shared.
+tokio-tungstenite = "0.28"
+futures-util = "0.3"
 
 [features]
 # Live end-to-end chat test against a real dashboard (tests/live_chat_gw.rs);

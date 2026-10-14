@@ -53,6 +53,12 @@ ApplicationWindow {
         id: cron
     }
 
+    // Card E2.4 kanban bridge: ONE instance for the whole app (chat
+    // parity); the KanbanScreen page binds to it.
+    Kanban {
+        id: kanban
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -66,6 +72,7 @@ ApplicationWindow {
             sessions.pumpSessions()
             logs.pumpLogs()
             cron.pumpCron()
+            kanban.pumpKanban()
         }
     }
 
@@ -138,12 +145,18 @@ ApplicationWindow {
                 id: cronPage
                 CronScreen {}
             }
+            // Card E2.4 kanban page.
+            Component {
+                id: kanbanPage
+                KanbanScreen {}
+            }
             readonly property var pages: ({
                 "chat": chatPage,
                 "sessions": sessionsPage,
                 "connect": connectPage,
                 "logs": logsPage,
-                "cron": cronPage
+                "cron": cronPage,
+                "kanban": kanbanPage
             })
 
             function ensurePage() {

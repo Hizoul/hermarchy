@@ -94,21 +94,56 @@ pub fn build_ws_url(
     // decode as space inside the credential — base64url tickets never contain
     // either, but tokens may). Everything outside the unreserved set becomes
     // %XX uppercase hex.
-    let encoded = {
-        let mut out = String::with_capacity(credential.len());
-        for byte in credential.bytes() {
-            match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
-                    out.push(byte as char)
-                }
-                other => out.push_str(&format!("%{other:02X}")),
-            }
-        }
-        out
-    };
+    let encoded = ws_query_encode(credential);
     let separator = if ws_url.query().is_some() { "&" } else { "?" };
     let final_url = format!("{ws_url}{separator}{}={encoded}", auth_param.as_str());
     Ok(final_url)
+}
+
+/// OkHttp `addQueryParameter` parity encoder (see [`build_ws_url`]): form
+/// encode with `%20`, everything outside the unreserved set becomes
+/// `%XX` uppercase hex. Used for the plain events-socket handshake's extra
+/// query pairs (`board`/`since`, E2.4) so ONE encoder rule signs every value.
+pub fn ws_query_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// [`build_ws_url`] with extra query pairs appended after the auth parameter
+/// (mobile `ServerEndpoint.webSocketUrl(path, authParameter, credential,
+/// extraParams)` — the kanban events socket handshakes with `board` and an
+/// optional `since`; E2.4). `None` values are omitted entirely (mobile
+/// `queryCursor?.let { put(...) }`); keys are caller constants (never
+/// encoded), values are [`ws_query_encode`]-encoded. The auth parameter is
+/// ALWAYS present in the base URL, so every pair joins with `&`.
+pub fn build_ws_url_with_params(
+    base_url: &str,
+    ws_path: &str,
+    auth_param: WsAuthParam,
+    credential: &str,
+    extra: &[(&str, Option<String>)],
+) -> Result<String, UrlBuildError> {
+    let mut url = build_ws_url(base_url, ws_path, auth_param, credential)?;
+    debug_assert!(
+        url.contains('?'),
+        "build_ws_url always appends the auth parameter's query"
+    );
+    for (key, value) in extra {
+        let Some(value) = value else { continue };
+        url.push('&');
+        url.push_str(key);
+        url.push('=');
+        url.push_str(&ws_query_encode(value));
+    }
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -183,5 +218,38 @@ mod tests {
     #[test]
     fn non_http_base_is_rejected() {
         assert!(build_ws_url("ftp://host", DEFAULT_WS_PATH, WsAuthParam::Token, "t").is_err());
+    }
+
+    #[test]
+    fn extra_params_append_board_and_since() {
+        // The events-socket handshake shape (mobile extraParams):
+        // path + auth param first, then `board`, then `since` in order;
+        // a None value is omitted entirely.
+        let url = build_ws_url_with_params(
+            "http://10.0.0.7:8080",
+            "api/plugins/kanban/events",
+            WsAuthParam::Ticket,
+            "tick",
+            &[("board", Some("rusty-desktop".to_owned())), ("since", Some("7".to_owned()))],
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "ws://10.0.0.7:8080/api/plugins/kanban/events?ticket=tick&board=rusty-desktop&since=7"
+        );
+        let no_since = build_ws_url_with_params(
+            "http://h",
+            "api/plugins/kanban/events",
+            WsAuthParam::Token,
+            "t",
+            &[("board", Some("b".to_owned())), ("since", None)],
+        )
+        .unwrap();
+        assert_eq!(
+            no_since,
+            "ws://h/api/plugins/kanban/events?token=t&board=b",
+            "a None pair is omitted (mobile queryCursor?.let parity)"
+        );
+        assert_eq!(ws_query_encode("a b&c=d"), "a%20b%26c%3Dd");
     }
 }

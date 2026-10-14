@@ -8,7 +8,8 @@
 #   container/run.sh fmt      -> cargo fmt --all -- --check
 #   container/run.sh selftest -> build hermes-app + run the offscreen smoke
 #                                (T6 shell replay + T8 chatsmoke + E1.2
-#                                sessionsmoke + E1.4 logssmoke; offscreen
+#                                sessionsmoke + E1.4 logssmoke + E2.2
+#                                cronsmoke + E2.4 kanbansmoke; offscreen
 #                                platform forced itself; exit code is the
 #                                verdict)
 #   container/run.sh smoke    -> card gate scoped to hermes-app: fmt + clippy
@@ -41,6 +42,7 @@ case "${1:-bash}" in
   sessionsmoke) set -- cargo run -q -p hermes-app -- --sessionsmoke ;;
   logssmoke) set -- cargo run -q -p hermes-app -- --logssmoke ;;
   cronsmoke) set -- cargo run -q -p hermes-app -- --cronsmoke ;;
+  kanbansmoke) set -- cargo run -q -p hermes-app -- --kanbansmoke ;;
   smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
        cargo clippy -p hermes-app --all-targets -- -D warnings &&
        cargo test -p hermes-app &&
@@ -49,7 +51,8 @@ case "${1:-bash}" in
        cargo run -q -p hermes-app -- --chatsmoke &&
        cargo run -q -p hermes-app -- --sessionsmoke &&
        cargo run -q -p hermes-app -- --logssmoke &&
-       cargo run -q -p hermes-app -- --cronsmoke" ;;
+       cargo run -q -p hermes-app -- --cronsmoke &&
+       cargo run -q -p hermes-app -- --kanbansmoke" ;;
   bash|sh) : ;;
 esac
 exec podman run --rm -i \

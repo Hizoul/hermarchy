@@ -38,6 +38,9 @@ fn main() {
                 // Card E2.2 cron:
                 "qml/CronScreen.qml",
                 "qml/CronSmoke.qml",
+                // Card E2.4 kanban:
+                "qml/KanbanScreen.qml",
+                "qml/KanbanSmoke.qml",
             ]),
     )
     // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /
@@ -51,6 +54,7 @@ fn main() {
         "src/sessions_bridge.rs",
         "src/logs_bridge.rs",
         "src/cron_bridge.rs",
+        "src/kanban_bridge.rs",
     ])
     .build();
 }

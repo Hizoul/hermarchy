@@ -45,7 +45,10 @@ pub use credentials::{
 pub use incoming::{CONNECTION_LOST_MESSAGE, RpcCallError, WsIncoming};
 pub use kanban_events::{KanbanEvent, KanbanEventsEnvelope, parse_kanban_events_frame};
 pub use replay::DedupeGate;
-pub use url::{DEFAULT_WS_PATH, TICKET_PATH, UrlBuildError, build_ws_url};
+pub use url::{
+    DEFAULT_WS_PATH, TICKET_PATH, UrlBuildError, build_ws_url, build_ws_url_with_params,
+    ws_query_encode,
+};
 
 #[cfg(test)]
 mod tests {

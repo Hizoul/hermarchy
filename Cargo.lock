@@ -616,12 +616,14 @@ dependencies = [
  "cxx-qt",
  "cxx-qt-build",
  "cxx-qt-lib",
+ "futures-util",
  "hermes-proto",
  "hermes-store",
  "rusqlite",
  "serde",
  "serde_json",
  "tokio",
+ "tokio-tungstenite",
  "wiremock",
 ]
 

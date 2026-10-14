@@ -1,0 +1,583 @@
+//! E2.4 Kanban bridge — the QObject wiring the kanban engine into QML.
+//!
+//! Split mirrors T8/E1.2/E1.4/E2.2: ALL logic lives in the Qt-free engine
+//! ([`crate::kanban`]); this file only binds engine snapshots to Qt
+//! properties and forwards GUI-side commands. The board renders from the
+//! card-locked PARALLEL QStringList properties (columns + a FLAT visible
+//! card list with per-column start offsets, consumed by nested Repeaters)
+//! — cxx-qt 0.10 has NO list-model surface (protocol-notes bridge
+//! decision); collapse is engine state, applied before flattening.
+//!
+//! Secrets discipline: nothing here logs; ids travel engine-ward only.
+//! Every QML-facing invokable carries an explicit `cxx_name` (cxx-qt 0.10
+//! does NOT auto-camelCase — traced, repo rule).
+
+use core::pin::Pin;
+use cxx_qt::CxxQtType;
+use cxx_qt_lib::{QString, QStringList};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use crate::kanban::{KanbanEngine, KanbanEngineConfig, KanbanSnapshot};
+
+/// Kanbansmoke verdict statics — consumed by main.rs after the event loop
+/// exits (CRONSMOKE_* pattern). No secrets ever ride here.
+pub static KANBANSMOKE_DONE: AtomicBool = AtomicBool::new(false);
+pub static KANBANSMOKE_FAILED: AtomicBool = AtomicBool::new(false);
+pub static KANBANSMOKE_REPORT: Mutex<String> = Mutex::new(String::new());
+
+/// The bridge definition for the kanban QObject.
+#[cxx_qt::bridge]
+pub mod qobject {
+    unsafe extern "C++" {
+        include!("cxx-qt-lib/qstring.h");
+        /// A Qt Core UTF-16 string.
+        type QString = cxx_qt_lib::QString;
+        include!("cxx-qt-lib/qstringlist.h");
+        /// A Qt Core list of strings (board/column/card rows into QML).
+        type QStringList = cxx_qt_lib::QStringList;
+    }
+
+    extern "RustQt" {
+        /// Kanban screen state + the engine handle (card E2.4).
+        #[qobject]
+        #[qml_element]
+        // ── the boards switcher: parallel arrays ──
+        #[qproperty(
+            QStringList,
+            board_ids,
+            cxx_name = "boardIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            board_labels,
+            cxx_name = "boardLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            board_selected,
+            cxx_name = "boardSelected",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            selected_board_id,
+            cxx_name = "selectedBoardId",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── the column view: parallel arrays (the column Repeater) ──
+        #[qproperty(
+            QStringList,
+            col_names,
+            cxx_name = "colNames",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            col_headers,
+            cxx_name = "colHeaders",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            col_slots,
+            cxx_name = "colSlots",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            col_starts,
+            cxx_name = "colStarts",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            col_visible,
+            cxx_name = "colVisible",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            col_counts,
+            cxx_name = "colCounts",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            col_collapsed,
+            cxx_name = "colCollapsed",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── the FLAT visible cards (the card Repeater inside one) ──
+        #[qproperty(
+            QStringList,
+            card_ids,
+            cxx_name = "cardIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_short_ids,
+            cxx_name = "cardShortIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_titles,
+            cxx_name = "cardTitles",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_statuses,
+            cxx_name = "cardStatuses",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_status_slots,
+            cxx_name = "cardStatusSlots",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_summaries,
+            cxx_name = "cardSummaries",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_assignees,
+            cxx_name = "cardAssignees",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_priorities,
+            cxx_name = "cardPriorities",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_progresses,
+            cxx_name = "cardProgresses",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_comments,
+            cxx_name = "cardComments",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_links,
+            cxx_name = "cardLinks",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            card_warnings,
+            cxx_name = "cardWarnings",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── sync status (the chip: copy + theme slot) ──
+        #[qproperty(
+            QString,
+            sync_status,
+            cxx_name = "syncStatus",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            sync_slot,
+            cxx_name = "syncSlot",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── view state ──
+        #[qproperty(bool, loading, READ, NOTIFY = kanban_changed)]
+        #[qproperty(QString, error, READ, NOTIFY = kanban_changed)]
+        #[qproperty(
+            bool,
+            error_auth_stale,
+            cxx_name = "errorAuthStale",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── completed board deliveries (the smoke's assertions) ──
+        #[qproperty(i32, refresh_seq, cxx_name = "refreshSeq", READ, NOTIFY = kanban_changed)]
+        // ── fixture introspection (kanbansmoke; secrets-free) ──
+        #[qproperty(
+            QString,
+            tail_state,
+            cxx_name = "tailState",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            i32,
+            fixture_reloads,
+            cxx_name = "fixtureReloads",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            i32,
+            fixture_nudges,
+            cxx_name = "fixtureNudges",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            i32,
+            fixture_events,
+            cxx_name = "fixtureEvents",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── kanbansmoke mode (the offscreen driver attaches on it) ──
+        #[qproperty(bool, kanbansmoke, READ, NOTIFY = kanban_changed)]
+        type Kanban = super::KanbanRust;
+
+        /// Shared property-change notification for every property above.
+        #[qsignal]
+        #[cxx_name = "kanbanChanged"]
+        fn kanban_changed(self: Pin<&mut Self>);
+
+        /// The kanbansmoke driver wrote its verdict; QML forwards this to
+        /// `Qt.quit()` so main.rs can consume the `KANBANSMOKE_*` statics.
+        #[qsignal]
+        #[cxx_name = "kanbansmokeFinish"]
+        fn kanbansmoke_finish(self: Pin<&mut Self>);
+
+        /// Snapshot pump: drains engine snapshots onto the properties (a
+        /// Timer calls it; all Qt mutations stay on the GUI thread).
+        #[qinvokable]
+        #[cxx_name = "pumpKanban"]
+        fn pump_kanban(self: Pin<&mut Self>);
+
+        /// Attach to a saved connection profile (empty id = the selected
+        /// profile) + the full boards flow; secrets never cross here.
+        #[qinvokable]
+        #[cxx_name = "activate"]
+        fn activate(self: Pin<&mut Self>, profile_id: &QString);
+
+        /// Full boards flow (retry / manual refresh — mobile onRefresh).
+        #[qinvokable]
+        #[cxx_name = "refresh"]
+        fn refresh(self: Pin<&mut Self>);
+
+        /// Switch the active board (mobile selectBoard).
+        #[qinvokable]
+        #[cxx_name = "selectBoard"]
+        fn select_board(self: Pin<&mut Self>, slug: &QString);
+
+        /// Toggle a column's collapse (engine state, no REST trip).
+        #[qinvokable]
+        #[cxx_name = "toggleCollapse"]
+        fn toggle_collapse(self: Pin<&mut Self>, column: &QString);
+
+        /// --kanbansmoke only: the in-memory canned fixture (no sockets,
+        /// no stores).
+        #[qinvokable]
+        #[cxx_name = "startKanbansmoke"]
+        fn start_kanbansmoke(self: Pin<&mut Self>);
+
+        /// Fixture-only: push three canned events batches (the burst
+        /// coalescing leg); a no-op in real mode.
+        #[qinvokable]
+        #[cxx_name = "debugPushEvents"]
+        fn debug_push_events(self: Pin<&mut Self>);
+
+        /// Fixture-only: a canned close-1008 (BoardUnavailable + no
+        /// reconnect); a no-op in real mode.
+        #[qinvokable]
+        #[cxx_name = "debugClose1008"]
+        fn debug_close_1008(self: Pin<&mut Self>);
+
+        /// Drive one backstop tick NOW (the real task ticks every 60 s;
+        /// the smoke drives the same handler deterministically).
+        #[qinvokable]
+        #[cxx_name = "debugPollTick"]
+        fn debug_poll_tick(self: Pin<&mut Self>);
+
+        /// Arm a dispatcher nudge (400 ms debounce; the fixture counts).
+        #[qinvokable]
+        #[cxx_name = "debugNudge"]
+        fn debug_nudge(self: Pin<&mut Self>);
+
+        /// Kanbansmoke driver's verdict (KanbanSmoke.qml; never called in
+        /// normal runs). First call wins — a late watchdog cannot overwrite.
+        #[qinvokable]
+        #[cxx_name = "finishKanbansmoke"]
+        fn finish_kanbansmoke(self: Pin<&mut Self>, failed: bool, report: &QString);
+    }
+}
+
+/// Rust state behind the `Kanban` QObject. Property fields ARE the storage.
+pub struct KanbanRust {
+    board_ids: QStringList,
+    board_labels: QStringList,
+    board_selected: QStringList,
+    selected_board_id: QString,
+    col_names: QStringList,
+    col_headers: QStringList,
+    col_slots: QStringList,
+    col_starts: QStringList,
+    col_visible: QStringList,
+    col_counts: QStringList,
+    col_collapsed: QStringList,
+    card_ids: QStringList,
+    card_short_ids: QStringList,
+    card_titles: QStringList,
+    card_statuses: QStringList,
+    card_status_slots: QStringList,
+    card_summaries: QStringList,
+    card_assignees: QStringList,
+    card_priorities: QStringList,
+    card_progresses: QStringList,
+    card_comments: QStringList,
+    card_links: QStringList,
+    card_warnings: QStringList,
+    sync_status: QString,
+    sync_slot: QString,
+    loading: bool,
+    error: QString,
+    error_auth_stale: bool,
+    refresh_seq: i32,
+    tail_state: QString,
+    fixture_reloads: i32,
+    fixture_nudges: i32,
+    fixture_events: i32,
+    kanbansmoke: bool,
+    /// Owned kanban engine (tokio sidecar + mpsc snapshot endpoint).
+    engine: KanbanEngine,
+    /// Snapshot channel drained by `pump_kanban` on the GUI thread.
+    engine_rx: Arc<Mutex<std::sync::mpsc::Receiver<KanbanSnapshot>>>,
+}
+
+impl Default for KanbanRust {
+    fn default() -> Self {
+        KanbanRust::with_engine_config(KanbanEngineConfig::default())
+    }
+}
+
+impl KanbanRust {
+    fn with_engine_config(cfg: KanbanEngineConfig) -> Self {
+        let engine = KanbanEngine::with_config(cfg);
+        let engine_rx = engine.receiver();
+        Self {
+            board_ids: QStringList::default(),
+            board_labels: QStringList::default(),
+            board_selected: QStringList::default(),
+            selected_board_id: QString::default(),
+            col_names: QStringList::default(),
+            col_headers: QStringList::default(),
+            col_slots: QStringList::default(),
+            col_starts: QStringList::default(),
+            col_visible: QStringList::default(),
+            col_counts: QStringList::default(),
+            col_collapsed: QStringList::default(),
+            card_ids: QStringList::default(),
+            card_short_ids: QStringList::default(),
+            card_titles: QStringList::default(),
+            card_statuses: QStringList::default(),
+            card_status_slots: QStringList::default(),
+            card_summaries: QStringList::default(),
+            card_assignees: QStringList::default(),
+            card_priorities: QStringList::default(),
+            card_progresses: QStringList::default(),
+            card_comments: QStringList::default(),
+            card_links: QStringList::default(),
+            card_warnings: QStringList::default(),
+            sync_status: QString::default(),
+            sync_slot: QString::default(),
+            loading: false,
+            error: QString::default(),
+            error_auth_stale: false,
+            refresh_seq: 0,
+            tail_state: QString::default(),
+            fixture_reloads: 0,
+            fixture_nudges: 0,
+            fixture_events: 0,
+            kanbansmoke: std::env::args().any(|arg| arg == "--kanbansmoke"),
+            engine,
+            engine_rx,
+        }
+    }
+}
+
+impl qobject::Kanban {
+    // ── invokables ───────────────────────────────────────────────────────
+
+    /// Drain queued engine snapshots onto the properties (newest wins —
+    /// cumulative states collapse at the frame level, pump parity).
+    pub fn pump_kanban(mut self: Pin<&mut Self>) {
+        let newest = {
+            let rx = self.as_ref().rust().engine_rx.clone();
+            let guard = rx.lock().expect("kanban engine receiver mutex poisoned");
+            let mut last: Option<KanbanSnapshot> = None;
+            while let Ok(snapshot) = guard.try_recv() {
+                last = Some(snapshot);
+            }
+            last
+        };
+        let Some(snapshot) = newest else {
+            return;
+        };
+        self.as_mut().rust_set(|rust| {
+            rust.board_ids = qsl_snap(snapshot.board_ids.clone());
+            rust.board_labels = qsl_snap(snapshot.board_labels.clone());
+            rust.board_selected = qsl_snap(snapshot.board_selected.clone());
+            rust.selected_board_id = QString::from(snapshot.selected_board_id.as_str());
+            rust.col_names = qsl_snap(snapshot.board.columns.iter().map(|c| c.name.clone()));
+            rust.col_headers = qsl_snap(snapshot.board.columns.iter().map(|c| c.header.clone()));
+            rust.col_slots = qsl_snap(snapshot.board.columns.iter().map(|c| c.slot.to_owned()));
+            rust.col_starts = qsl_snap(snapshot.board.columns.iter().map(|c| c.start.to_string()));
+            rust.col_visible =
+                qsl_snap(snapshot.board.columns.iter().map(|c| c.visible.to_string()));
+            rust.col_counts = qsl_snap(snapshot.board.columns.iter().map(|c| c.count.to_string()));
+            rust.col_collapsed = qsl_snap(
+                snapshot
+                    .board
+                    .columns
+                    .iter()
+                    .map(|c| c.collapsed.to_string()),
+            );
+            rust.card_ids = qsl_snap(snapshot.board.cards.iter().map(|c| c.id.clone()));
+            rust.card_short_ids = qsl_snap(snapshot.board.cards.iter().map(|c| c.short_id.clone()));
+            rust.card_titles = qsl_snap(snapshot.board.cards.iter().map(|c| c.title.clone()));
+            rust.card_statuses = qsl_snap(snapshot.board.cards.iter().map(|c| c.status.clone()));
+            rust.card_status_slots = qsl_snap(
+                snapshot
+                    .board
+                    .cards
+                    .iter()
+                    .map(|c| c.status_slot.to_owned()),
+            );
+            rust.card_summaries = qsl_snap(snapshot.board.cards.iter().map(|c| c.summary.clone()));
+            rust.card_assignees = qsl_snap(snapshot.board.cards.iter().map(|c| c.assignee.clone()));
+            rust.card_priorities =
+                qsl_snap(snapshot.board.cards.iter().map(|c| c.priority.clone()));
+            rust.card_progresses =
+                qsl_snap(snapshot.board.cards.iter().map(|c| c.progress.clone()));
+            rust.card_comments = qsl_snap(snapshot.board.cards.iter().map(|c| c.comments.clone()));
+            rust.card_links = qsl_snap(snapshot.board.cards.iter().map(|c| c.links.clone()));
+            rust.card_warnings = qsl_snap(snapshot.board.cards.iter().map(|c| c.warnings.clone()));
+            rust.sync_status = QString::from(snapshot.sync_status);
+            rust.sync_slot = QString::from(snapshot.sync_slot);
+            rust.loading = snapshot.loading;
+            rust.error = QString::from(snapshot.error.as_str());
+            rust.error_auth_stale = snapshot.error_auth_stale;
+            rust.refresh_seq = i32::try_from(snapshot.refresh_seq).unwrap_or(i32::MAX);
+            rust.tail_state = QString::from(snapshot.tail_state.as_str());
+            rust.fixture_reloads = i32::try_from(snapshot.fixture_reloads).unwrap_or(i32::MAX);
+            rust.fixture_nudges = i32::try_from(snapshot.fixture_nudges).unwrap_or(i32::MAX);
+            rust.fixture_events = i32::try_from(snapshot.fixture_events_seen).unwrap_or(i32::MAX);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn activate(mut self: Pin<&mut Self>, profile_id: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .activate(&profile_id.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn refresh(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.load();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn select_board(mut self: Pin<&mut Self>, slug: &QString) {
+        self.as_ref().rust().engine.select_board(&slug.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn toggle_collapse(mut self: Pin<&mut Self>, column: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .toggle_collapse(&column.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn start_kanbansmoke(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.start_fixture();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn debug_push_events(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.debug_push_events();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn debug_close_1008(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.debug_close_1008();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn debug_poll_tick(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.debug_poll_tick();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn debug_nudge(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.nudge();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn finish_kanbansmoke(mut self: Pin<&mut Self>, failed: bool, report: &QString) {
+        // First verdict wins (selftest/cronsmoke precedent).
+        if KANBANSMOKE_DONE.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        *KANBANSMOKE_REPORT
+            .lock()
+            .expect("kanbansmoke report poisoned") = report.to_string();
+        KANBANSMOKE_FAILED.store(failed, Ordering::SeqCst);
+        self.as_mut().kanbansmoke_finish();
+    }
+
+    // ── helper (GUI thread only) ─────────────────────────────────────────
+
+    /// Mutate the Rust state through the pinned wrapper in one borrow.
+    fn rust_set(mut self: Pin<&mut Self>, f: impl FnOnce(&mut KanbanRust)) {
+        // See chat_bridge.rs: KanbanRust is a plain data struct (Unpin);
+        // the pinned cxx-qt wrapper yields &mut for the closure.
+        f(self.as_mut().rust_mut().get_mut());
+    }
+}
+
+fn qsl_snap(items: impl IntoIterator<Item = String>) -> QStringList {
+    items.into_iter().map(QString::from).collect()
+}

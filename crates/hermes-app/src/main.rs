@@ -11,6 +11,9 @@ mod chat_engine;
 mod connect;
 mod cron;
 mod cron_bridge;
+mod kanban;
+mod kanban_bridge;
+mod kanban_events;
 mod logs;
 mod logs_bridge;
 mod qobjects;
@@ -25,6 +28,7 @@ use std::sync::atomic::Ordering;
 
 use crate::chat_bridge::{CHATSMOKE_DONE, CHATSMOKE_FAILED, CHATSMOKE_REPORT};
 use crate::cron_bridge::{CRONSMOKE_DONE, CRONSMOKE_FAILED, CRONSMOKE_REPORT};
+use crate::kanban_bridge::{KANBANSMOKE_DONE, KANBANSMOKE_FAILED, KANBANSMOKE_REPORT};
 use crate::logs_bridge::{LOGSSMOKE_DONE, LOGSSMOKE_FAILED, LOGSSMOKE_REPORT};
 use crate::qobjects::QML_READY;
 use crate::sessions_bridge::{SESSIONSMOKE_DONE, SESSIONSMOKE_FAILED, SESSIONSMOKE_REPORT};
@@ -34,10 +38,17 @@ use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
 
 /// qrc URL of the root QML file. Chatsmoke / sessionsmoke / logssmoke /
-/// cronsmoke load their own driver roots. Note the module URI's dots become
-/// path segments: the qrc registers under /qt/qml/com/m57/rustyhermes/…,
-/// matching the cxx-qt cargo_without_cmake example.
-fn qml_main_url(chatsmoke: bool, sessionsmoke: bool, logssmoke: bool, cronsmoke: bool) -> String {
+/// cronsmoke / kanbansmoke load their own driver roots. Note the module
+/// URI's dots become path segments: the qrc registers under
+/// /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt cargo_without_cmake
+/// example.
+fn qml_main_url(
+    chatsmoke: bool,
+    sessionsmoke: bool,
+    logssmoke: bool,
+    cronsmoke: bool,
+    kanbansmoke: bool,
+) -> String {
     let page = if chatsmoke {
         "ChatSmoke.qml"
     } else if sessionsmoke {
@@ -46,6 +57,8 @@ fn qml_main_url(chatsmoke: bool, sessionsmoke: bool, logssmoke: bool, cronsmoke:
         "LogsSmoke.qml"
     } else if cronsmoke {
         "CronSmoke.qml"
+    } else if kanbansmoke {
+        "KanbanSmoke.qml"
     } else {
         "main.qml"
     };
@@ -64,8 +77,9 @@ fn main() {
     let sessionsmoke = std::env::args().any(|arg| arg == "--sessionsmoke");
     let logssmoke = std::env::args().any(|arg| arg == "--logssmoke");
     let cronsmoke = std::env::args().any(|arg| arg == "--cronsmoke");
+    let kanbansmoke = std::env::args().any(|arg| arg == "--kanbansmoke");
 
-    if selftest || chatsmoke || sessionsmoke || logssmoke || cronsmoke {
+    if selftest || chatsmoke || sessionsmoke || logssmoke || cronsmoke || kanbansmoke {
         // Headless smokes: force the offscreen platform plugin unless the
         // caller already picked one. QApplication resolves this env when it
         // selects the platform plugin at startup.
@@ -96,7 +110,42 @@ fn main() {
             sessionsmoke,
             logssmoke,
             cronsmoke,
+            kanbansmoke,
         )));
+    }
+
+    if kanbansmoke {
+        // The fixture driver runs the REAL KanbanScreen page (the fixture
+        // arms first, then the loader); run the event loop until the
+        // KanbanSmoke driver quits (verdict in the KANBANSMOKE_* statics).
+        // A plain thread watchdog covers a BROKEN page load (CronSmoke
+        // precedent).
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !KANBANSMOKE_DONE.load(Ordering::SeqCst) {
+                eprintln!("kanbansmoke FAILED: watchdog timeout — the driver never finished");
+                std::process::exit(2);
+            }
+        });
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+        if !KANBANSMOKE_DONE.load(Ordering::SeqCst) {
+            eprintln!("kanbansmoke FAILED: the driver never finished");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            KANBANSMOKE_REPORT
+                .lock()
+                .expect("kanbansmoke report poisoned")
+        );
+        if KANBANSMOKE_FAILED.load(Ordering::SeqCst) {
+            eprintln!("kanbansmoke FAILED: the fixture replay found regressions");
+            std::process::exit(1);
+        }
+        println!("kanbansmoke ok: kanban bridge + fixture engine + tail coordinator green");
+        return;
     }
 
     if cronsmoke {
@@ -232,7 +281,7 @@ fn main() {
         if !QML_READY.load(Ordering::SeqCst) {
             eprintln!(
                 "selftest FAILED: engine load of {} did not produce the root object",
-                qml_main_url(false, false, false, false)
+                qml_main_url(false, false, false, false, false)
             );
             std::process::exit(1);
         }
