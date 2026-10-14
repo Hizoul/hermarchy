@@ -292,6 +292,10 @@ impl ShellRust {
                 self.set_screen(shortcuts::SCREENS[3].id);
                 Vec::new()
             }
+            ActionId::NavCron => {
+                self.set_screen(shortcuts::SCREENS[4].id);
+                Vec::new()
+            }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -508,6 +512,7 @@ mod tests {
                 "nav.sessions",
                 "nav.connect",
                 "nav.logs",
+                "nav.cron",
                 "chat.focus_composer",
                 "app.open_palette",
                 "app.quit"
@@ -531,6 +536,7 @@ mod tests {
                 "nav.sessions",
                 "nav.connect",
                 "nav.logs",
+                "nav.cron",
                 "app.open_palette"
             ]
         );
@@ -544,6 +550,7 @@ mod tests {
                 "nav.sessions",
                 "nav.connect",
                 "nav.logs",
+                "nav.cron",
                 "app.open_palette"
             ]
         );
@@ -591,11 +598,11 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 7 rows on the chat screen (E1.4 table)
+        let mut shell = shell_open(); // 8 rows on the chat screen (E2.2 table)
         for _ in 0..10 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 6);
+        assert_eq!(shell.palette_index, 7);
         for _ in 0..10 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
@@ -664,13 +671,17 @@ mod tests {
         let (moved, _) = shell.nav_to(2);
         assert!(moved);
         assert_eq!(shell.current_screen.to_string(), "connect");
-        // E1.4: the appended 4th rail seat is the logs screen.
+        // E1.4: the appended 4th rail seat is the logs screen; E2.2: the
+        // 5th is cron.
         let (moved, _) = shell.nav_to(3);
         assert!(moved);
         assert_eq!(shell.current_screen.to_string(), "logs");
+        let (moved, _) = shell.nav_to(4);
+        assert!(moved);
+        assert_eq!(shell.current_screen.to_string(), "cron");
         let (moved, _) = shell.nav_to(9);
         assert!(!moved, "out-of-range rail index is rejected");
-        assert_eq!(shell.current_screen.to_string(), "logs");
+        assert_eq!(shell.current_screen.to_string(), "cron");
     }
 
     #[test]

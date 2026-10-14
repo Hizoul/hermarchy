@@ -16,6 +16,7 @@ pub enum ActionId {
     NavSessions,
     NavConnect,
     NavLogs,
+    NavCron,
     FocusComposer,
     FocusSearch,
     OpenPalette,
@@ -36,7 +37,7 @@ pub struct Screen {
     pub label: &'static str,
 }
 
-pub const SCREENS: [Screen; 4] = [
+pub const SCREENS: [Screen; 5] = [
     Screen {
         id: "chat",
         label: "Chat",
@@ -49,12 +50,17 @@ pub const SCREENS: [Screen; 4] = [
         id: "connect",
         label: "Connect",
     },
-    // E1.4: APPEND-ONLY growth — the first three entries sit exactly where
-    // E1.2 left them (hotspot serialization); logs joins as the 4th rail
-    // entry (Ctrl+4).
     Screen {
         id: "logs",
         label: "Logs",
+    },
+    // E2.2: APPEND-ONLY growth — the four E1.4 entries sit exactly where
+    // they stood (hotspot serialization: E2.4 kanban is parent-serialized on
+    // this table); cron joins as the 5th rail entry (Ctrl+5, mirrors
+    // mobile's AUTOMATE grouping with cron before kanban).
+    Screen {
+        id: "cron",
+        label: "Cron",
     },
 ];
 
@@ -166,6 +172,7 @@ const KEYS_CTRL_1: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'1'), CTRL)];
 const KEYS_CTRL_2: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'2'), CTRL)];
 const KEYS_CTRL_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), CTRL)];
 const KEYS_CTRL_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), CTRL)];
+const KEYS_CTRL_5: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'5'), CTRL)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
@@ -184,7 +191,7 @@ const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
 const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 12] = [
+pub static REGISTRY: [ShortcutAction; 13] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -215,6 +222,15 @@ pub static REGISTRY: [ShortcutAction; 12] = [
         label: SCREENS[3].label,
         sequence: "Ctrl+4",
         keys: &KEYS_CTRL_4,
+        scopes: &SCOPE_MAIN,
+    },
+    // E2.2: the appended 5th rail seat; the earlier seats did not move.
+    ShortcutAction {
+        id: "nav.cron",
+        action_id: ActionId::NavCron,
+        label: SCREENS[4].label,
+        sequence: "Ctrl+5",
+        keys: &KEYS_CTRL_5,
         scopes: &SCOPE_MAIN,
     },
     ShortcutAction {
@@ -587,14 +603,17 @@ mod tests {
         let sessions = listed_actions("sessions");
         let connect = listed_actions("connect");
         let logs = listed_actions("logs");
-        assert_eq!(chat.len(), 7); // 4 nav + composer + palette + quit
-        assert_eq!(sessions.len(), 7); // 4 nav + focus_search + palette + quit
-        assert_eq!(connect.len(), 6); // E1.2 table growth: 4 nav + palette + quit
-        assert_eq!(logs.len(), 6); // E1.4: 4 nav + palette + quit (no screen action)
+        let cron = listed_actions("cron");
+        assert_eq!(chat.len(), 8); // 5 nav + composer + palette + quit
+        assert_eq!(sessions.len(), 8); // 5 nav + focus_search + palette + quit
+        assert_eq!(connect.len(), 7); // E1.2 table growth: 5 nav + palette + quit
+        assert_eq!(logs.len(), 7); // E1.4: 5 nav + palette + quit (no screen action)
+        assert_eq!(cron.len(), 7); // E2.2: 5 nav + palette + quit
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
         assert!(chat.iter().any(|a| a.id == "nav.logs"));
+        assert!(chat.iter().any(|a| a.id == "nav.cron"));
         assert_eq!(
             logs.iter().map(|a| a.id).collect::<Vec<&str>>(),
             vec![
@@ -602,6 +621,7 @@ mod tests {
                 "nav.sessions",
                 "nav.connect",
                 "nav.logs",
+                "nav.cron",
                 "app.open_palette",
                 "app.quit",
             ],
@@ -610,12 +630,13 @@ mod tests {
         assert!(!connect.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(!connect.iter().any(|a| a.id == "sessions.focus_search"));
         // E1.4 table growth rule: Ctrl+4 is nav.logs, the earlier seats did
-        // not move (Ctrl+3 stays nav.connect).
+        // not move (Ctrl+3 stays nav.connect). E2.2: Ctrl+5 is nav.cron.
         for (code, id) in [
             (b'1', "nav.chat"),
             (b'2', "nav.sessions"),
             (b'3', "nav.connect"),
             (b'4', "nav.logs"),
+            (b'5', "nav.cron"),
         ] {
             assert_eq!(
                 dispatch(&ctx("logs"), &ev(qt::key_ascii(code), qt::MOD_CTRL, "")).map(|a| a.id),
@@ -626,6 +647,7 @@ mod tests {
         assert_eq!(fuzzy_filter("sessions", "").len(), sessions.len());
         assert_eq!(fuzzy_filter("connect", "").len(), connect.len());
         assert_eq!(fuzzy_filter("logs", "").len(), logs.len());
+        assert_eq!(fuzzy_filter("cron", "").len(), cron.len());
     }
 
     #[test]
@@ -642,6 +664,7 @@ mod tests {
                 "nav.sessions",
                 "nav.connect",
                 "nav.logs",
+                "nav.cron",
                 "app.open_palette"
             ]
         );
