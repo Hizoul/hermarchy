@@ -230,7 +230,10 @@ mod tests {
             "api/plugins/kanban/events",
             WsAuthParam::Ticket,
             "tick",
-            &[("board", Some("rusty-desktop".to_owned())), ("since", Some("7".to_owned()))],
+            &[
+                ("board", Some("rusty-desktop".to_owned())),
+                ("since", Some("7".to_owned())),
+            ],
         )
         .unwrap();
         assert_eq!(
@@ -246,8 +249,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            no_since,
-            "ws://h/api/plugins/kanban/events?token=t&board=b",
+            no_since, "ws://h/api/plugins/kanban/events?token=t&board=b",
             "a None pair is omitted (mobile queryCursor?.let parity)"
         );
         assert_eq!(ws_query_encode("a b&c=d"), "a%20b%26c%3Dd");

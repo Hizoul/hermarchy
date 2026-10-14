@@ -223,7 +223,10 @@ pub struct KanbanTask {
 }
 
 /// Full task detail (mobile `KanbanTaskFull` = `KanbanTask` + the editor/
-/// result fields and diagnostics).
+/// result fields and diagnostics). The server dataclass ALSO carries the
+/// block fields (`block_kind`, `block_recurrences` — kanban_db.py:665-666,
+/// retained across unblock): mobile ignores them, the desktop detail renders
+/// the kind chip, so they decode here (additive, decode-only).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KanbanTaskFull {
     pub id: String,
@@ -287,6 +290,14 @@ pub struct KanbanTaskFull {
     pub consecutive_failures: i64,
     #[serde(default)]
     pub diagnostics: Vec<TaskDiagnostic>,
+    /// Typed block kind (`dependency|needs_input|capability|transient`; NULL
+    /// legacy/un-typed — kept across unblock, rendered current-only while
+    /// blocked).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block_kind: Option<String>,
+    /// Unblock-loop counter (0 on legacy payloads).
+    #[serde(default)]
+    pub block_recurrences: i64,
 }
 
 /// Detail-side event row (`KanbanDetailEvent`) — raw payload, history view.
@@ -736,6 +747,30 @@ mod tests {
                 .is_err(),
             "task without id/title/status must be rejected (mobile parity)"
         );
+    }
+
+    /// Block fields decode additively (the server dataclass carries them;
+    /// mobile ignores them) — pinned beside the detail test.
+    #[test]
+    fn task_block_fields_decode_additively() {
+        let detail: KanbanTaskDetailResponse = serde_json::from_value(serde_json::json!({
+            "task": {
+                "id": "t_3", "title": "q", "status": "blocked",
+                "block_kind": "needs_input", "block_recurrences": 2
+            }
+        }))
+        .unwrap();
+        let full = detail.task.as_ref().unwrap();
+        assert_eq!(full.block_kind.as_deref(), Some("needs_input"));
+        assert_eq!(full.block_recurrences, 2);
+        // Absent keys decode to the mobile defaults (unknown-keys ignored).
+        let bare: KanbanTaskDetailResponse = serde_json::from_value(serde_json::json!({
+            "task": {"id": "t_4", "title": "b", "status": "ready"}
+        }))
+        .unwrap();
+        let full = bare.task.as_ref().unwrap();
+        assert_eq!(full.block_kind, None);
+        assert_eq!(full.block_recurrences, 0);
     }
 
     #[test]
