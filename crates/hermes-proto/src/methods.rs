@@ -151,10 +151,13 @@ impl<P: ContractParams, R> ContractMethodMeta for RpcMethod<P, R> {
 // Each is a single-source (name, P, R) truth used by clients and the drift test.
 
 use crate::params::{
-    ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, PromptSubmitParams,
-    PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult, SessionCreateParams,
-    SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult,
-    SessionInterruptParams, SessionInterruptResult, SessionResumeParams, SessionResumeResult,
+    ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, ProcessKillParams,
+    ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopParams, ProcessStopResult,
+    PromptSubmitParams, PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult,
+    SessionCreateParams, SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult,
+    SessionHistoryResult, SessionIdParams, SessionInterruptParams, SessionInterruptResult,
+    SessionListParams, SessionListResult, SessionResumeParams, SessionResumeResult,
+    SessionStatusResult,
 };
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
@@ -186,6 +189,35 @@ pub const CONFIG_SET: RpcMethod<ConfigSetParams, Value> = RpcMethod::new("config
 pub const CLIENT_CAPABILITIES: RpcMethod<ClientCapabilitiesParams, Value> =
     RpcMethod::new("client.capabilities");
 
+// ── Ops subset (E1.1) ────────────────────────────────────────────────────────
+
+/// List stored sessions for the active profile (mobile `RpcMethod.kt:87`
+/// `SESSION_LIST`, `data object SessionListParams` params + `JsonElement`
+/// result — the desktop carries the contract-typed `SessionListResult`
+/// instead of the passthrough; profile is injected by the WS layer).
+pub const SESSION_LIST: RpcMethod<SessionListParams, SessionListResult> =
+    RpcMethod::new("session.list");
+/// Fetch the durable display transcript (mobile `WsMethods.kt:9` name
+/// constant only — no mobile typed class; shapes from the fixture).
+pub const SESSION_HISTORY: RpcMethod<SessionIdParams, SessionHistoryResult> =
+    RpcMethod::new("session.history");
+/// Rendered /status text (mobile `WsMethods.kt:8`, profile-scoped on mobile
+/// `WsMethods.kt:197`; also no mobile typed class — fixture shapes).
+pub const SESSION_STATUS: RpcMethod<SessionIdParams, SessionStatusResult> =
+    RpcMethod::new("session.status");
+/// Background processes owned by a session (mobile `WsMethods.kt:100`,
+/// E1.3 chat-attached panel).
+pub const PROCESS_LIST: RpcMethod<ProcessListParams, ProcessListResult> =
+    RpcMethod::new("process.list");
+/// Kill one background process (mobile `WsMethods.kt:103` +
+/// `ProcessKillParams.kt`).
+pub const PROCESS_KILL: RpcMethod<ProcessKillParams, ProcessKillResult> =
+    RpcMethod::new("process.kill");
+/// Kill every background process — the `/stop` second half (mobile
+/// `WsMethods.kt:106`, `ProcessStop.kt` object-params `{}`).
+pub const PROCESS_STOP: RpcMethod<ProcessStopParams, ProcessStopResult> =
+    RpcMethod::new("process.stop");
+
 /// Every typed method — the drift test iterates this (mobile `RpcMethods.all`).
 /// New typed methods must be appended here.
 pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
@@ -200,6 +232,12 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &CONFIG_GET,
         &CONFIG_SET,
         &CLIENT_CAPABILITIES,
+        &SESSION_LIST,
+        &SESSION_HISTORY,
+        &SESSION_STATUS,
+        &PROCESS_LIST,
+        &PROCESS_KILL,
+        &PROCESS_STOP,
     ]
 }
 
@@ -226,6 +264,16 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ConfigSetParams::all_fields_set()).ok()?)
     } else if method == CLIENT_CAPABILITIES.name {
         Some(serde_json::to_value(ClientCapabilitiesParams::all_fields_set()).ok()?)
+    } else if method == SESSION_LIST.name {
+        Some(serde_json::to_value(SessionListParams::all_fields_set()).ok()?)
+    } else if method == SESSION_HISTORY.name || method == SESSION_STATUS.name {
+        Some(serde_json::to_value(SessionIdParams::all_fields_set()).ok()?)
+    } else if method == PROCESS_LIST.name {
+        Some(serde_json::to_value(ProcessListParams::all_fields_set()).ok()?)
+    } else if method == PROCESS_KILL.name {
+        Some(serde_json::to_value(ProcessKillParams::all_fields_set()).ok()?)
+    } else if method == PROCESS_STOP.name {
+        Some(serde_json::to_value(ProcessStopParams::all_fields_set()).ok()?)
     } else {
         None
     }

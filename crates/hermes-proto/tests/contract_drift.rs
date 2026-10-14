@@ -13,6 +13,16 @@ use hermes_proto::methods::{GATEWAY_PING, HANDLED_SERVER_REQUESTS, LEGACY_RESPON
 const FIXTURE: &str = include_str!("fixtures/openrpc.json");
 const SOURCE: &str = include_str!("fixtures/SOURCE");
 
+/// E1.1 ops subset (six methods carried as typed descriptors).
+const OPS_METHODS: &[&str] = &[
+    "session.list",
+    "session.history",
+    "session.status",
+    "process.list",
+    "process.kill",
+    "process.stop",
+];
+
 fn contract() -> ContractIndex {
     ContractIndex::parse(FIXTURE).expect("vendored openrpc.json parses as the gateway contract")
 }
@@ -178,6 +188,82 @@ fn contract_still_exposes_the_chat_subset() {
         assert!(
             idx.is_method(name),
             "contract dropped chat-subset method '{name}'"
+        );
+    }
+}
+
+#[test]
+fn contract_still_exposes_the_ops_subset() {
+    let idx = contract();
+    for name in OPS_METHODS {
+        assert!(
+            idx.is_method(name),
+            "contract dropped ops-subset method '{name}'"
+        );
+    }
+}
+
+#[test]
+fn ops_param_tables_match_the_fixture_exactly() {
+    // Strictest drift gate for the E1.1 methods: the declared
+    // `(key, required)` table must EXACTLY equal the fixture's params
+    // properties minus the wire-only `profile` key (injected by the WS layer
+    // for allowlisted methods, never a struct field — T3 decision), with the
+    // required flags taken from the schema's `required` array. The generic
+    // `typed_param_metadata_matches_the_contract` checks the loose subset;
+    // this pins addition/renaming of any ops param too.
+    let idx = contract();
+    for name in OPS_METHODS {
+        let schema = idx
+            .params_schema(name)
+            .unwrap_or_else(|| panic!("{name}: no params schema"));
+        let mut expected: Vec<(String, bool)> = schema
+            .properties
+            .iter()
+            .filter(|key| key.as_str() != "profile")
+            .map(|key| (key.clone(), schema.required.contains(key)))
+            .collect();
+        expected.sort();
+        let mut declared: Vec<(String, bool)> = hermes_proto::methods::typed_methods()
+            .into_iter()
+            .find(|m| m.name() == *name)
+            .unwrap_or_else(|| panic!("{}: not a typed method", name))
+            .params_keys()
+            .iter()
+            .map(|(k, r)| (k.to_string(), *r))
+            .collect();
+        declared.sort();
+        assert_eq!(
+            declared, expected,
+            "{name}: declared params table drifted from the fixture"
+        );
+    }
+}
+
+#[test]
+fn ops_profile_scope_matches_the_mobile_allowlist() {
+    // Profile-scope drift, pinned per the E1.1 locked decisions:
+    // * `session.list` + `session.status` ARE profile-scoped on mobile
+    //   (WsMethods.kt:186, :197) — the WS layer injects the profile;
+    // * `session.history` and the process.* methods are NOT (they carry
+    //   session_id explicitly and are absent from the mobile allowlist).
+    let scoped = hermes_proto::ws::PROFILE_SCOPED_METHODS;
+    for name in ["session.list", "session.status"] {
+        assert!(
+            scoped.contains(&name),
+            "{name} must stay profile-scoped (mobile WsMethods.kt allowlist)"
+        );
+    }
+    let unscoped: &[&str] = &[
+        "session.history",
+        "process.list",
+        "process.kill",
+        "process.stop",
+    ];
+    for &name in unscoped {
+        assert!(
+            !scoped.contains(&name),
+            "{name} must NOT be profile-scoped (absent from mobile's allowlist)"
         );
     }
 }

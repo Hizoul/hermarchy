@@ -1280,3 +1280,93 @@ traced where cited. Mobile sources cited read-only.
   only forces a provider on non-loopback binds. A dedicated `--isolated
   --port …` instance coexists with the operator's machine-level server and
   is the integration-test shape (`container/run.sh hostnet …`).
+
+## Ops RPC subset (E1.1 — typed RpcMethod values, 2026-10-14)
+
+Traced mobile sources (read-only): `data/ws/WsMethods.kt`,
+`data/ws/contract/{RpcMethod,SessionMisc,ProcessKillParams,ProcessStop}.kt`,
+`data/model/{ProcessInfo,SessionListResponse}.kt`,
+`ui/chat/ChatViewModel.kt` and the vendored fixture
+(`crates/hermes-proto/tests/fixtures/openrpc.json`, gateway 1.3.2 —
+`SessionListParams/Result/Row`, `SessionHistoryParams/Result`,
+`SessionStatusParams/Result`, `ProcessListParams/Result`, `ProcessEntry`,
+`ProcessKillParams/Result/Status`, `ProcessStopParams/Result`).
+
+- Six typed descriptors added to `crates/hermes-proto/src/methods.rs`
+  (`SESSION_LIST`, `SESSION_HISTORY`, `SESSION_STATUS`, `PROCESS_LIST`,
+  `PROCESS_KILL`, `PROCESS_STOP`) with param/result structs in
+  `src/params.rs`, following the T3 conventions (snake_case serde, optional
+  members `Option` omitted when None, results tolerant readers).
+- `session.list` params: `title?`, `limit?`, `include_hidden?` — all
+  optional on the contract; mobile-scoped truth: `SESSION_LIST` is in
+  mobile's `PROFILE_SCOPED_METHODS` allowlist (`WsMethods.kt:186`) → the
+  typed struct carries NO `profile` field and the WS layer injects it.
+  The allowlist entry itself already shipped with T3
+  (`crates/hermes-proto/src/ws/channel.rs`); E1.1 pins it with a drift test
+  instead of duplicating it.
+- Mobile's `session.list` call shape is the empty `data object
+  SessionListParams` (`SessionMisc.kt`; senders `ChatViewModel
+  .coalescedSilentLoadSessions`/`loadSessions`) with a PASSTHROUGH result
+  (`RpcMethod.kt:87-92`: `RpcMethod<SessionListParams, JsonElement>`).
+  Desktop delta: contract-typed optional title/limit/include_hidden params
+  (E1.2 paging/search) and a typed `SessionListResult {sessions:[SessionListRow]}`.
+- `SessionListRow` is the gateway's `_session_row_summary` projection:
+  only `id` required; `resolved_id` rides only on a title lookup that
+  followed a compression lineage to its tip; title/preview/started_at/
+  message_count/source have gateway defaults; `live_message_count` and
+  `_lineage_root_id` optional. NOT the REST `SessionInfo` — mobile's
+  REST row (`SessionListResponse.kt`) carries pinned/hidden/archived/
+  last_active/model/cwd/… that the WS contract does not have
+  (`additionalProperties: false` — sending them would be rejected). E1.2
+  must map its row subset from these WS keys.
+- `session.history` / `session.status` params require `session_id`
+  (fixture `SessionIdParams` shape, same struct serves both). `session.status`
+  IS profile-scoped on mobile (`WsMethods.kt:197` — already in the T3
+  allowlist). `session.history` is a bare name constant on mobile
+  (`WsMethods.kt:9`) with NO caller and NO typed class — its shapes come
+  from the fixture alone: result `{count, messages: [TranscriptMessage]}`
+  (both required; messages intentionally stay raw `Value` rows so the chat
+  side's `build_canonical_rows` consumes them unchanged, T8 shape).
+- `process.list` params require `session_id`; `process.kill` requires
+  `session_id` + `process_id` (mobile `ProcessKillParams.kt`,
+  field-for-field); `process.stop` carries `session_id` OPTIONAL — mobile
+  sends the params-object `{}` (`ProcessStop.kt`: "the backend call is
+  global") and reads `killed ?: 0` (`ChatViewModel.kt:5011-5029`: the `/stop`
+  path = `session.interrupt` + `process.stop`). Desktop typed params carry
+  the optional `session_id: Option<String>` so both the global and the
+  session-scoped stops are legal; omitting it serializes `{}`.
+- `process.*` and `session.history` are NOT profile-scoped: they are absent
+  from mobile's allowlist (`WsMethods.kt:181-228`) and carry `session_id`
+  explicitly — the drift test
+  (`tests/contract_drift.rs::ops_profile_scope_matches_the_mobile_allowlist`)
+  pins the scope table so the WS-layer allowlist cannot silently grow them.
+- `ProcessEntry` ground truth = mobile `data/model/ProcessInfo.kt`
+  field-for-field: `session_id` is the STABLE PROCESS id — the value
+  `process.kill.process_id` carries (ProcessInfo doc: "Stable process id
+  used by process.kill as process_id"), not the owning session; command =
+  first 200 chars of the command line (mobile `title` derives its first
+  line, fallback "background process"); cwd; pid (null for detached /
+  not-yet-spawned); started_at = ISO-8601 local string; uptime_seconds;
+  status = `"running"|"exited"` (mobile `isRunning` = `status != "exited"`);
+  output_preview (200) / output_tail (4000); exit_code only when exited;
+  session_scoped = the "possibly-forgotten" shared-session cue. The contract
+  requires ONLY `session_id`; extra keys are legal (`additionalProperties:
+  true`) — `owner_task_id`/`watch_patterns`/`watch_hit`/
+  `notify_on_complete`/`exited_at`/`completion_reason`/`detached` ride the
+  wire unmodelled (extend the struct if a later card consumes them).
+- Tolerant-reader deltas recorded: `ProcessListResult` has NO required
+  fields — absent `processes` decodes to None and callers treat it as an
+  empty list, never an error (E1.3 rule, pre-recorded here).
+  `ProcessKillResult` carries status
+  (`killed|already_exited|not_found|error`), output, exit_code and error
+  only; its `session_id`/`command`/`completion_reason`/`termination_source`
+  extras are dropped (nothing reads them yet).
+- Drift coverage for the subset (`tests/contract_drift.rs`): the six stay
+  in the contract (`contract_still_exposes_the_ops_subset`); the declared
+  `(key, required)` tables must EXACTLY equal the fixture's params
+  properties minus the wire-only `profile` key
+  (`ops_param_tables_match_the_fixture_exactly`); profile-scope staleness
+  pinned both ways (above); the existing generic gates (presence, params
+  $ref + strict schemas, unknown/missing/required-marks, wire-key match
+  against all-fields samples) cover the six via `typed_methods()` /
+  `sample_params()` with no fixture change.

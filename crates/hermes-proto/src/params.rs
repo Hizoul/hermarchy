@@ -270,6 +270,136 @@ impl ContractParams for ClientCapabilitiesParams {
     }
 }
 
+// ── Ops RPC subset (E1.1) ───────────────────────────────────────────────────
+
+/// `session.list` params (fixture `SessionListParams`): title filter, page
+/// limit and the hidden-rows switch, all optional. Profile-scoped on mobile
+/// (`data/ws/WsMethods.kt:186` allowlist) → NO profile field; the WS layer
+/// injects it (`decorate_profile`, T3 decision). Mobile sends the empty
+/// `data object SessionListParams` (`SessionMisc.kt`); the desktop adds the
+/// contract-legal optional members for E1.2 paging/search.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionListParams {
+    /// Exact title match — the "title lookup" path (`SessionListRow
+    /// .resolved_id` only fills when one was given).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Page size cap (integer on the wire). None = gateway default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<i64>,
+    /// Include hidden sessions (background/agent internals); default false
+    /// on the gateway side.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub include_hidden: Option<bool>,
+}
+
+impl ContractParams for SessionListParams {
+    fn all_fields_set() -> Self {
+        Self {
+            title: Some(String::new()),
+            limit: Some(1),
+            include_hidden: Some(false),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[
+            ("title", false),
+            ("limit", false),
+            ("include_hidden", false),
+        ]
+    }
+}
+
+/// `session.history` / `session.status` params (mobile `SessionMisc.kt`
+/// `SessionIdParams` shape, fixture mirrors it): only the required
+/// session id. `session.status` IS profile-scoped on mobile
+/// (`WsMethods.kt:197`, already in the WS-layer allowlist);
+/// `session.history` is a mobile-unused name constant (`WsMethods.kt:9`) with
+/// no allowlist entry — the WS layer must NOT inject a profile for it.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionIdParams {
+    pub session_id: String,
+}
+
+impl ContractParams for SessionIdParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", true)]
+    }
+}
+
+/// `process.list` params (fixture `ProcessListParams`): session_id required.
+/// NOT profile-scoped — the process.\* methods carry `session_id` explicitly
+/// and are absent from mobile's allowlist (`WsMethods.kt:181-228`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProcessListParams {
+    pub session_id: String,
+}
+
+impl ContractParams for ProcessListParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", true)]
+    }
+}
+
+/// `process.kill` params (mobile `ProcessKillParams.kt` field-for-field).
+/// NOT profile-scoped (see [`ProcessListParams`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProcessKillParams {
+    pub session_id: String,
+    /// The STABLE process id — the gateway's process-registry key, which is
+    /// the `session_id` field of the owning `ProcessEntry` row (mobile
+    /// `ProcessInfo.kt` doc: "Stable process id used by process.kill").
+    pub process_id: String,
+}
+
+impl ContractParams for ProcessKillParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+            process_id: String::new(),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", true), ("process_id", true)]
+    }
+}
+
+/// `process.stop` params: `session_id` OPTIONAL on the contract and omitted
+/// by mobile (`ProcessStop.kt`: the object-params `{}` kills every
+/// background process — the `/stop` path, `ChatViewModel.kt:5011-5029`).
+/// NOT profile-scoped.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProcessStopParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+impl ContractParams for ProcessStopParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: Some(String::new()),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", false)]
+    }
+}
+
 // ── Results (tolerant readers) ──────────────────────────────────────────────
 
 /// `session.create` result (mobile `SessionPrompt.kt`).
@@ -330,6 +460,160 @@ pub struct SessionEventsSinceResult {
     /// Replay-epoch marker; an epoch change also forces a full resync.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epoch: Option<String>,
+}
+
+/// One row of the `session.list` result (fixture `SessionListRow` — the
+/// gateway's `_session_row_summary` projection, only `id` required). This is
+/// the SMALLER WS projection, not the richer REST `SessionInfo`
+/// (`SessionListResponse.kt`): fields the row carries there (pinned, hidden,
+/// last_active, model …) are absent from the WS contract and must not be
+/// invented here.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionListRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Only set on a title lookup that followed a compression lineage to
+    /// its tip (fixture description).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+    /// Epoch start (number on the wire, gateway default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_count: Option<i64>,
+    /// Live (still-running turn) message count when the gateway reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_message_count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// Wire key `_lineage_root_id`: original root id of a
+    /// compression-projected row (mobile `SessionInfo` `_lineage_root_id`,
+    /// typed field `lineageRootId` — Rust mirrors the typed name, not the
+    /// wire underscore).
+    #[serde(
+        default,
+        rename = "_lineage_root_id",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lineage_root_id: Option<String>,
+}
+
+/// `session.list` result (fixture `SessionListResult`, required: `sessions`).
+/// Reader stays optional/tolerant per the crate convention.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionListResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<Vec<SessionListRow>>,
+}
+
+/// `session.history` result (fixture `SessionHistoryResult`, required:
+/// `count` + `messages`). Messages stay raw gateway `TranscriptMessage`
+/// objects — the same rows the `session.resume` result carries — so the
+/// chat side's `build_canonical_rows` consumes them unchanged (T8 shape,
+/// `crates/hermes-app/src/chat.rs`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionHistoryResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub messages: Option<Vec<serde_json::Value>>,
+}
+
+/// `session.status` result (fixture `SessionStatusResult`, required:
+/// `output` — the rendered /status text).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SessionStatusResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+}
+
+/// One gateway background process (fixture `ProcessEntry` + mobile
+/// `data/model/ProcessInfo.kt` field-for-field). Only `session_id` is
+/// required upstream; everything else is Optional on the wire and unknown
+/// extra keys are legal (`additionalProperties: true`) — tolerate them by
+/// ignoring. `session_id` on the row is the STABLE PROCESS id — the value
+/// that `process.kill.process_id` carries (mobile `ProcessInfo.sessionId`
+/// doc), NOT the session's own id.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProcessEntry {
+    /// Stable process id (a.k.a. the `process_id` for `process.kill`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// First 200 chars of the spawned command line (mobile `title` is
+    /// derived from its first line, E1.3 presentation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Working directory the process was launched in (null detached).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// OS pid (null for detached / not-yet-spawned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<i64>,
+    /// ISO-8601 local timestamp string from the backend.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<String>,
+    /// Backend-computed seconds since spawn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uptime_seconds: Option<i64>,
+    /// `"running"` or `"exited"` (backend default `"running"`; mobile
+    /// `isRunning` treats anything ≠ `"exited"` as running).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Last 200 chars of buffered output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_preview: Option<String>,
+    /// Last 4000 chars of buffered output (E1.3 expanded view).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_tail: Option<String>,
+    /// Present only when status == "exited".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    /// True when surfaced only because it shares the gateway session (not
+    /// this task's process) — the "possibly-forgotten" cue (mobile
+    /// `ProcessInfo.sessionScoped`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_scoped: Option<bool>,
+}
+
+/// `process.list` result — contract ugliness: NO required keys (the gateway
+/// may omit `processes` entirely, mobile `parseProcessList` tolerates it).
+/// Callers must treat None as an empty list, never an error (E1.3 rule).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProcessListResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub processes: Option<Vec<ProcessEntry>>,
+}
+
+/// `process.kill` result (fixture `ProcessKillResult`, required: `status` —
+/// enum `killed|already_exited|not_found|error`). Reader keeps the fields
+/// the UI acts on; the `session_id`/`command`/`completion_reason`/
+/// `termination_source` extras are deliberately not carried
+/// (tolerant-reader rule, recorded in protocol-notes).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProcessKillResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Buffered output snapshot of the killed process (mobile shows it on
+    /// request; the fixture's richer tail rides `output`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    /// Failure message riding the `"error"` status (fixture description).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `process.stop` result (fixture `ProcessStopResult`, required: `killed`;
+/// mobile reads `killed ?: 0`, `ChatViewModel.kt:5014-5017`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ProcessStopResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub killed: Option<i64>,
 }
 
 #[cfg(test)]
@@ -466,5 +750,151 @@ mod tests {
         .unwrap();
         assert_eq!(r.session_id.as_deref(), Some("runtime-1"));
         assert_eq!(r.stored_session_id.as_deref(), Some("stored-1"));
+    }
+
+    // ── Ops RPC subset (E1.1) ───────────────────────────────────────────────
+
+    #[test]
+    fn session_list_params_omit_unset() {
+        assert_eq!(wire(&SessionListParams::default()), json!({}));
+        let p = SessionListParams {
+            title: Some("nowcast".into()),
+            limit: Some(25),
+            include_hidden: Some(true),
+        };
+        assert_eq!(
+            wire(&p),
+            json!({"title": "nowcast", "limit": 25, "include_hidden": true})
+        );
+        // Mobile parity: the bare `data object SessionListParams` call
+        // (`SessionMisc.kt` → ChatViewModel.loadSessions) serializes `{}`.
+    }
+
+    #[test]
+    fn session_list_rows_are_the_ws_projection() {
+        // Only `id` required upstream; every other field tolerated absent.
+        let minimal: SessionListRow = serde_json::from_value(json!({"id": "s1"})).unwrap();
+        assert_eq!(minimal.id.as_deref(), Some("s1"));
+        assert_eq!(minimal.title, None);
+
+        let full: SessionListRow = serde_json::from_value(json!({
+            "id": "s1", "resolved_id": "s1-real", "title": "T", "preview": "P",
+            "started_at": 1_760_000_000.0, "message_count": 12,
+            "live_message_count": 3, "source": "desktop", "_lineage_root_id": "root-1"
+        }))
+        .unwrap();
+        assert_eq!(full.resolved_id.as_deref(), Some("s1-real"));
+        assert_eq!(full.message_count, Some(12));
+        assert_eq!(full.lineage_root_id.as_deref(), Some("root-1"));
+    }
+
+    #[test]
+    fn session_id_params_require_session_id() {
+        assert!(serde_json::from_value::<SessionIdParams>(json!({})).is_err());
+        let ok: SessionIdParams = serde_json::from_value(json!({"session_id": "s1"})).unwrap();
+        assert_eq!(wire(&ok), json!({"session_id": "s1"}));
+    }
+
+    #[test]
+    fn session_history_and_status_results_decode() {
+        let h: SessionHistoryResult = serde_json::from_value(json!({
+            "count": 2,
+            "messages": [
+                {"row_id": 1, "role": "user", "text": "hi"},
+                {"row_id": 2, "role": "assistant", "text": "yo"}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(h.count, Some(2));
+        assert_eq!(h.messages.as_ref().map(Vec::len), Some(2));
+
+        let s: SessionStatusResult = serde_json::from_value(json!({"output": "busy"})).unwrap();
+        assert_eq!(s.output.as_deref(), Some("busy"));
+        // Tolerant-reader parity: a bare result decodes empty, never errors.
+        assert_eq!(
+            serde_json::from_value::<SessionStatusResult>(json!({})).unwrap(),
+            SessionStatusResult::default()
+        );
+    }
+
+    #[test]
+    fn process_params_round_trip() {
+        assert_eq!(
+            wire(&ProcessKillParams {
+                session_id: "s1".into(),
+                process_id: "p1".into(),
+            }),
+            json!({"session_id": "s1", "process_id": "p1"})
+        );
+        // `/stop` parity: omitted session_id (mobile sends the data object),
+        // never a null key.
+        assert_eq!(wire(&ProcessStopParams::default()), json!({}));
+        let scoped = ProcessStopParams {
+            session_id: Some("s1".into()),
+        };
+        assert_eq!(wire(&scoped), json!({"session_id": "s1"}));
+        assert!(serde_json::from_value::<ProcessListParams>(json!({})).is_err());
+    }
+
+    #[test]
+    fn process_entry_is_tolerantly_required_session_id_only() {
+        // Only `session_id` is required; unknown extra keys (gateway rides
+        // `additionalProperties: true`) must be ignored, not rejected.
+        let e: ProcessEntry = serde_json::from_value(json!({
+            "session_id": "p1",
+            "command": "sleep 30\necho done",
+            "cwd": "/tmp", "pid": 4321,
+            "started_at": "2026-10-14T09:00:00", "uptime_seconds": 12,
+            "status": "exited", "exit_code": 0,
+            "output_preview": "…", "output_tail": "…",
+            "session_scoped": true,
+            "owner_task_id": "task-9",
+            "watch_patterns": null,
+        }))
+        .unwrap();
+        assert_eq!(e.session_id.as_deref(), Some("p1"));
+        assert_eq!(e.status.as_deref(), Some("exited"));
+        assert_eq!(e.pid, Some(4321));
+
+        let bare: ProcessEntry = serde_json::from_value(json!({"session_id": "p2"})).unwrap();
+        assert_eq!(bare.session_id.as_deref(), Some("p2"));
+        assert_eq!(bare.status, None);
+    }
+
+    #[test]
+    fn process_list_result_absent_processes_decode_empty() {
+        // Contract ugliness: `ProcessListResult` has NO required fields —
+        // `{}` decodes to None, which callers treat as an empty list.
+        let empty: ProcessListResult = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(empty.processes, None);
+        let one: ProcessListResult =
+            serde_json::from_value(json!({"processes": [{"session_id": "p1"}]})).unwrap();
+        assert_eq!(one.processes.as_ref().map(Vec::len), Some(1));
+    }
+
+    #[test]
+    fn process_kill_and_stop_results_decode() {
+        let k: ProcessKillResult = serde_json::from_value(json!({
+            "status": "killed", "command": "top", "exit_code": 143,
+            "completion_reason": "sigterm", "output": "…", "error": null
+        }))
+        .unwrap();
+        assert_eq!(k.status.as_deref(), Some("killed"));
+        assert_eq!(k.exit_code, Some(143));
+
+        let not_found: ProcessKillResult =
+            serde_json::from_value(json!({"status": "not_found", "error": "no such process"}))
+                .unwrap();
+        assert_eq!(not_found.status.as_deref(), Some("not_found"));
+
+        let stop: ProcessStopResult = serde_json::from_value(json!({"killed": 3})).unwrap();
+        assert_eq!(stop.killed, Some(3));
+        assert_eq!(
+            serde_json::from_value::<ProcessStopResult>(json!({})).unwrap(),
+            ProcessStopResult::default()
+        );
+        // Mobile `killed ?: 0` parity helper shape.
+        assert_eq!(stop.killed.unwrap_or(0), 3);
+        assert_eq!(ProcessStopResult::default().killed.unwrap_or(0), 0);
     }
 }
