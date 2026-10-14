@@ -89,7 +89,7 @@ SPA-token credential. The same engine path over a real socket is covered
 headless by:
 
 ```bash
-container/run.sh hostnet env LIVE_GW_URL=http://127.0.0.1:9219 \
+container/run.sh hostnet env LIVE_GW_URL=http://127.0.0.1:9219 LIVE_GW_AUTH=spa \
   cargo test -p hermes-proto --features live-gw -- --nocapture live_gateway
 ```
 
@@ -127,8 +127,15 @@ without an interrupt notice; the final reply reflects the steer.
 
 Press the interrupt action mid-stream.
 
-Pass: the streaming row seals with its partial content; a SYSTEM notice
-(`Operation interrupted…`) closes the turn; the partial content is persisted.
+Pass: the streaming row seals with its partial content; the turn ends; the
+partial content is persisted.
+
+Wire note (T11 ground truth, 2026-10-14): the real gateway closes a
+user-interrupted turn with `message.complete {status: "interrupted",
+text: <partial>}` — the desktop finalizes the partial through the standard
+close. A SYSTEM "Operation interrupted…" notice row appears only when the
+gateway aborts out of a retry/backoff wait (the runner's `interrupt_text`
+sentinel), which the fixture tests pin.
 
 ## 7. `?` palette (GUI)
 
