@@ -1009,3 +1009,149 @@ specifically `bin/omarchy-theme-color`, `bin/omarchy-theme-current`,
   ONLY in theme code; `scripts/check-color-literals.sh`'s exempt site widens
   from `src/theme.rs` to `src/theme/` (the fixture hexes the parser tests pin
   are also literals-in-theme-code).
+
+## Chat streaming UI + persistence (card T8 — decisions before code)
+
+Traced mobile sources (read-only): `ui/chat/ChatWsEventReducer.kt`
+(message/tool lifecycle, sealed-orphan strip #842, sentinel/system notices),
+`ChatStreamingController.kt` + `StreamingBuffer.kt` (33 ms throttled buffers),
+`ChatViewModel.kt` (sendMessage #969 park + 10 s create timeout, dispatch —
+GUIDE→`session.steer` / CORRECT→`session.redirect` / INTERRUPT,
+0.5 s duplicate-suppression 3440-3443), `ChatPersistenceRepository.kt`
+(persist-before-send + local-anchor restore), `GatewayNotice.kt` (interrupt
+sentinels → SYSTEM rows), `data/ws/ReplayTracker.kt` (watermarks + replay
+hold + resync), `data/ws/EventParser.kt` (`message.complete` = payload text
++ `reasoning` + `completion_id` minted client-side when missing 129-138;
+`session.title` payload carries the STORED id + title; `error` event =
+payload `message`/`error`) and the contract fixture
+(`SessionResumeResult` carries `messages[]` TranscriptMessage rows with
+`row_id` when `omit_messages` is unset; `PromptSubmitResult` carries
+`user_row_id`).
+
+### Desktop architecture (bridge + adapter, before code)
+
+- Split mirrored on T7: Qt-free engine `crates/hermes-app/src/chat.rs` +
+  the `Chat` QObject bridge in `crates/hermes-app/src/chat_bridge.rs`
+  (main.rs mods + build.rs). The engine owns its own tokio runtime, the
+  `WsClient`, both store handles (`Store` chat.db, `ProfileStore`) and a
+  credential `CallbackSource`; results queue as `ChatEvent`s over an mpsc,
+  pumped by the main.qml Timer into Qt properties (GUI-thread-only).
+- **Transcript model = parallel QStringList properties** (`rowIds`,
+  `rowKinds`, `rowTexts`, `rowStatuses`) rendered by a Repeater — NOT a
+  QAbstractListModel: grep-traced, cxx-qt(-lib) 0.10 has no
+  QAbstractListModel/QObjectListModel surface (only incidental
+  beginInsertRows mentions inside cxx-qt-gen signal templates). Same
+  append-only shared-state pattern as T6/T7. Roles are the card's four:
+  `user`, `agent`, `tool`, `system` (mobile MessageRole subset; assistant =
+  agent; SYSTEM = interrupt sentinels + gateway notices — kept despite the
+  three-role shorthand in the card text).
+- Streaming = ONE live agent row per turn (mobile `streamingMessage`
+  semantics): message.start creates it, `message.token`/`message.delta`
+  append, `tool.start` seals the partial text as its own agent row (#771
+  ported: reasoning survives across tools; sealed ids tracked), a new stream
+  row opens after, `message.complete` finalizes (payload text minus the
+  sealed-orphan prefix — #842 strip ported — payload `reasoning` as the
+  authoritative fill with #842's exact-echo skip), `message.done` finalizes a
+  remainder row. Mobile's per-buffer trailing timers are replaced by the pump
+  batch (one stateChanged per pump; coalescing happens at the frame level —
+  documented delta). Reasoning is persisted but NOT rendered in the T8 MVP
+  (recorded delta).
+- **Minimal markdown (decision)**: the ENGINE renders agent text to
+  RichText-safe HTML (escape, **bold**→`<b>`, inline `code`→`<code>`,
+  ``` ``` blocks ```→`<pre>`, newlines→`<br>`). Code blocks are not
+  monospaced yet — Qt rich text keeps the item font for `<pre>` and there is
+  no font-family theme token; a `fontMono` token is T10 font-token territory
+  (`src/theme.rs` is T10's active card — theme is deliberately untouched in
+  T8). Tool rows render `tool_name + status` (raw payload JSON is stored,
+  not rendered).
+- Message ids: local rows mint `m-<hex>` (no uuid dep; ProfileStore::new_id
+  pattern: time+counter hex).
+
+### Session identity + canonical history (desktop deltas, deliberate)
+
+- Transcript session key = `session.create.result.stored_session_id`
+  (restart-surviving); runtime ids map through the active binding. Events
+  whose envelope session_id is non-blank and ≠ the active runtime id are
+  dropped (mobile isCurrentSession parity). The sessions registry is the
+  picker/sidebar data.
+- Canonical rows (resume-result TranscriptMessage) persist as
+  `id = rest-<storedId>-<row_id>`, `rest_id = None` (mobile
+  replaceCanonicalHistory parity: the canonical id IS the row id) — the
+  desktop prefixes with the STORED id, not the runtime-scoped gateway id,
+  because the store is keyed by stored sessions. On full-history resync the
+  engine re-keys the live user row onto the canonical id
+  (`prompt.submit.user_row_id` binding) and drops live agent/tool rows whose
+  (role, content) / `tool_call_id` exactly match a canonical row — MVP-subset
+  merge; the full mobile ChatTranscriptMerge is deliberately not ported.
+- `session.reclaimed`: keep the stored binding, mark the runtime stale; the
+  next prompt (or explicit resume) re-resumes to a fresh runtime id first.
+- Server→client requests (approval/clarify/…) are NOT answerable in the T8
+  MVP UI: they surface once per id as a transcript system notice ("pending
+  approval request — answer it in the dashboard/web UI"); no auto-accept or
+  auto-decline (auto-answering would fake tool consent). Recorded MVP limit.
+
+### Turn mechanics (ports)
+
+- Enter (no modifiers) in the composer sends; Shift+Enter inserts a newline
+  (native TextArea default; the composer accepts plain Enter so it never
+  inserts one). While streaming, Enter steers (`session.steer`, result must
+  be `queued|steered`, mobile 1936-1937) and the steered text appends as a
+  normal persisted user row; INTERRUPT is a dedicated composer-bar action.
+  `session.redirect` (CORRECT) is NOT wired in T8 (the card names interrupt +
+  steer; recorded delta). No attachment paths in MVP.
+- User rows are appended + PERSISTED (provenance LOCAL_PENDING) before the
+  WS send lands (mobile persist-then-send parity).
+- First prompt with no session: `session.create {source:"desktop"}`; a
+  10 s generation-guarded timeout clears the in-flight create; a composed
+  prompt parks (#969) and dispatches when create resolves. 0.5 s
+  identical-submission suppression ported.
+- Interrupt: `session.interrupt` seals the streaming row immediately (partial
+  content persisted); the turn-level sentinel completion then renders as a
+  SYSTEM notice (rep exact string + `^Operation interrupted[.:…]?` regex
+  port). Mobile's failed-reply projection (`inflight` retained-error rows) is
+  NOT ported: engine-call failures surface in the bridge error property.
+- `status.update`: kind `compacting|compressing` → live status label;
+  `compacted|goal|loop|warn|fallback` → SYSTEM notice (persisted,
+  duplicate-suppressed within the turn); others ignored. `error` event →
+  error surface (not a transcript row). session.usage, todo.updated,
+  background.complete, notification.*, tool.progress, tool.generating →
+  ignored (recorded MVP subset).
+
+### Backfill / replay (the T8 half of the T5 handoff)
+
+- ReplayTracker-class port for the single active session: in-memory seq
+  watermark + replay epoch (gateway.ready's `replay_epoch`), triggered when
+  the status watch flips to Connected while a watermark exists; live events
+  for the replaying session are HELD during the fetch and applied after it,
+  seq-checked past the watermark (mobile hold-buffer semantics).
+- `session.events.since { runtime id, last_seen: watermark }` events apply
+  through the SAME reducer (idempotent: rows key on event-borne identities —
+  completion_id for agent rows, tool_call_id for tools, bound rest ids for
+  user rows). truncated/epoch-change/failure → resync = re-resume +
+  canonical merge (desktop: the resume result IS the full-history refetch —
+  no REST transcript endpoint is ported).
+- Watermarks are process-lifetime only (mobile parity — ReplayTracker state
+  dies with the app): after a RESTART there is NO events.since full refetch;
+  history restores from the store + resume-result canonical merge. Replay
+  therefore covers reconnects/switches within one app lifetime only.
+- Store writes run through the T9 store handles on spawn_blocking jobs
+  (persisted on seal/complete/tool-status/notice; never mid-token — partial
+  streaming text is lost on a mid-turn restart, mobile parity).
+
+### Smoke + live verification
+
+- `--chatsmoke` argv: fixture gateway INSIDE the engine (canned event
+  sequence, no sockets, no stores — in-memory only) + a `ChatSmoke.qml`
+  driver asserting bridge state like T6's Selftest.qml; `container/run.sh
+  smoke` gains the chatsmoke leg after the T6 selftest. Persistence is
+  covered by engine tests against temp dbs (restart round trip), not the
+  offscreen smoke.
+- Live E2E (acceptance): feature-gated `crates/hermes-app/tests/live_chat_gw.rs`
+  (`--features live-e2e`, env `LIVE_GW_URL`, T5's live_gateway.rs pattern)
+  drives the ENGINE against the real local dashboard: activate → turn
+  streamed → persisted rows readable from a reopened store; steer + interrupt
+  asserted. Engine-level E2E; the QML rendering is fixture-covered by the
+  smoke.
+- New chat actions get NO shortcut registry entries (T6's palette pins
+  hold); sessions picker + interrupt + new-session are Tab-navigable page
+  controls (Tab traversal is a QML presentation concern per T6).
