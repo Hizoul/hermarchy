@@ -1579,3 +1579,50 @@ One bullet per fact.
   shapes (`process.list {"session_id":…}`, `process.kill {"process_id":…,
   "session_id":…}`, `process.stop {}`) with no sockets (T8 fixture
   discipline: fixture mode is deliberately transport-free).
+- **Interrupt residue (execution-time fix, real-gateway parity)**: a REAL
+  `session.interrupt` cancels the model call — the turn's remaining stream
+  events never arrive (live-e2e fact, T8 engine tests). The canned fixture
+  turn task, once uninterrupted, kept pumping the rest of its script into
+  the transcript; the desktop FIXTURE now mirrors the wire: `op_interrupt`
+  aborts the canned turn task and drops buffered residue until the next
+  submit (`fixture_drop`; a fresh submit re-opens canned delivery — a new
+  model call streams again).
+- **Idle `/stop` emits NO interrupt sentinel** (live-e2e fact — an
+  already-idle interrupt sends no interrupted-close): the panel's Stop-all
+  on an idle session lands ONLY the stop-all outcome notice; the sentinel
+  rides a genuinely-open turn only (pushed instantly in fixture mode, same
+  key/display the wire sentinel reduces to — pinned by the engine test).
+- **Subtitle details persist across a kill**: the refreshed row keeps the
+  cwd the registry reported — `pid 102 · 12s · /work · exit 143` — the
+  subtitle joins ONLY the parts the gateway reported, per part (mobile
+  `ProcessInspectionCard.subtitle` parity; the uptime minute-arm renders
+  `Nm Ms`, e.g. `1m 5s`).
+
+## Sessions screen (E1.2 — verification pass, 2026-10-14)
+
+Facts observed while landing the card's tests/smoke (run 24 committed the
+screen, this pass made the committed tree verify green).
+
+- **Palette listing scope pinned**: rows while the palette is open =
+  `Main` screens ∪ `Always` ∪ `Screen(current)` — `sessions.focus_search`
+  is NOT listed on the chat screen and `chat.focus_composer` NOT on
+  connect (T6 scope model above; the first-authored 7-row expectation in
+  Selftest.qml + the shell test were authoring drift, both fixed to the
+  6-row chat listing).
+- **op_activate opens BOTH stores under the credential+ws test seam too**
+  (chat activate parity, `chat_engine.rs:676`) — engine tests rely on the
+  store_dir/profiles_dir overrides; the sessions engine previously skipped
+  open_stores on the seam, so the T9 registry fallback could never read.
+- **Unknown-source capitalization**: only the FIRST character is uppercased,
+  underscores spaced (`scheduler_mode` → "Scheduler mode"; the drafted
+  per-word Title Case was un-ported).
+- **Blank/absent preview falls through to "Untitled"** in the display-title
+  chain (mobile `SessionsScreen.displayTitle`); the drafted version
+  rendered an empty title for a blank preview.
+- **AGE_TICK_MS lives QML-side**: the 60 s age re-tick is a QML Timer
+  driving the `TickAges` engine op (engine single-truth) — the Rust-side
+  constant was dead and removed (mobile `SessionsScreen.kt:140`).
+- **Build-tree isolation fact (infra)**: two cards building DIFFERENT trees
+  into the same cargo target dir cross-contaminates cxx-qt generated code
+  (undefined `cxxbridge1$…$Chat$proc_*`-style symbols at link); scratch
+  verification/copies must set their own CARGO_TARGET_DIR.
