@@ -1780,3 +1780,39 @@ screen, this pass made the committed tree verify green).
   into the same cargo target dir cross-contaminates cxx-qt generated code
   (undefined `cxxbridge1$…$Chat$proc_*`-style symbols at link); scratch
   verification/copies must set their own CARGO_TARGET_DIR.
+
+## E1.5 integration pass — engine-level live legs (2026-10-14)
+- **session.create returns TWO ids** (`tui_gateway/methods_session.py`): a
+  short LIVE `session_id` that keys the gateway's in-memory `_sessions` map,
+  and a durable `stored_session_id` (timestamped shape). `prompt.submit`,
+  `process.list`, `process.kill` resolve ONLY against the live id — a stored
+  id answers `4001 "session not found"` (server `_sess_nowait`) — so the
+  desktop's create→`bind_session(runtime, stored)` split is required (mobile
+  `ActiveSessionHolder.kt` documents the same 4001 discipline).
+- **`process.list {session_id: <live id>}` filters the GLOBAL registry by
+  `proc.session_key == session.session_key`** (`tui_gateway/server.py`
+  `_session_processes`) and enriches rows with `output_tail` (4000 c)
+  beyond the 200-char `output_preview`. Live row shape: `command, cwd,
+  output_preview, output_tail, owner_task_id, pid, session_id(proc_*),
+  started_at(ISO), status("running"|"exited"), uptime_seconds`.
+- **A prompt.submit while the server still counts the previous turn
+  `running` takes the busy path** (`display.busy_input_mode`, default
+  `interrupt`: text-only → REDIRECT in place, answers
+  `{"status":"redirected"}`; unsupported agents → hard interrupt + durable
+  queue, `{"status":"queued"}`). The queued drain is turn-eventual, not
+  bounded (2026-10-14 leg evidence) — never submit mid-settle (mobile
+  composer parity).
+- **A WS disconnect detaches its sessions and the orphan reaper (grace
+  default 20 s, `dashboard.ws_orphan_reap_grace_s`) interrupts a live turn
+  and reaps the parked session — its REGISTERED BACKGROUND ROWS DIE WITH
+  IT** (`server._close_sessions_for_transport`). Consequence: background
+  rows outlive the turn only while their owning client keeps its socket,
+  and the panel poll rides that live connection.
+- **The agent runner dedupes IDENTICAL tool calls within one response**
+  (agent.log `run_agent: Removed duplicate tool call: terminal`): a
+  single-turn "do this twice" spawn prompt once left ONE row; the processes
+  live leg spawns one background command per turn instead.
+- **`agents.list` (5033, transport-level, not a contract method)** dumps the
+  gateway-wide registry (`command/session_id/status/uptime`; `uptime` is
+  the age at query even for exited rows) — a wire-debugging aid without
+  mobile equivalent, used in the E1.5 forensics, never by the panel.
