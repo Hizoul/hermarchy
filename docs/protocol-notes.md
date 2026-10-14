@@ -1241,3 +1241,42 @@ payload `message`/`error`) and the contract fixture
   name). It skips green without the env. The host dashboard on :9119 is
   GATED (`auth_required: true`, cookie login) — the live run needs an
   operator session; T11's runbook executes it via the connect screen.
+
+## MVP integration pass (card T11 — live dashboard facts, 2026-10-14)
+
+Traced live against a dedicated loopback dashboard (`hermes dashboard
+--isolated --port 9219 --host 127.0.0.1`, gate down → token mode) with wire
+ground truth from a raw WS probe; gateway sources in the host hermes install
+traced where cited. Mobile sources cited read-only.
+
+- **A fresh activation must explicitly connect.** `WsClient::spawn_boxed`
+  starts the client DISCONNECTED (mobile `connect()` parity, T5); the chat
+  engine's `wire_profile` only spawned it — a fresh connect-flow activation
+  therefore never opened a socket and `can_submit` stayed false. Caught by
+  the live-e2e leg (the T7 roundtrip tests never hit this path; the T7
+  connect screen wires no WS of its own). Fix: `wire_profile` issues
+  `ws.connect()` right after spawning (`crates/hermes-app/src/chat_engine.rs`).
+- **User-interrupt close shape differs from the fixture sentinel.** Probe:
+  `session.interrupt` ↔ `{"status":"interrupted"}`; the turn then
+  finalizes with `message.complete` carrying `payload.status =
+  "interrupted"` and the PARTIAL streamed text as `text`. There is NO
+  "Operation interrupted…" text on the user-interrupt close — run_turn.py
+  explicitly discards that first response ("Operation interrupted." is
+  noise, `gateway/run_turn.py:3845`). The "Operation interrupted…" /
+  `interrupt_text` sentinel texts the T8 fixture pins arrive only when the
+  turn runner aborts out of a retry/backoff wait
+  (`agent/turn_api_error.py:160` et al.). The desktop finalize path handles
+  the real close (partial rendered + persisted; `turning` drops);
+  mobile parity kept (mobile parses neither `status` nor pushes a notice
+  for the user interrupt — traced `WsEvent.kt:54-73` / `EventParser.kt`).
+- **Live e2e env contract**: `LIVE_GW_URL` reachable from the container
+  requires the `hostnet` runner variant (`--network host`) for
+  **loopback-bound** dashboards; `LIVE_GW_AUTH=spa` re-mints the session
+  token from the SPA per generation (the production credential path) so no
+  static token is needed — a `hermes-proto/tests/live_gateway.rs` mode
+  added in T11; the hermes-app live-e2e always mints this way.
+- **Isolated dashboards on a loopback bind keep the gate down**
+  (`auth_required: false`): still true after the June 2026 hardening, which
+  only forces a provider on non-loopback binds. A dedicated `--isolated
+  --port …` instance coexists with the operator's machine-level server and
+  is the integration-test shape (`container/run.sh hostnet …`).
