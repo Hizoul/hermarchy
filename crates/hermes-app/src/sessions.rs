@@ -38,8 +38,8 @@ use hermes_proto::methods::SESSION_LIST;
 use hermes_proto::params::{SessionListParams, SessionListRow};
 use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
-    CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, RpcCallError,
-    WsAuthParam, WsClient, WsConfig, WsIncoming,
+    CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, WsAuthParam,
+    WsClient, WsConfig, WsIncoming,
 };
 use hermes_store::{
     ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, SessionRecord, Store,
@@ -60,8 +60,6 @@ pub const PAGE_SIZE: i64 = 50;
 pub const MAX_WINDOW: i64 = 200;
 /// Live-status backstop poll (mobile `LIVE_STATUS_POLL_INTERVAL_MS`).
 pub const LIVE_STATUS_POLL_INTERVAL: Duration = Duration::from_secs(30);
-/// Age labels re-render on this boundary (mobile `AGE_TICK_MS`).
-pub const AGE_TICK_MS: i64 = 60_000;
 
 /// `session.list` / `session.active_list` timeout — plain listing RPCs.
 const LIST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -167,7 +165,7 @@ fn flattened_preview(preview: Option<&str>, title: &str) -> String {
         return String::new();
     };
     let flat: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
-    (flat != title).then_some(flat).unwrap_or_default()
+    if flat != title { flat } else { String::new() }
 }
 
 /// Map one raw `session.list` row to the rendered row. The E1.1 WS
@@ -318,7 +316,6 @@ pub struct SessionsSnapshot {
     /// Source label per row, parallel to `rows`.
     pub sources: Vec<String>,
     pub search_query: String,
-    pub limit: i64,
     pub has_more: bool,
     /// A first load from the gateway is in flight (only the empty list
     /// drives the loading state view, mobile parity).
@@ -332,7 +329,6 @@ pub struct SessionsSnapshot {
     /// Completed list refreshes (the smoke asserts the sessions.changed →
     /// re-list transition through this counter).
     pub refresh_seq: u64,
-    pub fixture: bool,
 }
 
 // ── Engine ops (bridge → engine) ────────────────────────────────────────────
@@ -359,12 +355,6 @@ pub enum SessionOp {
 /// the reducer stays serial).
 #[derive(Debug)]
 pub enum SessionFixtureEvent {
-    /// The gateway's `session.list` answer (typed rows decode like the
-    /// wire path).
-    Rows {
-        rows: Vec<SessionListRow>,
-        limit: i64,
-    },
     /// The `sessions.changed` broadcast push.
     Changed,
     /// The `session.active_list` answer, (stored id, status) pairs.
@@ -539,10 +529,6 @@ pub struct SessionsEngine {
 }
 
 impl SessionsEngine {
-    pub fn new() -> Self {
-        Self::with_config(SessionsEngineConfig::default())
-    }
-
     /// Test/config variant: fixture mode, store-dir overrides, injected
     /// credential seam.
     pub fn with_config(cfg: SessionsEngineConfig) -> Self {
@@ -776,7 +762,7 @@ impl EngineTask {
             counts.push(message_count_label(row.message_count));
             sources.push(
                 (!row.source.is_empty())
-                    .then(|| row.source.as_str())
+                    .then_some(row.source.as_str())
                     .map_or_else(|| source_label(None), |s| source_label(Some(s))),
             );
         }
@@ -788,7 +774,6 @@ impl EngineTask {
             counts,
             sources,
             search_query: self.search_query.clone(),
-            limit: self.limit,
             has_more: self.has_more,
             loading: self.loading,
             loading_more: self.loading_more,
@@ -796,7 +781,6 @@ impl EngineTask {
             error: self.error.clone(),
             error_auth_stale: self.error_auth_stale,
             refresh_seq: self.refresh_seq,
-            fixture: self.fixture,
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -1343,18 +1327,6 @@ impl EngineTask {
 
     fn apply_fixture(&mut self, event: SessionFixtureEvent) {
         match event {
-            SessionFixtureEvent::Rows { rows, limit } => {
-                let mapped: Vec<SessionRow> = rows.into_iter().filter_map(row_from_wire).collect();
-                self.has_more = has_more_after_page(mapped.len(), limit);
-                self.rows = mapped;
-                self.loading = false;
-                self.loading_more = false;
-                self.gateway_label = "connected";
-                self.error = String::new();
-                self.error_auth_stale = false;
-                self.refresh_seq += 1;
-                self.mark_dirty();
-            }
             SessionFixtureEvent::Changed => self.fixture_relist(),
             SessionFixtureEvent::Active(pairs) => {
                 let mut next = HashMap::new();
@@ -1709,16 +1681,11 @@ mod tests {
         let engine = SessionsEngine::with_config(SessionsEngineConfig::default());
         let rx = engine.receiver();
         engine.start_fixture();
-        let snap = wait_snapshot(
-            &rx,
-            |s| s.fixture && s.rows.len() == 3 && s.refresh_seq >= 1,
-            5_000,
-        );
+        let snap = wait_snapshot(&rx, |s| s.rows.len() == 3 && s.refresh_seq >= 1, 5_000);
         assert_eq!(snap.gateway_label, "connected");
         assert_eq!(snap.error, "");
         assert_eq!(snap.search_query, "");
         assert!(!snap.has_more, "3 canned rows < the 50 window");
-        assert_eq!(snap.limit, PAGE_SIZE);
         let ids: Vec<&str> = snap.rows.iter().map(|r| r.id.as_str()).collect();
         assert_eq!(
             ids,
