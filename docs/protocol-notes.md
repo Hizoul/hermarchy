@@ -1816,3 +1816,12 @@ screen, this pass made the committed tree verify green).
   gateway-wide registry (`command/session_id/status/uptime`; `uptime` is
   the age at query even for exited rows) — a wire-debugging aid without
   mobile equivalent, used in the E1.5 forensics, never by the panel.
+- **`session.list` is most-recent-first with a bounded window**: the desktop
+  engine pages at `PAGE_SIZE` 50 (E1.2) and the contract summary reads
+  "Human-facing stored sessions, most recent first" — so on a FULL page
+  newly created sessions land at the head while the OLDEST pre-existing
+  rows rotate out. Count-delta assertions over the window must be
+  page-cap aware: min(before + created, PAGE_SIZE), not before + created
+  (E1.5 live runs of this card accumulated 90+ test sessions on the
+  isolated :9219 dashboard and flaked the naive assert; fixed in the
+  sessions leg).
