@@ -672,3 +672,585 @@ async fn log_filters_defaults_match_the_mobile_view_model() {
     };
     assert_eq!(both.lines_view(), vec!["from-lines".to_owned()]);
 }
+
+// ── E2.1: REST cron (`api/cron/*`) + kanban MVP subset ──────────────────────
+
+use hermes_proto::rest::{
+    CreateCronJobRequest, CronBlueprintListResponse, DispatchResult, InstantiateBlueprintRequest,
+    UpdateCronJobRequest, UpdateTaskBody, WorkerLog,
+};
+use std::collections::HashMap;
+
+fn cron_job_json(id: &str, name: &str) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "schedule": {"display": "every 5m"},
+        "schedule_display": "every 5 min",
+        "next_run_at": "2026-10-14T09:00:00+02:00",
+        "last_status": "exited",
+        "enabled": true,
+        "repeat": {"times": null},
+        "skills": null,
+        "no_agent": false
+    })
+}
+
+#[tokio::test]
+async fn get_cron_jobs_decodes_the_bare_array_with_tolerant_aliases() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cron/jobs"))
+        .and(header("authorization", "Bearer tok-1"))
+        .and(absent_header("cookie"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            cron_job_json("j1", "Nowcast"),
+            {"id": "j2", "name": "Legacy spellings",
+             "schedule": "0 9 * * *", "next_run": "2026-10-15T09:00:00+02:00",
+             "last_run_status": "ok",
+             "last_fire_error": {"at": "2026-10-14T09:00:00+02:00", "detail": "gateway down"}}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let jobs = client.get_cron_jobs().await.expect("list");
+    assert_eq!(jobs.len(), 2);
+    // Alias views pick object["display"], never "legacy".
+    assert_eq!(jobs[0].schedule_text(), "every 5m");
+    // Legacy-only spellings fall through the same views.
+    assert_eq!(jobs[1].schedule_text(), "0 9 * * *");
+    assert_eq!(jobs[1].last_run_status_view(), "ok");
+    assert_eq!(jobs[1].next_run_time(), "2026-10-15T09:00:00+02:00");
+    let fire = jobs[1].last_fire_error.clone().expect("missed-fire stamp");
+    assert_eq!(fire.detail.as_deref(), Some("gateway down"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_cron_jobs_cookie_mode_replays_the_session_cookie_without_authorization() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cron/jobs"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let jobs = client.get_cron_jobs().await.expect("list");
+    assert!(jobs.is_empty());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_cron_job_by_id_and_blueprints_round_trip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cron/jobs/j1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(cron_job_json("j1", "One")))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/cron/blueprints"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "blueprints": [{"key": "weather", "title": "Weather", "schedule_human": "Every 5 min",
+                            "fields": [{"name": "station", "type": "text", "default": "KNMI"}]}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/cron/blueprints/instantiate"))
+        .and(body_json(
+            json!({"blueprint": "weather", "values": {"station": "KNMI"}}),
+        ))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(cron_job_json("j9", "From blueprint")),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let one = client.get_cron_job("j1").await.expect("one");
+    assert_eq!(one.name, "One");
+
+    let blueprints: CronBlueprintListResponse =
+        client.get_cron_blueprints().await.expect("blueprints");
+    let bp = &blueprints.blueprints.unwrap()[0];
+    assert_eq!(bp.key, "weather");
+    assert_eq!(bp.schedule_human.as_deref(), Some("Every 5 min"));
+
+    let mut values = HashMap::new();
+    values.insert("station".to_owned(), "KNMI".to_owned());
+    let created = client
+        .instantiate_cron_blueprint(InstantiateBlueprintRequest {
+            blueprint: "weather".into(),
+            values,
+        })
+        .await
+        .expect("instantiate");
+    assert_eq!(created.id, "j9");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn create_cron_job_sends_only_set_members_and_omits_false_no_agent() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/cron/jobs"))
+        .and(body_json(json!({
+            "name": "nowcast", "schedule": "*/5 * * * *", "deliver": "telegram",
+            "no_agent": true, "context_from": ["self"]
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(cron_job_json("j2", "nowcast")))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let created = client
+        .create_cron_job(CreateCronJobRequest {
+            name: Some("nowcast".into()),
+            schedule: "*/5 * * * *".into(),
+            deliver: Some("telegram".into()),
+            no_agent: Some(true),
+            context_from: Some(vec!["self".into()]),
+            ..Default::default()
+        })
+        .await
+        .expect("created");
+    assert_eq!(created.id, "j2");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn update_cron_job_puts_the_updates_map_with_explicit_nulls() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/api/cron/jobs/j1"))
+        .and(body_json(json!({
+            "updates": {"name": "renamed", "model": null, "context_from": ["self"]}
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(cron_job_json("j1", "renamed")))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut updates = serde_json::Map::new();
+    updates.insert("name".into(), json!("renamed"));
+    updates.insert("model".into(), Value::Null); // explicit clear
+    updates.insert("context_from".into(), json!(["self"]));
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let updated = client
+        .update_cron_job("j1", UpdateCronJobRequest { updates })
+        .await
+        .expect("updated");
+    assert_eq!(updated.name, "renamed");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn cron_unit_endpoints_accept_any_2xx_body_and_delete_types_http_errors() {
+    let server = MockServer::start().await;
+    // Unit semantics: pause answers an EMPTY 200, resume answers a JSON body
+    // — both are a simple Ok(()) client-side (mobile Response<Unit>).
+    Mock::given(method("POST"))
+        .and(path("/api/cron/jobs/j1/pause"))
+        .and(header("authorization", "Bearer tok-1"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/cron/jobs/j1/resume"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"whatever": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/cron/jobs/j1/trigger"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/cron/jobs/j2"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(json!({
+            "detail": "job not found"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    client.pause_cron_job("j1").await.expect("empty-200 pause");
+    client.resume_cron_job("j1").await.expect("json-200 resume");
+    client.trigger_cron_job("j1").await.expect("trigger");
+    let err = client.delete_cron_job("j2").await.expect_err("404");
+    assert!(matches!(err, RestError::Http { ref code, .. } if *code == 404));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn cron_calls_401_is_typed_auth_expired_never_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/cron/jobs"))
+        .and(header("authorization", "Bearer stale-tok"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "session token expired"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "stale-tok".into(),
+        },
+    );
+    let err = client.get_cron_jobs().await.expect_err("401 must fail");
+    match err {
+        RestError::AuthExpired { ref message } => {
+            assert!(message.contains("session token expired"))
+        }
+        other => panic!("expected AuthExpired, got {other:?}"),
+    }
+    server.verify().await;
+}
+
+// ── E2.1: REST kanban MVP subset ───────────────────────────────────────────
+
+#[tokio::test]
+async fn get_kanban_boards_always_sends_include_archived_and_decodes() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/plugins/kanban/boards"))
+        .and(query_param("include_archived", "false"))
+        .and(header("authorization", "Bearer tok-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "boards": [{"slug": "rusty-desktop", "name": "Desktop", "is_current": true,
+                        "counts": {"todo": 4}}],
+            "current": "rusty-desktop"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let boards = client.get_kanban_boards(false).await.expect("boards");
+    let boards = boards.boards.unwrap();
+    assert_eq!(boards[0].id, "rusty-desktop");
+    assert_eq!(boards[0].display_name(), "Desktop");
+    assert!(boards[0].is_current);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_kanban_board_sends_every_query_and_carries_the_events_cursor() {
+    let server = MockServer::start().await;
+    // Cookie mode here: gated boards are read through the session cookie.
+    Mock::given(method("GET"))
+        .and(path("/api/plugins/kanban/board"))
+        .and(query_param("board", "rusty-desktop"))
+        .and(query_param("include_archived", "false"))
+        .and(query_param("tenant", "t1"))
+        .and(query_param("workflow_template_id", "wf"))
+        .and(query_param("current_step_key", "sk"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "columns": [{"name": "todo", "tasks": [{
+                "id": "t_101", "title": "card", "status": "todo",
+                "comment_count": 2, "worker_pid": 123, "current_run_id": 7
+            }]}],
+            "assignees": ["researcher"],
+            "latest_event_id": 42,
+            "now": 1718000500
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let board = client
+        .get_kanban_board(
+            Some("rusty-desktop"),
+            false,
+            Some("t1"),
+            Some("wf"),
+            Some("sk"),
+        )
+        .await
+        .expect("board");
+    assert_eq!(board.latest_event_id, Some(42), "events-tail cursor");
+    assert_eq!(board.columns[0].tasks[0].comment_count, 2);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_kanban_task_detail_full_decode() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/plugins/kanban/tasks/t_101"))
+        .and(query_param("board", "rusty-desktop"))
+        .and(query_param("run_state_type", "worker"))
+        .and(query_param("run_state_name", "main"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "task": {"id": "t_101", "title": "card", "status": "running",
+                     "consecutive_failures": 2, "max_runtime_seconds": 600,
+                     "diagnostics": [{"kind": "stale", "severity": "warning",
+                                      "title": "T", "detail": "D"}]},
+            "comments": [{"id": 1, "author": "desktop", "body": "b", "created_at": 3}],
+            "events": [{"id": 4, "kind": "task.updated", "created_at": 5}],
+            "links": {"parents": []},
+            "runs": [{"id": 55, "task_id": "t_101", "status": "running"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let detail = client
+        .get_kanban_task("t_101", Some("rusty-desktop"), Some("worker"), Some("main"))
+        .await
+        .expect("detail");
+    let full = detail.task.as_ref().expect("task present");
+    assert_eq!(full.consecutive_failures, 2);
+    assert_eq!(full.diagnostics.len(), 1);
+    assert_eq!(detail.comments[0].author, "desktop");
+    assert_eq!(detail.runs[0].id, 55);
+    assert_eq!(detail.attachments, None, "unhydrated roster stays absent");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_kanban_task_log_sends_the_default_tail() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/plugins/kanban/tasks/t_101/log"))
+        .and(query_param("tail", "16384"))
+        .and(query_param("board", "rusty-desktop"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "task_id": "t_101", "exists": true, "size_bytes": 9,
+            "content": "hello", "truncated": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let log = client
+        .get_kanban_task_log("t_101", 16384, Some("rusty-desktop"))
+        .await
+        .expect("log");
+    let _ = log.size_bytes; // exercised via decode below
+    let WorkerLog {
+        content, exists, ..
+    } = log;
+    assert_eq!(content, "hello");
+    assert!(exists);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn update_kanban_task_patch_unblock_shape_and_409_refusal() {
+    let server = MockServer::start().await;
+    // UNBLOCK = PATCH with {"status": "ready"} only (mobile UNBLOCK action).
+    Mock::given(method("PATCH"))
+        .and(path("/api/plugins/kanban/tasks/t_1"))
+        .and(query_param("board", "rusty-desktop"))
+        .and(body_json(json!({"status": "ready"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "task": {"id": "t_1", "title": "b", "status": "ready"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Transition gate: backend refusal = 409 + blocking-parent detail.
+    Mock::given(method("PATCH"))
+        .and(path("/api/plugins/kanban/tasks/t_2"))
+        .respond_with(ResponseTemplate::new(409).set_body_json(json!({
+            "detail": "move blocked by parents"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let task = client
+        .update_kanban_task(
+            "t_1",
+            Some("rusty-desktop"),
+            &UpdateTaskBody {
+                status: Some("ready".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("unblocked");
+    assert_eq!(task.task.map(|t| t.status), Some("ready".into()));
+
+    let refused = client
+        .update_kanban_task(
+            "t_2",
+            Some("rusty-desktop"),
+            &UpdateTaskBody {
+                status: Some("done".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("409 must surface");
+    match refused {
+        RestError::Http {
+            code: 409,
+            ref message,
+        } => {
+            assert!(message.contains("move blocked by parents"))
+        }
+        other => panic!("expected Http(409), got {other:?}"),
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn add_kanban_comment_sends_body_and_desktop_author_and_nudge_decodes() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/plugins/kanban/tasks/t_1/comments"))
+        .and(query_param("board", "rusty-desktop"))
+        .and(body_json(json!({"body": "checked", "author": "desktop"})))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/plugins/kanban/dispatch"))
+        .and(query_param("board", "rusty-desktop"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "spawned": [{"id": "t_x", "title": "spawned"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    client
+        .add_kanban_comment("t_1", Some("rusty-desktop"), "checked")
+        .await
+        .expect("comment");
+    let nudge = client
+        .nudge_kanban_dispatcher(Some("rusty-desktop"))
+        .await
+        .expect("nudge");
+    let DispatchResult { spawned } = nudge;
+    assert_eq!(spawned.len(), 1);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn kanban_patch_401_is_typed_auth_expired_never_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("PATCH"))
+        .and(path("/api/plugins/kanban/tasks/t_1"))
+        .and(header("authorization", "Bearer stale-tok"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "session token expired"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "stale-tok".into(),
+        },
+    );
+    let err = client
+        .update_kanban_task(
+            "t_1",
+            None,
+            &UpdateTaskBody {
+                status: Some("done".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("401 must fail");
+    assert!(matches!(err, RestError::AuthExpired { ref message }
+        if message.contains("session token expired")));
+    server.verify().await;
+}

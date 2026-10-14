@@ -1825,3 +1825,227 @@ screen, this pass made the committed tree verify green).
   (E1.5 live runs of this card accumulated 90+ test sessions on the
   isolated :9219 dashboard and flaked the naive assert; fixed in the
   sessions leg).
+## Scheduling typed surface (E2.1 — decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `data/ws/WsMethods.kt`, `data/ws/EventParser.kt`,
+`data/ws/ChangeEvents.kt`, `data/ws/KanbanEventsClient.kt`,
+`data/remote/HermesApiService.kt`, `data/remote/KanbanApiService.kt`,
+`data/remote/OkHttpProvider.kt`, `data/repository/{KanbanRepository,KanbanDispatcherNudger}.kt`,
+`data/model/{CronJob,CronJobRequests,CronBlueprint,KanbanBoardModels,KanbanTaskModels,KanbanActivityModels,KanbanSettingsModels}.kt`,
+`ui/cron/CronJobsViewModel.kt`, `ui/kanban/KanbanViewModel.kt`; the WS shapes plus
+the vendored fixture (`crates/hermes-proto/tests/fixtures/openrpc.json`, gateway 1.3.2:
+`cron.manage`, `CronAction`, `CronManageParams`, `CronManageResult`, `CronJobRow`,
+`CronRemovedJob`, `ChangeSignalPayload`, `x-notifications`).
+
+### WS `cron.manage` (typed; mobile carries NO typed class for it)
+- Mobile calls cron exclusively over REST (`HermesApiService.kt:372-417`); there is
+  no `data/ws/contract/Cron*` class — the desktop's typed `cron.manage` surface comes
+  from the fixture alone.
+- Fixture `cron.manage`: params `$ref CronManageParams`, result `$ref CronManageResult`.
+  `CronManageParams`: `additionalProperties: false`, NO required keys, defaults on
+  every member — `action` ($ref `CronAction`, default "list"), `name`, `schedule`,
+  `prompt`, `deliver`, `profile` (all `string|null`), `include_disabled` and
+  `continuity` (`bool|string|null` — the backend accepts coercible strings), `repeat`
+  (`integer|string|null`). Result: `additionalProperties: true`, NO required keys —
+  pass-through of `tools/cronjob_tools.py::cronjob` JSON. Fields the fixture names:
+  `success`, `error`, `count`, `jobs` ([CronJobRow]), `scoped`, `gateway_running`,
+  `warning`, `job` (CronJobRow), `job_id`, `name`, `skill`, `skills`, `schedule`,
+  `repeat`, `deliver`, `next_run_at`, `message`, `guidance`, `removed_job`
+  (CronRemovedJob, `id` required). Desktop typed reader carries only the fields the
+  E2 cron screen reads (`success/error/count/jobs/scoped`) — the rest ride
+  `additionalProperties: true` and stay unparsed (tolerant-reader rule).
+- `CronAction` enum (fixture 1.3.2): `list|add|remove|pause|resume`, default "list".
+  Typed Rust sends natives (`Option<CronAction>` omitted when None).
+- `CronJobRow` (WS shape, `required: [job_id]`, `additionalProperties: true`):
+  `job_id`, `name` (def ""), `skill`/`model`/`provider`/`base_url`/`deliver`/
+  `schedule`/`next_run_at`/`last_run_at`/`last_status`/`last_delivery_error`/
+  `last_fire_error`/`state`/`paused_at`/`paused_reason`/`workdir`/`script`/
+  `reasoning_effort` (all `string|null`), `repeat` (`integer|string|null`),
+  `skills`/`prompt_preview` (`skills: [string]`, `prompt_preview` def ""),
+  `enabled` (def true), `last_delivery_unverified` ([string]|null),
+  `monitor_state` (`{}|null` — arbitrary JSON), `no_agent`/`continuity`/
+  `attach_to_session` (`bool|null`), `enabled_toolsets`/`context_from` ([string]|null).
+  NOTE the WS row's `last_fire_error` is a plain STRING while the REST `CronJob`'s
+  is the nested `{at, detail}` object — different shapes per surface.
+- Profile scope: `cron.manage` is ABSENT from mobile's profile allowlist
+  (`WsMethods.kt:181-228` — the full set traced; no cron entry) → the desktop does
+  NOT auto-inject the active profile for it (E1.1 precedent, `process.*`). But
+  `CronManageParams.profile` is a REAL contract member (unlike the wire-only
+  `profile` on session.list), so the typed struct carries `profile: Option<String>`
+  for the cron screen to send explicitly when the user pins a scope; the gateway
+  treats it as optional ("optionally profile-scoped cron store", fixture summary)
+  and answers `scoped` when set. Drift test pins it OUT of the WS-layer allowlist.
+- `cron.changed` is a CONTRACT NOTIFICATION (`x-notifications`, payload schema
+  `ChangeSignalPayload` = `{}` for every watch) — mobile classifies it as a change
+  event (`EventParser.kt:299-302` → `WsEvent.ChangeEvent`; `ChangeEvents.kt:16`
+  `CRON = "cron.changed"`; gateway.ready advertises `change_events`, server
+  `_CHANGE_WATCHES` watches cron/jobs.json). Desktop: name pinned in the drift
+  test; consumers (cron screen refresh) land with the E2 screens; payload is
+  intentionally untyped (always `{}`).
+- Mobile has no `CronRemovedJob` reader; desktop likewise ignores it (delta).
+
+### REST cron (`api/cron/*` — mobile `HermesApiService.kt:372-417`, table verbatim)
+| Method | Path | Request | Response |
+|---|---|---|---|
+| GET | `api/cron/jobs` | — | `List<CronJob>` (bare JSON array) |
+| GET | `api/cron/jobs/{id}` | — | `CronJob` |
+| POST | `api/cron/jobs` | `CreateCronJobRequest` | `CronJob` |
+| PUT | `api/cron/jobs/{id}` | `UpdateCronJobRequest` | `CronJob` |
+| POST | `api/cron/jobs/{id}/pause` | — | no content (`Response<Unit>`) |
+| POST | `api/cron/jobs/{id}/resume` | — | no content |
+| POST | `api/cron/jobs/{id}/trigger` | — | no content |
+| DELETE | `api/cron/jobs/{id}` | — | no content |
+| GET | `api/cron/blueprints` | — | `CronBlueprintListResponse` |
+| POST | `api/cron/blueprints/instantiate` | `InstantiateBlueprintRequest` | `CronJob` |
+- Mobile is the REST cron client on ALL platforms: no profile query param exists on
+  any `api/cron/*` endpoint (global store, unlike the WS `cron.manage` profile).
+- `GET api/cron/delivery-targets` exists in the mobile surface
+  (`DeliveryTargetsResponse`; used by the delivery editor) — NOT in this card's MVP
+  table, left unported (delta; one GET + tiny structs if a later editor card needs it).
+- `CronJob` (mobile `data/model/CronJob.kt`, field-for-field): `id`+`name` required;
+  everything else nullable — `schedule` (raw JSON: primitive string OR object —
+  e.g. `{"display": "…"}`), `state`, `last_run_status`, `next_run`,
+  `schedule_display`, `last_status`, `next_run_at`, `last_run_at`, `last_error`,
+  `last_delivery_error`, `last_fire_error` (`CronJobFireError{at?, detail?}` —
+  missed-fire stamp; cleared on success), editor set `enabled`(bool?) `prompt`
+  `deliver` `skills` `[string]` `model` `provider` `base_url` `script`
+  `context_from` `[string]` `enabled_toolsets` `[string]` `workdir` `no_agent`
+  (bool?) `repeat` (`CronJobRepeat{times: Int?, completed: Int = 0}`), monitor pair
+  `monitor_script`/`monitor_url`. Mobile computed views the desktop mirrors as
+  accessor methods: `scheduleText` = primitive content → object["display"] →
+  `schedule_display` → ""; `lastRunStatus` = `last_run_status ?: last_status`;
+  `nextRunTime` = `next_run ?: next_run_at`; `monitorSource` = script ?: url.
+- `CreateCronJobRequest` (mobile `CronJobRequests.kt` field-for-field): `schedule`
+  REQUIRED; `name` (def ""), `prompt` (def ""), `deliver` (def "local"), `skills`,
+  `model`, `provider`, `base_url`, `script`, `context_from`, `enabled_toolsets`,
+  `workdir`, `repeat` (Int?), `no_agent` (def false), and the monitor pair —
+  which the BACKEND CREATE MODEL DROPS silently (mobile doc): the ViewModel POSTs
+  then applies monitor fields via a follow-up PUT, rolling back (DELETE) if the
+  PUT fails (a half-configured job is worse than none — `CronJobsViewModel.kt`).
+  kotlinx `encodeDefaults = false` means default members (`name`="", …,
+  `no_agent=false`) are omitted from the wire when unset.
+- `UpdateCronJobRequest` = `{"updates": {<key>: <JsonElement>}}` — free-form map;
+  values may be explicit `null` (clearing mobile `model`/`provider`/`base_url`/
+  `script`/`workdir`/`context_from`/`monitor_script`/`monitor_url` when blank).
+  Keys mobile's editor sends: `name` (only when non-empty), `schedule`, `prompt`,
+  `deliver`, `skills`, `model`, `provider`, `base_url`, `script`, `workdir`,
+  `no_agent`, `context_from` (list ["self"] when run-continuity on, null when off),
+  `monitor_script`, `monitor_url` (`CronJobsViewModel.kt:482-499`).
+- `CronBlueprintListResponse{blueprints[]}`; `CronBlueprint{key, title, description,
+  category, tags[], fields[], schedule, schedule_human?, command, app_url?}` —
+  careful: mobile names `scheduleHuman`/`command`/`appUrl` camelCase WITHOUT
+  @SerialName, and the REST Json uses `JsonNamingStrategy.SnakeCase`
+  (`OkHttpProvider.kt:74`), so the wire keys are `schedule_human`, `command`,
+  `app_url`. `CronBlueprintField{name, type(def "text"), label, default(JsonElement),
+  options[], optional, strict(def true), help}`. `InstantiateBlueprintRequest{
+  blueprint, values: Map<String,String>}`.
+
+### REST kanban MVP subset (`api/plugins/kanban/*` — mobile `KanbanApiService.kt`,
+### driven by `data/repository/KanbanRepository.kt`; table verbatim)
+| Method | Path | Query | Request | Response |
+|---|---|---|---|---|
+| GET | `api/plugins/kanban/boards` | `include_archived` (always sent, def false) | — | `KanbanBoardsResponse` |
+| GET | `api/plugins/kanban/board` | `board?`, `include_archived` (always), `tenant?`, `workflow_template_id?`, `current_step_key?` | — | `KanbanBoardResponse` |
+| GET | `api/plugins/kanban/tasks/{id}` | `board?`, `run_state_type?`, `run_state_name?` | — | `KanbanTaskDetailResponse` |
+| GET | `api/plugins/kanban/tasks/{id}/log` | `tail` (def 16384, always sent), `board?` | — | `WorkerLog` |
+| PATCH | `api/plugins/kanban/tasks/{id}` | `board?` | `UpdateTaskBody` | `UpdateTaskResponse` |
+| POST | `api/plugins/kanban/tasks/{id}/comments` | `board?` | `{"body": <text>, "author": "mobile"}` | no content |
+| POST | `api/plugins/kanban/dispatch` | `board?` | — | `DispatchResult` (dispatcher nudge) |
+- Comment body: mobile sends a TWO-key map — `{"body": text, "author": "mobile"}`
+  (`KanbanRepository.kt:340`). Desktop delta: same shape with `author: "desktop"`
+  (the author labels the surface; `mobile` on the desktop UI would mislabel).
+- UNBLOCK = the PATCH with `{"status": "ready"}` only: `KanbanTaskAction.UNBLOCK`
+  (`KanbanViewModel.kt:98-99`) sends `UpdateTaskBody(status="ready")` — summary/
+  `result` ride only the COMPLETE action (needsSummary) — `moveTask`
+  (`KanbanViewModel.kt:899`), body serialized with `encodeDefaults = false` so the
+  null members never hit the wire. Transition offer table (desktop parity,
+  `kanbanActionsForStatus`): only statuses the backend PATCH accepts are offered;
+  `running` (dispatcher-only) and `review` (not in the dashboard whitelist) never.
+  A refused move answers HTTP 409 with the blocking-parent detail (mobile parses
+  `kanbanTransitionRefusal` from the message) — typed client surfaces the 409
+  `Http` error carrying that detail.
+- Out of MVP scope this card (deltas, mobile `KanbanApiService.kt`): create/rename/
+  switch/delete/export/import board, `POST tasks` create, DELETE task, bulk,
+  reassign/reclaim/specify/estimate, attachments (upload/list/download/delete),
+  `GET workers/active`, runs inspect/terminate, profiles/orchestration/projects
+  endpoints; plus the kanban-plugin ADMIN variants in `HermesApiService.kt`
+  (`getKanbanBoards`/`switchKanbanBoard`/`updateKanbanTask` duplicate shapes).
+- Nudge debounce (400 ms, per board — `KanbanDispatcherNudger.kt`) is CLIENT
+  behavior for the E2 kanban card, not the proto.
+
+### Kanban REST models (mobile naming strategy: `SnakeCase` — camelCase Kotlin
+### properties map to snake_case wire keys automatically)
+- `KanbanBoardResponse{columns[] (def []), assignees?, tenants?,
+  latest_event_id (Long def 0 — the events-tail cursor for E2.4's socket),
+  now (Long def 0)}`; `KanbanColumn{name, tasks[]}`; `KanbanBoard{id ← wire
+  "slug" (SerialName), name?, description?, is_current (def false), total?,
+  counts (Map<String,Int>), default_workdir?, default_workspace_kind?,
+  project_id?, project_name?, created_at?, archived (def false)}`.
+- `KanbanTask` (board row): `id`, `title`, `status` required; `body?`,
+  `assignee?`, `priority?`, `tenant?`, `created_at?`, `latest_summary?`,
+  `comment_count` (def 0), `link_counts? ({parents, children})`,
+  `progress? ({done, total})`, `warnings? ({count, highest_severity?})`,
+  `started_at?`, `worker_pid?`, `last_heartbeat_at?`, `current_run_id?`,
+  `workflow_template_id?`, `current_step_key?`. Wire keys snake_cased
+  (mobile `KanbanSerializationTest` fixtures confirm `latest_event_id`,
+  `comment_count`, `link_counts`, `worker_pid`, …).
+- `KanbanTaskDetailResponse{task (KanbanTaskFull), comments[] (def []),
+  events[] (def []), attachments? (nullable list!), links (`parents[], children[]`),
+  child_results[] (def []), runs[] (def [])}`. `KanbanTaskFull` = `KanbanTask` +
+  `max_runtime_seconds?`, `result?`, `created_by?`, `model_override?`,
+  `provider_override?`, `reasoning_effort?`, `completed_at?`,
+  `last_failure_error?`, `workspace_kind?`, `workspace_path?`, `branch_name?`,
+  `consecutive_failures` (def 0), `diagnostics[]`; `TaskDiagnostic{kind, severity,
+  title, detail, actions[] (def []), count (def 1), last_seen_at (def 0),
+  data (Map)}`; `TaskDiagnosticAction{kind, label, payload (Map), suggested
+  (def false)}`. `KanbanComment{id, author, body, created_at}` (all required),
+  `KanbanDetailEvent{id, kind, payload?, created_at}`,
+  `KanbanRun{id, task_id?, profile?, step_key?, status, claim_lock?,
+  claim_expires?, max_runtime_seconds?, last_heartbeat_at?, outcome?, summary?,
+  error?, metadata?, worker_pid?, started_at?, ended_at?}`,
+  `KanbanAttachment{id, task_id?, filename, content_type?, size?, uploaded_by?,
+  stored_path?, created_at?}`, `ChildTaskResult{id, title, status,
+  latest_summary?, result?}`.
+- `WorkerLog{task_id (required), path?, exists (def false), size_bytes (def 0),
+  content (def ""), truncated (def false)}`.
+- `UpdateTaskBody` (mobile field-for-field, PATCH body): `status?`, `assignee?`,
+  `priority?`, `title?`, `body?`, `result?`, `block_reason?`, `summary?`,
+  `metadata?` (Map), `model_override?`, `provider_override?`,
+  `clear_model_override` (def false), `reasoning_effort?`,
+  `clear_reasoning_effort` (def false). `UpdateTaskResponse{task?}`; REST create/
+  reassign bodies are out of scope (deltas above).
+
+### Kanban events WS frame TYPES (mobile `KanbanEventsClient.kt:77-109` —
+### the events CLIENT/socket itself is E2.4's card; this card ships TYPES only)
+- Frame shape: `KanbanEvent{id (Long, required), task_id? (String),
+  run_id? (StringOrLong — serializer accepts ANY JsonPrimitive and renders its
+  content: long 7 → "7", string passthrough, bool "true"; non-primitive → null),
+  kind (String, required), payload? (JsonObject — partial update, never applied
+  directly; consumers re-fetch the board over REST), created_at? (Long)}` inside
+  the envelope `{"events": [...], "cursor": Long?}`.
+- Tolerant parse contract: a frame that is not a valid envelope (heartbeats,
+  partial writes, unrelated payloads) decodes → null and the caller IGNORES it
+  (`parseKanbanEventsClient.kt:102-109` catches SerializationException/
+  IllegalArgumentException). `events` missing → `[]` (default), `events: null`
+  → decode failure → ignored; `cursor` missing/null both → null.
+- The stream is a scoped WS (`/api/plugins/kanban/events`, board pinned at the
+  handshake via `board` query, replay past `since` cursor; archive board closed
+  with close code 1008). Traced here; the socket lands with E2.4.
+
+### Desktop decisions locked for E2.1
+- WS `cron.manage` = new typed descriptor `CRON_MANAGE` in `methods.rs` + structs in
+  `params.rs` (`CronAction`, `CronManageParams`, `CronManageResult`, `CronJobRow`,
+  plus `CronToggleValue` bool-or-string and `CronIntOrString` int-or-string
+  untagged helpers); NOT profile-injected; `profile` stays an explicit optional
+  param field (fixture-real member, unlike the wire-only injected ones).
+- REST rows on the T4 RestClient as typed methods (impl blocks in
+  `src/rest/cron.rs` / `src/rest/kanban.rs`, re-exported): cron table above +
+  kanban MVP table above; `Response<Unit>` semantics → typed "unit" calls that
+  accept any 2xx body and never parse it; 401 → typed `AuthExpired`, NO retry
+  (T4 policy); query pairs url-encoded, ids in path segments preserved.
+- Kanban events frame types in `src/ws/kanban_events.rs` with the
+  StringOrLong toleration + ignore-invalid parse.
+- Drift: `tests/contract_drift.rs` gains cron.manage presence + EXACT params table
+  (fixture properties INCLUDING profile, minus nothing — desktop sends profile
+  explicitly) + `CronAction` value staleness + `cron.changed` notification pin +
+  scope check (not auto-injected). Fixture stays unchanged.

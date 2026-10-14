@@ -616,6 +616,213 @@ pub struct ProcessStopResult {
     pub killed: Option<i64>,
 }
 
+// ── Scheduling: `cron.manage` (E2.1) ────────────────────────────────────────
+
+/// `cron.manage` action (fixture `CronAction`, default `"list"`) — the exact
+/// enum of the gateway cron-tool verb.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CronAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+    #[serde(rename = "add")]
+    Add,
+    #[serde(rename = "remove")]
+    Remove,
+    #[serde(rename = "pause")]
+    Pause,
+    #[serde(rename = "resume")]
+    Resume,
+}
+
+impl CronAction {
+    /// Every wire value in contract-declaration order (the drift test
+    /// compares this against the fixture's `CronAction` enum).
+    pub const WIRE_VALUES: &'static [&'static str] = &["list", "add", "remove", "pause", "resume"];
+}
+
+/// Contract `anyOf: bool | string` member (`cron.manage` `include_disabled` /
+/// `continuity`): the backend accepts backend-coercible strings, typed Rust
+/// sends the native bool; decoding tolerates both (E2.1 rule).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CronToggleValue {
+    Bool(bool),
+    Text(String),
+}
+
+/// Contract `anyOf: integer | string | null` member (`repeat` on
+/// `cron.manage` params and on `CronJobRow`): native int out; decoding
+/// tolerates int or string.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CronIntOrString {
+    Int(i64),
+    Text(String),
+}
+
+/// `cron.manage` params (fixture `CronManageParams`): every member optional
+/// with a fixture default, `additionalProperties: false` — `action` defaults
+/// to "list" upstream when omitted. `profile` is a REAL contract member here
+/// (a caller pinning a cron scope sends it explicitly); cron.manage is
+/// ABSENT from mobile's profile allowlist (`data/ws/WsMethods.kt:181-228`), so
+/// the WS layer must NOT auto-inject (pinned by
+/// `tests/contract_drift.rs::scheduling_profile_scope_stays_explicit`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CronManageParams {
+    /// None ⇒ the gateway default `"list"` (never serialized as a null key).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<CronAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// bool-or-string contract; native bool out, both tolerated in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_disabled: Option<CronToggleValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// int-or-string contract; native int out, both tolerated in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<CronIntOrString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<CronToggleValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<String>,
+    /// Explicit cron-store scope (see struct doc): optional on the contract,
+    /// sent by callers — never injected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl ContractParams for CronManageParams {
+    fn all_fields_set() -> Self {
+        Self {
+            action: Some(CronAction::List),
+            name: Some(String::new()),
+            include_disabled: Some(CronToggleValue::Bool(false)),
+            schedule: Some(String::new()),
+            prompt: Some(String::new()),
+            repeat: Some(CronIntOrString::Int(0)),
+            continuity: Some(CronToggleValue::Bool(false)),
+            deliver: Some(String::new()),
+            profile: Some(String::new()),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[
+            ("action", false),
+            ("name", false),
+            ("include_disabled", false),
+            ("schedule", false),
+            ("prompt", false),
+            ("repeat", false),
+            ("continuity", false),
+            ("deliver", false),
+            ("profile", false),
+        ]
+    }
+}
+
+/// One WS `cron.manage` row (fixture `CronJobRow`: required `job_id` only,
+/// `additionalProperties: true`) — NOT the richer REST `CronJob`
+/// (`src/rest/cron.rs`, mobile `data/model/CronJob.kt`): the WS row spells
+/// `job_id`, carries `last_fire_error` as a plain STRING, `repeat` as
+/// int-or-string, and `monitor_state` as arbitrary JSON. Unknown extra keys
+/// tolerated by ignoring (fixture `additionalProperties: true`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CronJobRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skills: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat: Option<CronIntOrString>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery_unverified: Option<Vec<String>>,
+    /// Plain string on the WS row (fixture `last_fire_error: string|null`);
+    /// the REST `CronJob` carries the nested object instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_fire_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_script: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_state: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_agent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled_toolsets: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuity: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_from: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attach_to_session: Option<bool>,
+}
+
+/// `cron.manage` result (fixture `CronManageResult`): pass-through of the
+/// gateway cron-tool JSON — `additionalProperties: true`, NO required fields.
+/// Reader is strictly the fields the E2 cron screen reads; the remaining
+/// pass-through keys (`job`, `job_id`, `message`, `guidance`, `removed_job`, …)
+/// are deliberately untyped here (tolerant-reader rule, protocol-notes).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct CronManageResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jobs: Option<Vec<CronJobRow>>,
+    /// Non-null when the call was profile-scoped (the scope name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scoped: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,6 +937,104 @@ mod tests {
         );
         let back: ConfigSetParams = serde_json::from_value(v).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn cron_action_serializes_to_the_tracked_wire_values() {
+        // The const powering the drift test must cover exactly the variants.
+        for (value, expected) in [
+            (CronAction::List, "list"),
+            (CronAction::Add, "add"),
+            (CronAction::Remove, "remove"),
+            (CronAction::Pause, "pause"),
+            (CronAction::Resume, "resume"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(value).unwrap(),
+                json!(expected),
+                "cron action rename drifted from CronAction::WIRE_VALUES"
+            );
+        }
+        assert_eq!(CronAction::WIRE_VALUES.len(), 5);
+    }
+
+    #[test]
+    fn cron_params_roundtrip_bool_or_string_members() {
+        // Params: native-out / tolerant-in.
+        let p: CronManageParams = serde_json::from_value(json!({
+            "action": "add", "name": "n", "include_disabled": true,
+            "schedule": "0 9 * * *", "prompt": "p",
+            "repeat": "hourly", "continuity": "true",
+            "deliver": "telegram", "profile": "work"
+        }))
+        .expect("coercible strings tolerated, native bools tolerated");
+        assert_eq!(p.action, Some(CronAction::Add));
+        assert_eq!(p.include_disabled, Some(CronToggleValue::Bool(true)));
+        assert_eq!(p.repeat, Some(CronIntOrString::Text("hourly".into())));
+        assert_eq!(p.continuity, Some(CronToggleValue::Text("true".into())));
+
+        // Typed send stays native on the wire.
+        let out = serde_json::to_value(CronManageParams {
+            action: Some(CronAction::Remove),
+            name: Some("n".into()),
+            repeat: Some(CronIntOrString::Int(2)),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            out,
+            json!({"action": "remove", "name": "n", "repeat": 2}),
+            "no null keys for unset members"
+        );
+
+        // Empty params → {} decodes; default action = list (gateway side).
+        assert_eq!(
+            serde_json::from_value::<CronManageParams>(json!({})).unwrap(),
+            CronManageParams::default()
+        );
+        assert_eq!(
+            serde_json::to_value(CronManageParams::default()).unwrap(),
+            json!({})
+        );
+    }
+
+    #[test]
+    fn cron_result_and_row_decode_tolerantly() {
+        // Result: pass-through JSON, no required fields, unknown keys ignored.
+        let r: CronManageResult = serde_json::from_value(json!({
+            "success": true, "count": 1, "scoped": "work",
+            "jobs": [{"job_id": "j1", "schedule": "0 9 * * *", "repeat": 3,
+                      "enabled": true, "monitor_state": {"v": 1},
+                      "last_fire_error": "gateway unreachable at 09:00",
+                      "extra_unknown": ["tolerated"]}],
+            "job_id": "j9", "guidance": {"deep": true}
+        }))
+        .unwrap();
+        assert_eq!(r.success, Some(true));
+        assert_eq!(r.count, Some(1));
+        assert_eq!(r.scoped.as_deref(), Some("work"));
+        let row = &r.jobs.as_ref().unwrap()[0];
+        assert_eq!(row.job_id.as_deref(), Some("j1"));
+        assert_eq!(row.repeat, Some(CronIntOrString::Int(3)));
+        assert_eq!(
+            row.last_fire_error.as_deref(),
+            Some("gateway unreachable at 09:00"),
+            "WS row carries the fire error as a plain string"
+        );
+        assert!(row.monitor_state.is_some());
+
+        // Empty pass-through result decodes to default (tolerant).
+        assert_eq!(
+            serde_json::from_value::<CronManageResult>(json!({})).unwrap(),
+            CronManageResult::default()
+        );
+        // The typed send shape of an all-fields sample: keys exactly as
+        // declared (the drift test cross-checks against the fixture).
+        let sample = serde_json::to_value(CronManageParams::all_fields_set()).unwrap();
+        assert!(
+            sample.get("profile").is_some(),
+            "profile is a declared member"
+        );
     }
 
     #[test]

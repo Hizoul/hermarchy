@@ -151,13 +151,13 @@ impl<P: ContractParams, R> ContractMethodMeta for RpcMethod<P, R> {
 // Each is a single-source (name, P, R) truth used by clients and the drift test.
 
 use crate::params::{
-    ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, ProcessKillParams,
-    ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopParams, ProcessStopResult,
-    PromptSubmitParams, PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult,
-    SessionCreateParams, SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult,
-    SessionHistoryResult, SessionIdParams, SessionInterruptParams, SessionInterruptResult,
-    SessionListParams, SessionListResult, SessionResumeParams, SessionResumeResult,
-    SessionStatusResult,
+    ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, CronManageParams, CronManageResult,
+    ProcessKillParams, ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopParams,
+    ProcessStopResult, PromptSubmitParams, PromptSubmitResult, SessionCorrectionParams,
+    SessionCorrectionResult, SessionCreateParams, SessionCreateResult, SessionEventsSinceParams,
+    SessionEventsSinceResult, SessionHistoryResult, SessionIdParams, SessionInterruptParams,
+    SessionInterruptResult, SessionListParams, SessionListResult, SessionResumeParams,
+    SessionResumeResult, SessionStatusResult,
 };
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
@@ -238,6 +238,7 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &PROCESS_LIST,
         &PROCESS_KILL,
         &PROCESS_STOP,
+        &CRON_MANAGE,
     ]
 }
 
@@ -274,10 +275,21 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ProcessKillParams::all_fields_set()).ok()?)
     } else if method == PROCESS_STOP.name {
         Some(serde_json::to_value(ProcessStopParams::all_fields_set()).ok()?)
+    } else if method == CRON_MANAGE.name {
+        Some(serde_json::to_value(CronManageParams::all_fields_set()).ok()?)
     } else {
         None
     }
 }
+
+// ── Scheduling (E2.1) ────────────────────────────────────────────────────────
+
+/// List/add/remove/pause/resume cron jobs in the (optionally profile-scoped)
+/// cron store (fixture `cron.manage`; mobile has NO typed class for it — REST
+/// cron is the mobile surface). `profile` is an explicit optional param; the
+/// WS layer must NOT inject it (see the params doc).
+pub const CRON_MANAGE: RpcMethod<CronManageParams, CronManageResult> =
+    RpcMethod::new("cron.manage");
 
 /// Send-only marker for methods whose result is parsed by dedicated parsing
 /// code rather than a typed result struct (mobile: `JsonElement` passthrough).

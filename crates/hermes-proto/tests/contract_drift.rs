@@ -23,6 +23,10 @@ const OPS_METHODS: &[&str] = &[
     "process.stop",
 ];
 
+/// E2.1 scheduling subset (typed `cron.manage`; `cron.changed` rides the
+/// notifications table).
+const SCHEDULING_METHODS: &[&str] = &["cron.manage"];
+
 fn contract() -> ContractIndex {
     ContractIndex::parse(FIXTURE).expect("vendored openrpc.json parses as the gateway contract")
 }
@@ -238,6 +242,95 @@ fn ops_param_tables_match_the_fixture_exactly() {
             "{name}: declared params table drifted from the fixture"
         );
     }
+}
+
+#[test]
+fn scheduling_params_tables_match_the_fixture_exactly() {
+    // E2.1 variant of the ops gate: the cron.manage key table must equal the
+    // fixture's `CronManageParams` properties VERBATIM — including `profile`,
+    // which here is a REAL contract member the desktop sends explicitly (the
+    // WS layer must not inject it), so nothing is subtracted.
+    let idx = contract();
+    for name in SCHEDULING_METHODS {
+        let schema = idx
+            .params_schema(name)
+            .unwrap_or_else(|| panic!("{name}: no params schema"));
+        let mut fixture_keys: Vec<(String, bool)> = schema
+            .properties
+            .iter()
+            .map(|key| (key.clone(), schema.required.contains(key)))
+            .collect();
+        fixture_keys.sort();
+        let mut declared: Vec<(String, bool)> = hermes_proto::methods::typed_methods()
+            .into_iter()
+            .find(|m| m.name() == *name)
+            .unwrap_or_else(|| panic!("{name}: not a typed method"))
+            .params_keys()
+            .iter()
+            .map(|(k, r)| (k.to_string(), *r))
+            .collect();
+        declared.sort();
+        assert_eq!(
+            declared, fixture_keys,
+            "{name}: declared params table drifted from the fixture"
+        );
+        assert!(
+            !fixture_keys.iter().any(|(_, required)| *required),
+            "{name}: the contract grew required params — CronManageParams assumed all-optional"
+        );
+    }
+}
+
+#[test]
+fn cron_action_values_stay_listed_in_the_fixture() {
+    // CronAction staleness: the typed enum must carry EXACTLY the fixture's
+    // enum values (renames/removals upstream break the manage calls — the
+    // mobile-style contract lock, inverted to compare the value list).
+    let root: serde_json::Value =
+        serde_json::from_str(FIXTURE).expect("fixture parses as raw JSON");
+    let enum_values = root
+        .pointer("/components/schemas/CronAction/enum")
+        .and_then(|e| e.as_array())
+        .unwrap_or_else(|| panic!("fixtures CronAction enum missing (renamed/moved upstream)"))
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .expect("CronAction values are strings")
+                .to_owned()
+        })
+        .collect::<Vec<_>>();
+    let declared = hermes_proto::params::CronAction::WIRE_VALUES
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(declared, enum_values, "CronAction drifted from the fixture");
+}
+
+#[test]
+fn cron_changed_is_a_contract_notification() {
+    // `cron.changed` push: pinned name (fixture `x-notifications`, mobile
+    // EventParser.kt:299-302 classifies it as a change event). The payload
+    // stays intentionally untyped — ChangeSignalPayload is `{}` for every
+    // watch.
+    let idx = contract();
+    assert!(
+        idx.notifications().any(|n| n == "cron.changed"),
+        "contract lost the cron.changed notification (x-notifications)"
+    );
+}
+
+#[test]
+fn scheduling_profile_scope_stays_explicit() {
+    // cron.manage is ABSENT from mobile's profile allowlist
+    // (data/ws/WsMethods.kt:181-228) → the WS layer must NOT inject the
+    // active profile; the typed params carry `profile` for callers to send
+    // explicitly (fixture-real member, unlike the wire-only session ones).
+    // E1.1 precedent for the allowlist-pinning pattern.
+    assert!(
+        !hermes_proto::ws::PROFILE_SCOPED_METHODS.contains(&"cron.manage"),
+        "cron.manage must NOT be profile-injected (absent from mobile's \
+         allowlist; profile is sent explicitly when scoping)"
+    );
 }
 
 #[test]

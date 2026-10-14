@@ -25,9 +25,24 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub mod cron;
 pub mod endpoint;
+pub mod kanban;
 
 pub use endpoint::{EndpointError, ServerEndpoint};
+
+// Re-exports of the typed REST surfaces (impl blocks live with their models):
+// `rest::CronJob` etc., mirroring `rest::AuthMode` visibility above.
+pub use cron::{
+    CreateCronJobRequest, CronBlueprint, CronBlueprintField, CronBlueprintListResponse, CronJob,
+    CronJobFireError, CronJobRepeat, InstantiateBlueprintRequest, UpdateCronJobRequest,
+};
+pub use kanban::{
+    ChildTaskResult, DispatchResult, KanbanAttachment, KanbanBoard, KanbanBoardResponse,
+    KanbanBoardsResponse, KanbanColumn, KanbanComment, KanbanDetailEvent, KanbanRun, KanbanTask,
+    KanbanTaskDetailResponse, KanbanTaskFull, TaskDiagnostic, TaskDiagnosticAction, TaskLinkCounts,
+    TaskLinks, TaskProgress, TaskWarnings, UpdateTaskBody, UpdateTaskResponse, WorkerLog,
+};
 
 /// Non-interactive service credential provider; never a sign-in option
 /// (mobile `AuthProviders.kt`).
@@ -484,6 +499,65 @@ impl RestClient {
             .execute(&self.http, reqwest::Method::POST, path, Some(value))
             .await?;
         finish_json(response).await
+    }
+
+    /// URL for `path` + optional query pairs (cron/kanban REST, E2.1):
+    /// pairs whose value is None are omitted (Retrofit null-query parity),
+    /// everything present is url-crate pair-encoded.
+    fn build_url(
+        &self,
+        path: &str,
+        query: &[(&str, Option<String>)],
+    ) -> Result<url::Url, RestError> {
+        let mut url = self
+            .endpoint
+            .resolve(path)
+            .map_err(|e| RestError::Endpoint {
+                message: e.to_string(),
+            })?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (name, value) in query {
+                if let Some(v) = value {
+                    pairs.append_pair(name, v);
+                }
+            }
+        }
+        Ok(url)
+    }
+
+    /// Serialize `body` (already a `serde_json::Value` payload) and execute on
+    /// the API client; decodes the 2xx body as `T`. Non-2xx classification is
+    /// [`classify_response`]: 401 → [`RestError::AuthExpired`], never retried.
+    pub(crate) async fn request_json<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, Option<String>)],
+        body: Option<serde_json::Value>,
+    ) -> Result<T, RestError> {
+        let url = self.build_url(path, query)?;
+        let response = self.execute_url(&self.http, method, url, body).await?;
+        finish_json(response).await
+    }
+
+    /// Like [`RestClient::request_json`] but for endpoints whose 2xx body
+    /// carries no typed data (mobile `Response<Unit>` — the pause/resume/
+    /// trigger/delete cron calls and the kanban comment POST): ANY 2xx is
+    /// success and the body is never parsed (Retrofit Unit semantics).
+    pub(crate) async fn request_unit(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, Option<String>)],
+        body: Option<serde_json::Value>,
+    ) -> Result<(), RestError> {
+        let url = self.build_url(path, query)?;
+        let response = self.execute_url(&self.http, method, url, body).await?;
+        if !response.status().is_success() {
+            return Err(classify_response(response).await);
+        }
+        Ok(())
     }
 
     /// Probe the dashboard and detect its auth requirement. Credential-free,

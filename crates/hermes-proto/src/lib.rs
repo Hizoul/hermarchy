@@ -20,20 +20,29 @@ pub mod ws;
 pub use contract::{ContractError, ContractIndex, ParamsSchema};
 pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
 pub use methods::{
-    CLIENT_CAPABILITIES, CONFIG_GET, CONFIG_SET, ContractMethodMeta, GATEWAY_PING,
+    CLIENT_CAPABILITIES, CONFIG_GET, CONFIG_SET, CRON_MANAGE, ContractMethodMeta, GATEWAY_PING,
     HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP,
     PROMPT_SUBMIT, RpcMethod, SESSION_CREATE, SESSION_EVENTS_SINCE, SESSION_HISTORY,
     SESSION_INTERRUPT, SESSION_LIST, SESSION_REDIRECT, SESSION_RESUME, SESSION_STATUS,
     SESSION_STEER,
 };
 pub use params::DESKTOP_SESSION_SOURCE;
+pub use params::{
+    CronAction, CronIntOrString, CronJobRow, CronManageParams, CronManageResult, CronToggleValue,
+};
 pub use rest::{
-    AuthMode, AuthProvider, EndpointError, Gate, LogFilters, LogResponse, ProbeResult, RestClient,
-    RestClientBuilder, RestError, ServerEndpoint, StatusInfo,
+    AuthMode, AuthProvider, ChildTaskResult, CreateCronJobRequest, CronBlueprint,
+    CronBlueprintField, CronBlueprintListResponse, CronJob, CronJobFireError, CronJobRepeat,
+    DispatchResult, EndpointError, Gate, InstantiateBlueprintRequest, KanbanAttachment,
+    KanbanBoard, KanbanBoardResponse, KanbanBoardsResponse, KanbanColumn, KanbanComment,
+    KanbanDetailEvent, KanbanRun, KanbanTask, KanbanTaskDetailResponse, KanbanTaskFull, LogFilters,
+    LogResponse, ProbeResult, RestClient, RestClientBuilder, RestError, ServerEndpoint, StatusInfo,
+    TaskDiagnostic, TaskDiagnosticAction, TaskLinkCounts, TaskLinks, TaskProgress, TaskWarnings,
+    UpdateCronJobRequest, UpdateTaskBody, UpdateTaskResponse, WorkerLog,
 };
 pub use ws::{
-    ConnectionStatus, CredentialSource, RpcCallError, StaticTokenSource, TicketSource, WsClient,
-    WsConfig, WsIncoming,
+    ConnectionStatus, CredentialSource, KanbanEvent, KanbanEventsEnvelope, RpcCallError,
+    StaticTokenSource, TicketSource, WsClient, WsConfig, WsIncoming, parse_kanban_events_frame,
 };
 
 #[cfg(test)]
