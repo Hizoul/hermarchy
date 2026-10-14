@@ -40,6 +40,7 @@ case "${1:-bash}" in
   chatsmoke) set -- cargo run -q -p hermes-app -- --chatsmoke ;;
   sessionsmoke) set -- cargo run -q -p hermes-app -- --sessionsmoke ;;
   logssmoke) set -- cargo run -q -p hermes-app -- --logssmoke ;;
+  cronsmoke) set -- cargo run -q -p hermes-app -- --cronsmoke ;;
   smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
        cargo clippy -p hermes-app --all-targets -- -D warnings &&
        cargo test -p hermes-app &&
@@ -47,7 +48,8 @@ case "${1:-bash}" in
        cargo run -q -p hermes-app -- --selftest &&
        cargo run -q -p hermes-app -- --chatsmoke &&
        cargo run -q -p hermes-app -- --sessionsmoke &&
-       cargo run -q -p hermes-app -- --logssmoke" ;;
+       cargo run -q -p hermes-app -- --logssmoke &&
+       cargo run -q -p hermes-app -- --cronsmoke" ;;
   bash|sh) : ;;
 esac
 exec podman run --rm -i \

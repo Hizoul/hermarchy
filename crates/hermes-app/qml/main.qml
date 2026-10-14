@@ -47,6 +47,12 @@ ApplicationWindow {
         id: logs
     }
 
+    // Card E2.2 cron bridge: ONE instance for the whole app (chat parity);
+    // the CronScreen page binds to it.
+    Cron {
+        id: cron
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -59,6 +65,7 @@ ApplicationWindow {
             chat.pumpChats()
             sessions.pumpSessions()
             logs.pumpLogs()
+            cron.pumpCron()
         }
     }
 
@@ -126,11 +133,17 @@ ApplicationWindow {
                 id: logsPage
                 LogsScreen {}
             }
+            // Card E2.2 cron page.
+            Component {
+                id: cronPage
+                CronScreen {}
+            }
             readonly property var pages: ({
                 "chat": chatPage,
                 "sessions": sessionsPage,
                 "connect": connectPage,
-                "logs": logsPage
+                "logs": logsPage,
+                "cron": cronPage
             })
 
             function ensurePage() {

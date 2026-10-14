@@ -9,6 +9,8 @@ mod chat;
 mod chat_bridge;
 mod chat_engine;
 mod connect;
+mod cron;
+mod cron_bridge;
 mod logs;
 mod logs_bridge;
 mod qobjects;
@@ -22,6 +24,7 @@ use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;
 
 use crate::chat_bridge::{CHATSMOKE_DONE, CHATSMOKE_FAILED, CHATSMOKE_REPORT};
+use crate::cron_bridge::{CRONSMOKE_DONE, CRONSMOKE_FAILED, CRONSMOKE_REPORT};
 use crate::logs_bridge::{LOGSSMOKE_DONE, LOGSSMOKE_FAILED, LOGSSMOKE_REPORT};
 use crate::qobjects::QML_READY;
 use crate::sessions_bridge::{SESSIONSMOKE_DONE, SESSIONSMOKE_FAILED, SESSIONSMOKE_REPORT};
@@ -30,17 +33,19 @@ use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
 
-/// qrc URL of the root QML file. Chatsmoke / sessionsmoke / logssmoke load
-/// their own driver roots. Note the module URI's dots become path segments:
-/// the qrc registers under /qt/qml/com/m57/rustyhermes/…, matching the
-/// cxx-qt cargo_without_cmake example.
-fn qml_main_url(chatsmoke: bool, sessionsmoke: bool, logssmoke: bool) -> String {
+/// qrc URL of the root QML file. Chatsmoke / sessionsmoke / logssmoke /
+/// cronsmoke load their own driver roots. Note the module URI's dots become
+/// path segments: the qrc registers under /qt/qml/com/m57/rustyhermes/…,
+/// matching the cxx-qt cargo_without_cmake example.
+fn qml_main_url(chatsmoke: bool, sessionsmoke: bool, logssmoke: bool, cronsmoke: bool) -> String {
     let page = if chatsmoke {
         "ChatSmoke.qml"
     } else if sessionsmoke {
         "SessionsSmoke.qml"
     } else if logssmoke {
         "LogsSmoke.qml"
+    } else if cronsmoke {
+        "CronSmoke.qml"
     } else {
         "main.qml"
     };
@@ -58,8 +63,9 @@ fn main() {
     let chatsmoke = std::env::args().any(|arg| arg == "--chatsmoke");
     let sessionsmoke = std::env::args().any(|arg| arg == "--sessionsmoke");
     let logssmoke = std::env::args().any(|arg| arg == "--logssmoke");
+    let cronsmoke = std::env::args().any(|arg| arg == "--cronsmoke");
 
-    if selftest || chatsmoke || sessionsmoke || logssmoke {
+    if selftest || chatsmoke || sessionsmoke || logssmoke || cronsmoke {
         // Headless smokes: force the offscreen platform plugin unless the
         // caller already picked one. QApplication resolves this env when it
         // selects the platform plugin at startup.
@@ -89,7 +95,40 @@ fn main() {
             chatsmoke,
             sessionsmoke,
             logssmoke,
+            cronsmoke,
         )));
+    }
+
+    if cronsmoke {
+        // The fixture driver runs the REAL CronScreen page (the fixture
+        // arms first, then the loader); run the event loop until the
+        // CronSmoke driver quits (verdict in the CRONSMOKE_* statics). A
+        // plain thread watchdog covers a BROKEN page load (LogsSmoke
+        // precedent).
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !CRONSMOKE_DONE.load(Ordering::SeqCst) {
+                eprintln!("cronsmoke FAILED: watchdog timeout — the driver never finished");
+                std::process::exit(2);
+            }
+        });
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+        if !CRONSMOKE_DONE.load(Ordering::SeqCst) {
+            eprintln!("cronsmoke FAILED: the driver never finished");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            CRONSMOKE_REPORT.lock().expect("cronsmoke report poisoned")
+        );
+        if CRONSMOKE_FAILED.load(Ordering::SeqCst) {
+            eprintln!("cronsmoke FAILED: the fixture replay found regressions");
+            std::process::exit(1);
+        }
+        println!("cronsmoke ok: cron bridge + fixture engine + page pipeline green");
+        return;
     }
 
     if logssmoke {
@@ -193,7 +232,7 @@ fn main() {
         if !QML_READY.load(Ordering::SeqCst) {
             eprintln!(
                 "selftest FAILED: engine load of {} did not produce the root object",
-                qml_main_url(false, false, false)
+                qml_main_url(false, false, false, false)
             );
             std::process::exit(1);
         }
