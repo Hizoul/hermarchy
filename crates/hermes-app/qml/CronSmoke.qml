@@ -15,7 +15,11 @@
 // 3. delete is CONFIRM-GATED: request arms the dialog target, a cancel
 //    keeps the row, a confirm removes it (and disarms);
 // 4. a FAILED action keeps the rows and surfaces on actionError;
-// 5. the `cron.changed` stand-in re-lists SILENTLY (no loading flag).
+// 5. the `cron.changed` stand-in re-lists SILENTLY (no loading flag);
+// 6. the EDITOR (E2.3): the catalog/targets open, the validation gate
+//    sends nothing, the create PUT/instantiate bodies assert the EXACT
+//    mobile field sets (via the fixture's save-wire log), the monitor
+//    mutual-exclusion invariants, and the discard-confirm arm.
 import QtQuick
 import QtQuick.Controls
 
@@ -42,6 +46,15 @@ ApplicationWindow {
     function rowIndex(id) {
         for (var i = 0; i < cron.rowIds.length; ++i)
             if (cron.rowIds[i] === id)
+                return i
+        return -1
+    }
+
+    // Row index by display NAME (the canned create/instantiate ids are
+    // counter-suffixed — the smoke locates them by name).
+    function rowIndexNamed(name) {
+        for (var i = 0; i < cron.rowNames.length; ++i)
+            if (cron.rowNames[i] === name)
                 return i
         return -1
     }
@@ -232,6 +245,223 @@ ApplicationWindow {
                   "the silent re-list kept the view state",
                   cron.rowIds.join(","))
             root.step = 10
+            return
+        }
+        // ── the editor legs (E2.3): open → validation gate → create →
+        // blueprint instantiate → monitor invariants → edit PUT → discard
+        // confirm. The fixture records the exact save bodies in
+        // cron.debugSaveWire; the canned list mutates so the re-list
+        // provably reflects each save. ──
+        case 10: {
+            if (cron.editorOpen)
+                return
+            cron.openEditorNew()
+            root.step = 11
+            return
+        }
+        case 11: {
+            // The catalog fetch is part of the open op (serial engine).
+            if (!cron.editorOpen || cron.editorBlueprintKeys.length === 0)
+                return
+            check(cron.editorIsNew && !cron.editorLoading && !cron.editorSaving,
+                  "the new editor opens as-new with no load state")
+            check(cron.editorBlueprintKeys.length === 1
+                  && cron.editorBlueprintKeys[0] === "morning-brief"
+                  && cron.editorBlueprintTitles[0] === "Morning briefing",
+                  "the canned blueprint catalog serves the morning-brief row",
+                  cron.editorBlueprintKeys.join(","))
+            check(cron.editorDeliveryOptions.join(",") === "origin,local,telegram",
+                  "the delivery options ride the mobile ordering rule",
+                  cron.editorDeliveryOptions.join(","))
+            check(cron.editorDeliveryNames.join(",") === "origin,Local (save only),Telegram",
+                  "the delivery display names map targets (origin fixed)",
+                  cron.editorDeliveryNames.join(","))
+            check(cron.editorDeliver === "local" && !cron.editorDirty
+                  && cron.editorScheduleError.length === 0 && cron.editorError.length === 0,
+                  "the fresh editor defaults to the mobile state")
+            // Blank + no blueprint → validation gate first (nothing sends).
+            root.lastSeq = cron.refreshSeq
+            cron.saveEditor()
+            root.step = 12
+            return
+        }
+        case 12: {
+            if (cron.editorScheduleError !== "Schedule is required")
+                return
+            check(cron.debugSaveWire === "",
+                  "the invalid form sent NOTHING (empty wire log)",
+                  cron.debugSaveWire)
+            check(!cron.editorSaving, "the validation gate never set saving")
+            check(cron.refreshSeq === root.lastSeq,
+                  "the validation gate never re-listed")
+            // Fill the form (mobile updateEditorField).
+            cron.setEditorField("schedule", "0 9 * * *")
+            cron.setEditorField("name", "Test job")
+            cron.setEditorField("prompt", "Say hi")
+            root.step = 13
+            return
+        }
+        case 13: {
+            if (cron.editorScheduleError.length !== 0)
+                return
+            check(cron.editorSchedule === "0 9 * * *" && cron.editorName === "Test job"
+                  && cron.editorPrompt === "Say hi"
+                  && cron.editorScheduleError.length === 0,
+                  "the filled form holds the values; a field change cleared the copy")
+            cron.saveEditor()
+            root.step = 14
+            return
+        }
+        case 14: {
+            if (cron.editorOpen || cron.debugSaveWire === "")
+                return
+            var create = JSON.parse(cron.debugSaveWire)
+            check(create.name === "Test job" && create.schedule === "0 9 * * *"
+                  && create.prompt === "Say hi"
+                  && create.skills !== undefined && create.skills.length === 0
+                  && create.deliver === undefined && create.no_agent === undefined,
+                  "the create POST asserts the exact mobile field set (defaults omitted)",
+                  cron.debugSaveWire)
+            check(root.rowIndexNamed("Test job") !== -1
+                  && cron.refreshSeq > root.lastSeq,
+                  "the canned create re-listed with the new row")
+            cron.openEditorNew()
+            cron.selectBlueprint("morning-brief")
+            root.step = 15
+            return
+        }
+        case 15: {
+            if (cron.editorSelectedBlueprintKey !== "morning-brief")
+                return
+            check(cron.editorSlotNames.join(",") === "time,deliver"
+                  && cron.editorSlotValues.join(",") === "08:00,origin"
+                  && cron.editorSlotTypes.join(",") === "time,enum"
+                  && cron.editorSlotOptions[0] === ""
+                  && cron.editorSlotOptions[1] === "origin\nlocal\ntelegram"
+                  && cron.editorSlotHelps[0] === "24h local time, e.g. 08:00",
+                  "selecting a blueprint seeds its slot defaults",
+                  cron.editorSlotValues.join(","))
+            check(cron.editorBlueprintDescription === "A short daily briefing.",
+                  "the selected blueprint's description renders")
+            cron.setBlueprintValue("time", "09:30")
+            cron.saveEditor()
+            root.step = 16
+            return
+        }
+        case 16: {
+            if (cron.editorOpen || cron.debugSaveWire.indexOf("blueprint") === -1)
+                return
+            var inst = JSON.parse(cron.debugSaveWire)
+            check(inst.blueprint === "morning-brief"
+                  && inst.values.time === "09:30" && inst.values.deliver === "origin",
+                  "the blueprint save asserts the exact instantiate body",
+                  cron.debugSaveWire)
+            check(root.rowIndexNamed("Morning briefing") !== -1,
+                  "the instantiate landed a CronJob row (the re-list shows it)")
+            cron.openEditorNew()
+            cron.setMonitorMode("script")
+            cron.setEditorField("monitor_script", "check.sh")
+            root.step = 17
+            return
+        }
+        case 17: {
+            if (cron.editorMonitorScript !== "check.sh" || cron.editorMonitorMode !== "script")
+                return
+            // Switching to url clears the script source (mode exclusivity).
+            cron.setMonitorMode("url")
+            root.step = 18
+            return
+        }
+        case 18: {
+            if (cron.editorMonitorMode !== "url" || cron.editorMonitorScript.length !== 0)
+                return
+            check(true, "switching the monitor mode cleared the other source")
+            cron.setEditorField("monitor_url", "https://c/status")
+            cron.toggleNoAgent()
+            root.step = 19
+            return
+        }
+        case 19: {
+            if (!cron.editorNoAgent || cron.editorMonitorMode !== "off")
+                return
+            check(cron.editorMonitorUrl === "" && cron.editorMonitorScript === "",
+                  "no-agent ON cleared the whole monitor section (backend invariant)")
+            cron.closeEditor()
+            root.step = 20
+            return
+        }
+        case 20: {
+            if (cron.editorOpen)
+                return
+            // The EDIT path: prefill from the canned row.
+            cron.openEditor(cron.rowIds[root.rowIndexNamed("Nowcast")])
+            root.step = 21
+            return
+        }
+        case 21: {
+            if (!cron.editorOpen || cron.editorLoading)
+                return
+            check(cron.editorJobId === "fx-nowcast" && !cron.editorIsNew
+                  && cron.editorName === "Nowcast"
+                  && cron.editorSchedule === "every 5min"
+                  && cron.editorRunContinuity === true
+                  && cron.editorMonitorMode === "script"
+                  && cron.editorMonitorScript === "check.sh",
+                  "the edit prefill ported the mobile chain (value/display, mode, continuity)",
+                  cron.editorName + "/" + cron.editorSchedule)
+            check(cron.editorDirty === true,
+                  "a prefilled edit is ALWAYS dirty (mobile hasChanges quirk)")
+            cron.setEditorField("name", "Nowcast v2")
+            cron.setEditorField("monitor_script", "")
+            cron.saveEditor()
+            root.step = 22
+            return
+        }
+        case 22: {
+            if (cron.editorOpen || cron.rowIndexNamed("Nowcast v2") === -1)
+                return
+            var put = JSON.parse(cron.debugSaveWire)
+            if (put.updates === undefined)
+                return
+            check(put.updates.name === "Nowcast v2"
+                  && put.updates.schedule === "every 5min"
+                  && put.updates.deliver === "local"
+                  && put.updates.skills.length === 0
+                  && put.updates.model === null
+                  && put.updates.no_agent === false
+                  && put.updates.context_from !== null
+                  && put.updates.context_from.length === 1
+                  && put.updates.context_from[0] === "self"
+                  && put.updates.monitor_script === null
+                  && put.updates.monitor_url === null,
+                  "the edit save asserts the exact updates map (nulls clear, continuity rides)",
+                  cron.debugSaveWire)
+            // The discard-confirm affordance (mobile quirk: ANY prefilled
+            // edit asks): arm, assert, discard.
+            cron.openEditor(cron.rowIds[root.rowIndexNamed("Nowcast v2")])
+            root.step = 23
+            return
+        }
+        case 23: {
+            if (!cron.editorOpen || cron.editorLoading)
+                return
+            root.lastSeq = cron.refreshSeq
+            pageLoader.item.editorCancel()
+            if (!pageLoader.item.editorDiscardPending)
+                return
+            check(pageLoader.item.editorDiscardPending === true
+                  && cron.editorOpen,
+                  "closing a dirty edit arms the discard dialog (nothing closed yet)")
+            pageLoader.item.editorDiscard()
+            root.step = 24
+            return
+        }
+        case 24: {
+            if (cron.editorOpen)
+                return
+            check(cron.rowIds.length === 8,
+                  "the discard kept the list", cron.rowIds.length)
+            root.step = 25
             root.finish()
             return
         }

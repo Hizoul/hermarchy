@@ -1,16 +1,15 @@
-// Card E2.2 cron screen: the CronJobs list half over the REST engine —
-// rows built from the CronJobDisplayState port (state badge, run status,
-// next run, humanized + raw schedule, the missed-fire cue), quick actions
-// (pause/resume/trigger, delete ONLY through the confirm dialog) and the
-// StateViews-style states. ALL state and logic live in the Cron bridge
-// (AGENTS.md: QML is dumb); this file only binds properties and forwards
-// commands.
+// Card E2.2 cron screen + E2.3 editor: the CronJobs list over the REST
+// engine — rows built from the CronJobDisplayState port (state badge, run
+// status, next run, humanized + raw schedule, the missed-fire cue), quick
+// actions (pause/resume/trigger, delete ONLY through the confirm dialog),
+// and (E2.3) the in-screen editor overlay: create + update over the REST
+// engine, blueprint start-from slots, the delivery picker, run-continuity,
+// and the monitor-mode section with the mutual-exclusion behavior.
+// ALL state and logic live in the Cron bridge (AGENTS.md: QML is dumb);
+// this file only binds properties and forwards commands.
 //
 // The `cron.changed` silent re-list is ENGINE-side (own ws → snapshot);
 // this page adds no refresh mechanics beyond the retry/manual refresh op.
-// The editor (create/update/blueprints) is E2.3's card — no add/edit
-// affordance here (recorded delta: mobile's Add button + Edit icon +
-// RunDetailsDialog stay unported; the row renders their fields inline).
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -19,6 +18,10 @@ import com.m57.rustyhermes 1.0
 
 Item {
     id: root
+
+    // The editor's discard-confirm arm (QML-local, mobile showDiscardConfirm
+    // parity — hasChanges && !isNew from the ENGINE's editorDirty).
+    property bool editorDiscardPending: false
 
     // Page (re)creation: attach the REST transport to the SELECTED profile
     // ("") like the sessions/logs pages, then load the fresh list (mobile
@@ -34,6 +37,64 @@ Item {
             if (shell.screenIds[i] === screenId) {
                 shell.navTo(i)
                 return
+            }
+        }
+    }
+
+    // The editor's cancel/back affordance (mobile dialog onDismissRequest
+    // 405-412): edits with changes confirm first; new jobs close directly.
+    function editorCancel() {
+        if (cron.editorDirty && !cron.editorIsNew)
+            root.editorDiscardPending = true
+        else
+            cron.closeEditor()
+    }
+
+    // The discard dialog's Discard button (mobile parity 675-684).
+    function editorDiscard() {
+        root.editorDiscardPending = false
+        cron.closeEditor()
+    }
+
+    // The deliver picker (mobile DeliverField 892-952, translated): a text
+    // field + the backend options as chips — picking fills the field;
+    // typed text keeps the legacy free-text behaviour (telegram:chat_id).
+    component DeliverField: ColumnLayout {
+        id: deliverRoot
+        required property string labelText
+        required property string value
+        required property var setValue
+
+        spacing: Theme.spaceXs
+
+        Label {
+            text: deliverRoot.labelText
+            font.bold: true
+            font.pixelSize: Theme.fontSmall
+            color: Theme.colorText
+        }
+        TextField {
+            Layout.fillWidth: true
+            activeFocusOnTab: true
+            text: deliverRoot.value
+            onTextChanged: deliverRoot.setValue(text)
+        }
+        Flow {
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
+
+            Repeater {
+                model: cron.editorDeliveryOptions.length
+
+                delegate: ToolButton {
+                    id: deliverChip
+                    required property int index
+                    text: cron.editorDeliveryNames[deliverChip.index]
+                    font.pixelSize: Theme.fontSmall
+                    activeFocusOnTab: true
+                    onClicked: deliverRoot.setValue(
+                                   cron.editorDeliveryOptions[deliverChip.index])
+                }
             }
         }
     }
@@ -117,6 +178,11 @@ Item {
                 font.pixelSize: Theme.fontSmall
             }
             ToolButton {
+                text: qsTr("New job")
+                activeFocusOnTab: true
+                onClicked: cron.openEditorNew()
+            }
+            ToolButton {
                 text: qsTr("Refresh")
                 activeFocusOnTab: true
                 onClicked: cron.refresh()
@@ -160,7 +226,11 @@ Item {
                      && cron.error.length === 0
             title: qsTr("No cron jobs")
             subtitle: qsTr("Scheduled tasks from Hermes will appear here.")
-            // The empty state's create action belongs to the editor (E2.3).
+            // Mobile empty-state create affordance (CronJobsScreen.kt:129)
+            // — opens the editor.
+            showAction: true
+            actionLabel: qsTr("New job")
+            onAction: cron.openEditorNew()
         }
 
         // ── the jobs list (wire order kept as-is — the gateway returns the
@@ -296,6 +366,10 @@ Item {
                                     onClicked: cron.trigger(cron.rowIds[jobCard.index])
                                 }
                                 RowAction {
+                                    label: qsTr("Edit")
+                                    onClicked: cron.openEditor(cron.rowIds[jobCard.index])
+                                }
+                                RowAction {
                                     label: qsTr("Delete")
                                     tint: Theme.colorError
                                     onClicked: cron.requestDelete(cron.rowIds[jobCard.index])
@@ -362,6 +436,498 @@ Item {
                         text: qsTr("Delete")
                         activeFocusOnTab: true
                         onClicked: cron.confirmDelete()
+                    }
+                }
+            }
+        }
+    }
+
+    // ── the editor overlay (E2.3 — mobile CronJobEditorDialog port; the
+    // locked in-screen surface: NO new screens-table entry, no shell
+    // shortcut) ──
+    Rectangle {
+        id: editorScrim
+        anchors.fill: parent
+        visible: cron.editorOpen
+        color: Theme.colorScrim
+
+        Rectangle {
+            id: editorPanel
+            width: Math.min(560, editorScrim.width - 2 * Theme.spaceLg)
+            height: editorScrim.height - 2 * Theme.spaceLg
+            radius: Theme.radiusSm
+            color: Theme.colorSurface
+            border.width: 1
+            border.color: Theme.colorBorder
+            anchors.centerIn: parent
+
+            ColumnLayout {
+                id: editorCol
+                anchors.fill: parent
+                anchors.margins: Theme.spaceMd
+                spacing: Theme.spaceSm
+
+                // ── header: title + cancel/back (mobile HermesScaffold
+                // shape: title + back + Save action; the desktop's Cancel
+                // is a plain affordance beside the title) ──
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        Layout.fillWidth: true
+                        text: cron.editorIsNew
+                              ? qsTr("New Cron Job") : qsTr("Edit Cron Job")
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontHeading
+                        font.bold: true
+                        color: Theme.colorText
+                    }
+                    ToolButton {
+                        text: qsTr("Cancel")
+                        activeFocusOnTab: true
+                        onClicked: root.editorCancel()
+                    }
+                }
+
+                // ── the load state (mobile: the edit-open GET in flight) ──
+                LoadingState {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: cron.editorLoading
+                    subtitle: qsTr("Loading job…")
+                }
+
+                // ── the form (scrolls like mobile's verticalScroll column) ──
+                ScrollView {
+                    id: editorScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: !cron.editorLoading && cron.editorOpen
+                    contentWidth: availableWidth
+                    clip: true
+
+                    ColumnLayout {
+                        id: editorForm
+                        x: 0
+                        width: editorScroll.availableWidth
+                        spacing: Theme.spaceSm
+
+                        // ── the start-from blueprint picker (new jobs only;
+                        // hidden while the catalog is empty/failed — mobile
+                        // 483 gate) ──
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: cron.editorIsNew
+                                     && cron.editorBlueprintKeys.length > 0
+                            spacing: Theme.spaceXs
+
+                            Label {
+                                text: qsTr("Start from")
+                                font.bold: true
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorText
+                            }
+                            ComboBox {
+                                id: startFrom
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                // "Blank job" + the blueprint titles (mobile
+                                // BlueprintStartFromDropdown 794-832).
+                                model: [qsTr("Blank job")].concat(cron.editorBlueprintTitles)
+                                currentIndex: cron.editorSelectedBlueprintKey === ""
+                                              ? 0
+                                              : cron.editorBlueprintKeys.indexOf(
+                                                    cron.editorSelectedBlueprintKey) + 1
+                                onActivated: function (index) {
+                                    if (index === 0)
+                                        cron.selectBlueprint("")
+                                    else
+                                        cron.selectBlueprint(
+                                            cron.editorBlueprintKeys[index - 1])
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: cron.editorBlueprintDescription.length > 0
+                                text: cron.editorBlueprintDescription
+                                wrapMode: Text.Wrap
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorTextDim
+                            }
+                        }
+
+                        // ── blueprint slots mode: typed slots ONLY (the
+                        // backend renders prompt + schedule from values,
+                        // mobile 498-509) ──
+                        Repeater {
+                            model: cron.editorSlotNames.length
+                            delegate: ColumnLayout {
+                                id: slotCol
+                                required property int index
+                                readonly property string t: cron.editorSlotTypes[index]
+                                readonly property string name: cron.editorSlotNames[index]
+
+                                Layout.fillWidth: true
+                                spacing: Theme.spaceXs
+
+                                Label {
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontSmall
+                                    color: Theme.colorText
+                                    text: cron.editorSlotLabels[slotCol.index]
+                                }
+
+                                // The deliver slot → the delivery picker
+                                // (mobile BlueprintSlotField 843-852).
+                                DeliverField {
+                                    visible: name === "deliver"
+                                    Layout.fillWidth: true
+                                    labelText: cron.editorSlotLabels[slotCol.index]
+                                    value: cron.editorSlotValues[slotCol.index]
+                                    setValue: function (v) {
+                                        cron.setBlueprintValue(
+                                            cron.editorSlotNames[slotCol.index], v)
+                                    }
+                                }
+
+                                // enum / weekdays slots → the options combo
+                                // (mobile BlueprintSlotField 854-861).
+                                ComboBox {
+                                    visible: name !== "deliver"
+                                             && (t === "enum" || t === "weekdays")
+                                    Layout.fillWidth: true
+                                    activeFocusOnTab: true
+                                    model: cron.editorSlotOptions[slotCol.index] === ""
+                                           ? []
+                                           : cron.editorSlotOptions[slotCol.index].split("\n")
+                                    currentIndex: model.indexOf(
+                                                      cron.editorSlotValues[slotCol.index])
+                                    onActivated: function (index) {
+                                        cron.setBlueprintValue(
+                                            cron.editorSlotNames[slotCol.index], model[index])
+                                    }
+                                }
+
+                                // text slots (+ the time placeholder /
+                                // the help line, mobile 863-888).
+                                TextField {
+                                    visible: name !== "deliver" && t !== "enum"
+                                             && t !== "weekdays"
+                                    Layout.fillWidth: true
+                                    activeFocusOnTab: true
+                                    text: cron.editorSlotValues[slotCol.index]
+                                    placeholderText: t === "time" ? qsTr("HH:MM") : ""
+                                    onTextChanged: cron.setBlueprintValue(
+                                                       cron.editorSlotNames[slotCol.index],
+                                                       text)
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    visible: cron.editorSlotHelps[slotCol.index].length > 0
+                                    text: cron.editorSlotHelps[slotCol.index]
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: Theme.fontSmall
+                                    color: Theme.colorTextDim
+                                }
+                            }
+                        }
+
+                        // ── blank mode: the full field list (mobile 510-649) ──
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            visible: cron.editorSelectedBlueprintKey === ""
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                text: qsTr("Name")
+                                font.bold: true
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorText
+                            }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorName
+                                onTextChanged: cron.setEditorField("name", text)
+                            }
+
+                            Label {
+                                text: qsTr("Schedule")
+                                font.bold: true
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorText
+                            }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorSchedule
+                                placeholderText: qsTr("e.g. 0 9 * * * or every 2h")
+                                onTextChanged: cron.setEditorField("schedule", text)
+                            }
+                            Label {
+                                visible: cron.editorScheduleError.length > 0
+                                text: cron.editorScheduleError
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorError
+                                wrapMode: Text.Wrap
+                            }
+
+                            Label {
+                                text: qsTr("Prompt")
+                                font.bold: true
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorText
+                            }
+                            TextArea {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 120
+                                activeFocusOnTab: true
+                                text: cron.editorPrompt
+                                wrapMode: TextEdit.Wrap
+                                onTextChanged: cron.setEditorField("prompt", text)
+                            }
+
+                            // Delivery (the mobile editable combo translates
+                            // to a field + option chips; free text stays).
+                            DeliverField {
+                                Layout.fillWidth: true
+                                labelText: qsTr("Delivery")
+                                value: cron.editorDeliver
+                                setValue: function (v) {
+                                    cron.setEditorField("deliver", v)
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("e.g. origin, local, all, or telegram:chat_id")
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorTextDim
+                            }
+
+                            Label {
+                                text: qsTr("Skills")
+                                font.bold: true
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorText
+                            }
+                            TextArea {
+                                Layout.fillWidth: true
+                                Layout.preferredHeight: 100
+                                activeFocusOnTab: true
+                                text: cron.editorSkills
+                                placeholderText: qsTr("One per line")
+                                onTextChanged: cron.setEditorField("skills", text)
+                            }
+
+                            Label { text: qsTr("Model"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorModel
+                                onTextChanged: cron.setEditorField("model", text)
+                            }
+
+                            Label { text: qsTr("Provider"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorProvider
+                                onTextChanged: cron.setEditorField("provider", text)
+                            }
+
+                            Label { text: qsTr("Base URL"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorBaseUrl
+                                onTextChanged: cron.setEditorField("base_url", text)
+                            }
+
+                            Label { text: qsTr("Script"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorScript
+                                onTextChanged: cron.setEditorField("script", text)
+                            }
+
+                            Label { text: qsTr("Work Directory"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorWorkdir
+                                onTextChanged: cron.setEditorField("workdir", text)
+                            }
+
+                            // No agent (mobile checkbox 611-625): monitor
+                            // clears when it turns ON (engine rule).
+                            CheckBox {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: qsTr("No agent (script-only)")
+                                font.pixelSize: Theme.fontDefault
+                                checked: cron.editorNoAgent
+                                onToggled: cron.toggleNoAgent()
+                            }
+
+                            // Run continuity (mobile 627-649).
+                            CheckBox {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: qsTr("Run continuity")
+                                font.pixelSize: Theme.fontDefault
+                                checked: cron.editorRunContinuity
+                                onToggled: cron.toggleRunContinuity()
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Inject this job's previous output into each run")
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorTextDim
+                            }
+
+                            // Monitor mode (mobile MonitorModeSection;
+                            // DISABLED for no-agent jobs — the backend
+                            // rejects monitor + no_agent together).
+                            Label {
+                                text: qsTr("Monitor mode")
+                                font.bold: true
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorText
+                            }
+                            ComboBox {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                enabled: !cron.editorNoAgent
+                                model: [qsTr("Off"), qsTr("Script"), qsTr("URL")]
+                                currentIndex: cron.editorMonitorMode === "script" ? 1
+                                              : cron.editorMonitorMode === "url" ? 2
+                                              : 0
+                                onActivated: function (index) {
+                                    const mode = index === 1 ? "script"
+                                                 : index === 2 ? "url" : "off"
+                                    cron.setMonitorMode(mode)
+                                }
+                            }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                enabled: !cron.editorNoAgent
+                                visible: cron.editorMonitorMode === "script"
+                                text: cron.editorMonitorScript
+                                onTextChanged: cron.setEditorField("monitor_script", text)
+                            }
+                            Label {
+                                visible: cron.editorMonitorMode === "script"
+                                text: qsTr("Monitor script")
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorTextDim
+                            }
+                            TextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                enabled: !cron.editorNoAgent
+                                visible: cron.editorMonitorMode === "url"
+                                text: cron.editorMonitorUrl
+                                onTextChanged: cron.setEditorField("monitor_url", text)
+                            }
+                            Label {
+                                visible: cron.editorMonitorMode === "url"
+                                text: qsTr("Monitor URL")
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorTextDim
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Agent runs only when the source output changes")
+                                font.pixelSize: Theme.fontSmall
+                                color: Theme.colorTextDim
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+
+                // ── footer: the save outcome + Save action (mobile the
+                // header's Save IconButton; toast copy → inline) ──
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Label {
+                        Layout.fillWidth: true
+                        visible: cron.editorError.length > 0
+                        text: cron.editorError
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Theme.fontSmall
+                        color: Theme.colorError
+                    }
+                    Item { Layout.fillWidth: true; visible: cron.editorError.length === 0; height: 1 }
+                    Button {
+                        text: qsTr("Save")
+                        activeFocusOnTab: true
+                        enabled: !cron.editorSaving && !cron.editorLoading
+                                 && cron.editorOpen
+                        onClicked: cron.saveEditor()
+                    }
+                }
+            }
+        }
+    }
+
+    // ── the editor discard confirm (mobile showDiscardConfirm; only an
+    // EDIT with changes asks — new jobs close directly) ──
+    Rectangle {
+        id: discardScrim
+        anchors.fill: parent
+        visible: root.editorDiscardPending && cron.editorOpen
+                 && !cron.editorIsNew
+        color: Theme.colorScrim
+
+        Rectangle {
+            id: discardPanel
+            width: Math.min(420, discardScrim.width - 2 * Theme.spaceLg)
+            implicitHeight: discardCol.implicitHeight + 2 * Theme.spaceMd
+            radius: Theme.radiusSm
+            color: Theme.colorSurface
+            border.width: 1
+            border.color: Theme.colorBorder
+            anchors.centerIn: parent
+
+            ColumnLayout {
+                id: discardCol
+                x: Theme.spaceMd
+                width: discardPanel.width - 2 * Theme.spaceMd
+                y: Theme.spaceMd
+                spacing: Theme.spaceSm
+
+                Label {
+                    text: qsTr("Discard changes?")
+                    font.pixelSize: Theme.fontHeading
+                    font.bold: true
+                    color: Theme.colorText
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("You have unsaved changes. Discard them?")
+                    wrapMode: Text.Wrap
+                    color: Theme.colorText
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spaceXs
+
+                    Item { Layout.fillWidth: true; height: 1 }
+                    Button {
+                        text: qsTr("Cancel")
+                        activeFocusOnTab: true
+                        onClicked: root.editorDiscardPending = false
+                    }
+                    Button {
+                        text: qsTr("Discard")
+                        activeFocusOnTab: true
+                        onClicked: root.editorDiscard()
                     }
                 }
             }

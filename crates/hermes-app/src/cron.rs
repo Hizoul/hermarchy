@@ -22,12 +22,16 @@
 //! through an engine-held confirm target (one tap must never delete); rows
 //! render from the `CronJobDisplayState` + `CronExpressionFormatter` ports.
 
+use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hermes_proto::jsonrpc2::EventEnvelope;
-use hermes_proto::rest::{AuthMode, CronJob, RestClient, RestError, ServerEndpoint};
+use hermes_proto::rest::{
+    AuthMode, CreateCronJobRequest, CronBlueprint, CronBlueprintField, CronJob, DeliveryTarget,
+    InstantiateBlueprintRequest, RestClient, RestError, ServerEndpoint, UpdateCronJobRequest,
+};
 use hermes_proto::ws::{
     CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, WsAuthParam,
     WsClient, WsConfig, WsIncoming,
@@ -422,7 +426,446 @@ pub fn row_view(job: &CronJob) -> CronRowView {
     }
 }
 
-// ── Engine ───────────────────────────────────────────────────────────────────
+// ── The editor core (E2.3) — mobile `CronJobEditorState` port ────────────────
+
+/// The desktop cron editor state (mobile `ui/cron/CronJobsViewModel.kt`
+/// `CronJobEditorState` field-for-field; the semantics bullets live in
+/// protocol-notes §"Cron editor"). Qt-free + pure-mutation only — the
+/// engine task holds `Option<Self>`; `None` = closed (mobile resets to
+/// `CronJobEditorState()` on close).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CronEditorState {
+    pub is_open: bool,
+    pub is_new: bool,
+    pub job_id: Option<String>,
+    /// The edit-open `GET api/cron/jobs/{id}` is in flight.
+    pub is_loading: bool,
+    pub is_saving: bool,
+    // ── form fields ──
+    pub name: String,
+    pub schedule: String,
+    pub prompt: String,
+    pub deliver: String,
+    /// Newline-joined skills text (mobile parses to one skill per line).
+    pub skills: String,
+    pub model: String,
+    pub provider: String,
+    pub base_url: String,
+    pub script: String,
+    pub workdir: String,
+    /// Mobile default `true` — carried for parity; NO editor UI and NO
+    /// wire key ever (traced: the mobile form renders no toggle and the
+    /// create/update bodies never carry it).
+    pub enabled: bool,
+    pub no_agent: bool,
+    /// Run continuity: `context_from: ["self"]` (backend cron
+    /// self-continuity; recurring jobs).
+    pub run_continuity: bool,
+    /// `"off" | "script" | "url"` — monitor_script/monitor_url mutually
+    /// exclusive on the backend, incompatible with no_agent.
+    pub monitor_mode: String,
+    pub monitor_script: String,
+    pub monitor_url: String,
+    // ── blueprint start-from state (new jobs only) ──
+    pub blueprints: Vec<CronBlueprint>,
+    pub delivery_targets: Vec<DeliveryTarget>,
+    pub selected_blueprint_key: Option<String>,
+    /// Slot values keyed by field name (seeded from the blueprint
+    /// defaults, edited one slot at a time).
+    pub blueprint_values: BTreeMap<String, String>,
+    /// The load/save failure copy (mobile editorState.toastMessage — the
+    /// desktop footer label; cleared by the next field/blueprint change),
+    pub error: String,
+    /// The validation copy under the schedule field (mobile shows it as
+    /// the editor toast; desktop: inline per-field, same copy).
+    pub schedule_error: String,
+}
+
+impl Default for CronEditorState {
+    fn default() -> Self {
+        Self {
+            is_open: false,
+            is_new: false,
+            job_id: None,
+            is_loading: false,
+            is_saving: false,
+            name: String::new(),
+            schedule: String::new(),
+            prompt: String::new(),
+            deliver: "local".to_owned(),
+            skills: String::new(),
+            model: String::new(),
+            provider: String::new(),
+            base_url: String::new(),
+            script: String::new(),
+            workdir: String::new(),
+            enabled: true,
+            no_agent: false,
+            run_continuity: false,
+            monitor_mode: "off".to_owned(),
+            monitor_script: String::new(),
+            monitor_url: String::new(),
+            blueprints: Vec::new(),
+            delivery_targets: Vec::new(),
+            selected_blueprint_key: None,
+            blueprint_values: BTreeMap::new(),
+            error: String::new(),
+            schedule_error: String::new(),
+        }
+    }
+}
+
+impl CronEditorState {
+    /// A fresh NEW-job editor state (mobile `openNewJobDialog`: all
+    /// defaults, `isOpen = true, isNew = true`).
+    pub fn new_blank() -> Self {
+        Self {
+            is_open: true,
+            is_new: true,
+            ..Self::default()
+        }
+    }
+
+    /// Mobile `selectedBlueprint`.
+    pub fn selected_blueprint(&self) -> Option<&CronBlueprint> {
+        let key = self.selected_blueprint_key.as_deref()?;
+        self.blueprints.iter().find(|b| b.key == key)
+    }
+
+    /// Mobile `deliveryOptions` (85-94, verbatim): origin, then the
+    /// targets, then `local` appended ONLY when no target is `local`.
+    pub fn delivery_options(&self) -> Vec<String> {
+        let mut options = vec!["origin".to_owned()];
+        options.extend(self.delivery_targets.iter().map(|t| t.id.clone()));
+        if !self.delivery_targets.iter().any(|t| t.id == "local") {
+            options.push("local".to_owned());
+        }
+        options
+    }
+
+    /// Mobile `DeliverField.displayNames` (909-910): each option's display
+    /// name — the target's `name` (blank → its id); `origin` carries the
+    /// FIXED `"origin"` mapping (it overrules any target of that id).
+    pub fn delivery_names(&self) -> Vec<String> {
+        self.delivery_options()
+            .into_iter()
+            .map(|id| {
+                if id == "origin" {
+                    return "origin".to_owned();
+                }
+                self.delivery_targets
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.name.as_deref())
+                    .map(|name| {
+                        if name.trim().is_empty() {
+                            id.clone()
+                        } else {
+                            name.to_owned()
+                        }
+                    })
+                    .unwrap_or_else(|| id.clone())
+            })
+            .collect()
+    }
+
+    /// Mobile `saveEditor`'s validation gate (459-463): no blueprint and a
+    /// blank schedule → the schedule field's error; blueprint mode is
+    /// EXEMPT. The only client-side validation there is.
+    pub fn validate(&self) -> Option<&'static str> {
+        if self.selected_blueprint_key.is_none() && self.schedule.trim().is_empty() {
+            return Some("Schedule is required");
+        }
+        None
+    }
+}
+
+/// Mobile `updateEditorField` → `applyFieldChange` (609-642) + the VM
+/// wrapper's `toastMessage = null` (451): the named string fields map 1:1,
+/// the monitor pair keeps the exclusivity FIELD rule, unknown names are
+/// no-ops. `run_continuity` parses the boolean from the string.
+pub fn apply_editor_field(editor: &mut CronEditorState, name: &str, value: &str) {
+    match name {
+        "name" => editor.name = value.to_owned(),
+        "schedule" => editor.schedule = value.to_owned(),
+        "prompt" => editor.prompt = value.to_owned(),
+        "deliver" => editor.deliver = value.to_owned(),
+        "skills" => editor.skills = value.to_owned(),
+        "model" => editor.model = value.to_owned(),
+        "provider" => editor.provider = value.to_owned(),
+        "base_url" => editor.base_url = value.to_owned(),
+        "script" => editor.script = value.to_owned(),
+        "workdir" => editor.workdir = value.to_owned(),
+        "run_continuity" => {
+            editor.run_continuity = value == "true";
+        }
+        // Monitor fields are mutually exclusive: entering one clears the
+        // other (637-639).
+        "monitor_script" => {
+            editor.monitor_script = value.to_owned();
+            if !value.trim().is_empty() {
+                editor.monitor_url.clear();
+            }
+        }
+        "monitor_url" => {
+            editor.monitor_url = value.to_owned();
+            if !value.trim().is_empty() {
+                editor.monitor_script.clear();
+            }
+        }
+        _ => {}
+    }
+    editor.error.clear();
+    editor.schedule_error.clear();
+}
+
+/// Mobile `setMonitorMode` (674-691): selecting a source clears the other
+/// one; `off` clears both.
+pub fn set_editor_monitor_mode(editor: &mut CronEditorState, mode: &str) {
+    editor.monitor_mode = mode.to_owned();
+    if mode != "script" {
+        editor.monitor_script.clear();
+    }
+    if mode != "url" {
+        editor.monitor_url.clear();
+    }
+}
+
+/// Mobile `toggleNoAgent` (656-672): flipping no_agent ON clears the
+/// monitor section (backend `monitor + no_agent` rejection — a stale value
+/// must not 400 the save); flipping OFF leaves it.
+pub fn toggle_editor_no_agent(editor: &mut CronEditorState) {
+    let turning_on = !editor.no_agent;
+    editor.no_agent = turning_on;
+    if turning_on {
+        editor.monitor_mode = "off".to_owned();
+        editor.monitor_script.clear();
+        editor.monitor_url.clear();
+    }
+}
+
+/// Mobile `toggleRunContinuity` (644-654 + 449-451's toast clear).
+pub fn toggle_editor_run_continuity(editor: &mut CronEditorState) {
+    editor.run_continuity = !editor.run_continuity;
+    editor.error.clear();
+    editor.schedule_error.clear();
+}
+
+/// Mobile `selectBlueprint` (412-427): `null` returns to the blank job;
+/// a key seeds every slot's `defaultText` (a JsonPrimitive's string
+/// content — numbers/bools render their literals, non-primitives "").
+pub fn select_editor_blueprint(editor: &mut CronEditorState, key: Option<String>) {
+    let blueprint = key
+        .as_ref()
+        .and_then(|k| editor.blueprints.iter().find(|b| &b.key == k));
+    let values = blueprint
+        .and_then(|b| b.fields.as_ref())
+        .map(|fields| {
+            fields
+                .iter()
+                .map(|f| (f.name.clone(), blueprint_default_text(f)))
+                .collect::<BTreeMap<String, String>>()
+        })
+        .unwrap_or_default();
+    editor.selected_blueprint_key = key;
+    editor.blueprint_values = values;
+    editor.error.clear();
+    editor.schedule_error.clear();
+}
+
+/// Mobile `updateBlueprintValue` (429-442).
+pub fn set_editor_blueprint_value(editor: &mut CronEditorState, name: &str, value: &str) {
+    editor
+        .blueprint_values
+        .insert(name.to_owned(), value.to_owned());
+    editor.error.clear();
+    editor.schedule_error.clear();
+}
+
+/// Mobile `CronBlueprintField.defaultText`: `(default as? JsonPrimitive)?
+/// .content orEmpty` — a value that is a JSON primitive yields its string
+/// representation (string content, number/bool literals); anything else
+/// yields "".
+fn blueprint_default_text(field: &CronBlueprintField) -> String {
+    match field.default.as_ref() {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Mobile `parseLines` (603-608): skills text → trimmed non-empty lines.
+pub fn parse_editor_lines(text: &str) -> Vec<String> {
+    text.split(['\n', '\r'])
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Mobile `extractScheduleString` (594-601): primitive → its content;
+/// object → `["value"]` first, FALLBACK `job.scheduleText` (the editor
+/// restores the RAW schedule the job carries — value key over the display
+/// alias).
+fn extract_schedule_string(job: &CronJob) -> String {
+    match job.schedule.as_ref() {
+        Some(serde_json::Value::String(content)) => content.clone(),
+        Some(serde_json::Value::Object(map)) => map
+            .get("value")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned)
+            .unwrap_or_else(|| job.schedule_text()),
+        _ => job.schedule_text(),
+    }
+}
+
+/// The edit-open prefill (mobile `openEditJobDialog` success arm 357-387).
+fn prefill_editor_from_job(editor: &mut CronEditorState, job: &CronJob) {
+    editor.is_loading = false;
+    editor.name = job.name.clone();
+    editor.schedule = extract_schedule_string(job);
+    editor.prompt = job.prompt.clone().unwrap_or_default();
+    editor.deliver = job.deliver.clone().unwrap_or_else(|| "local".to_owned());
+    editor.skills = job.skills.clone().unwrap_or_default().join("\n");
+    editor.model = job.model.clone().unwrap_or_default();
+    editor.provider = job.provider.clone().unwrap_or_default();
+    editor.base_url = job.base_url.clone().unwrap_or_default();
+    editor.script = job.script.clone().unwrap_or_default();
+    editor.workdir = job.workdir.clone().unwrap_or_default();
+    editor.enabled = job.enabled.unwrap_or(true);
+    editor.no_agent = job.no_agent.unwrap_or(false);
+    editor.run_continuity = job
+        .context_from
+        .as_ref()
+        .is_some_and(|sources| sources.iter().any(|s| s == "self"));
+    // Mobile monitor-mode detection (378-382): script non-blank → "script",
+    // else url non-blank → "url", else "off" (null/blank = unset).
+    let script_blank = job
+        .monitor_script
+        .as_ref()
+        .is_some_and(|s| s.trim().is_empty())
+        || job.monitor_script.is_none();
+    let url_blank = job
+        .monitor_url
+        .as_ref()
+        .is_some_and(|s| s.trim().is_empty())
+        || job.monitor_url.is_none();
+    editor.monitor_mode = if !script_blank {
+        "script"
+    } else if !url_blank {
+        "url"
+    } else {
+        "off"
+    }
+    .to_owned();
+    editor.monitor_script = job.monitor_script.clone().unwrap_or_default();
+    editor.monitor_url = job.monitor_url.clone().unwrap_or_default();
+}
+
+/// Mobile `hasChanges` (391-396) — the discard-confirm gate. Note the
+/// mobile quirk the port keeps: any pre-filled EDIT (a non-empty name is
+/// enough) is always "dirty".
+fn editor_is_dirty(editor: &CronEditorState) -> bool {
+    !editor.name.is_empty()
+        || !editor.schedule.is_empty()
+        || !editor.prompt.is_empty()
+        || !editor.skills.is_empty()
+        || !editor.monitor_script.is_empty()
+        || !editor.monitor_url.is_empty()
+        || editor.monitor_mode != "off"
+}
+
+/// Mobile `saveEditor`'s PUT updates map (481-499, exact key set — see
+/// protocol-notes): `name` only when non-empty; `schedule/prompt/deliver`
+/// ALWAYS; `skills` ALWAYS the parsed array; blank model/provider/
+/// base_url/script/workdir/monitor pair → explicit NULL (clears);
+/// `context_from` `["self"]` on / null off. Values stay untrimmed except
+/// where traced.
+fn editor_updates_map(editor: &CronEditorState) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+    let blank_null = |text: &str| {
+        if text.trim().is_empty() {
+            Value::Null
+        } else {
+            serde_json::json!(text)
+        }
+    };
+    let mut updates = serde_json::Map::new();
+    if !editor.name.is_empty() {
+        updates.insert("name".into(), serde_json::json!(editor.name));
+    }
+    updates.insert("schedule".into(), serde_json::json!(editor.schedule));
+    updates.insert("prompt".into(), serde_json::json!(editor.prompt));
+    updates.insert("deliver".into(), serde_json::json!(editor.deliver));
+    updates.insert(
+        "skills".into(),
+        serde_json::json!(parse_editor_lines(&editor.skills)),
+    );
+    updates.insert("model".into(), blank_null(&editor.model));
+    updates.insert("provider".into(), blank_null(&editor.provider));
+    updates.insert("base_url".into(), blank_null(&editor.base_url));
+    updates.insert("script".into(), blank_null(&editor.script));
+    updates.insert("workdir".into(), blank_null(&editor.workdir));
+    updates.insert("no_agent".into(), serde_json::json!(editor.no_agent));
+    updates.insert(
+        "context_from".into(),
+        if editor.run_continuity {
+            serde_json::json!(["self"])
+        } else {
+            Value::Null
+        },
+    );
+    updates.insert("monitor_script".into(), blank_null(&editor.monitor_script));
+    updates.insert("monitor_url".into(), blank_null(&editor.monitor_url));
+    updates
+}
+
+/// Mobile `editorMonitorUpdates` (693-702): the follow-up create PUT's
+/// monitor fields — the non-blank sources, TRIMMED.
+fn editor_monitor_updates(editor: &CronEditorState) -> serde_json::Map<String, serde_json::Value> {
+    let mut updates = serde_json::Map::new();
+    if !editor.monitor_script.trim().is_empty() {
+        updates.insert(
+            "monitor_script".into(),
+            serde_json::json!(editor.monitor_script.trim()),
+        );
+    }
+    if !editor.monitor_url.trim().is_empty() {
+        updates.insert(
+            "monitor_url".into(),
+            serde_json::json!(editor.monitor_url.trim()),
+        );
+    }
+    updates
+}
+
+/// The mobile create body (542-563 + `encodeDefaults = false`): the
+/// request struct's member DEFAULTS are omitted from the wire — name/
+/// prompt when empty, deliver when `"local"`, skills ALWAYS (an empty
+/// array is non-default), monitor pair when non-blank (untrimmed — the
+/// follow-up PUT carries the trimmed set), context_from only when on.
+fn editor_create_request(editor: &CronEditorState) -> CreateCronJobRequest {
+    let trimmed_some = |text: &str| (!text.trim().is_empty()).then(|| text.to_owned());
+    CreateCronJobRequest {
+        name: (!editor.name.is_empty()).then(|| editor.name.clone()),
+        schedule: editor.schedule.clone(),
+        prompt: (!editor.prompt.is_empty()).then(|| editor.prompt.clone()),
+        deliver: (editor.deliver != "local").then(|| editor.deliver.clone()),
+        skills: Some(parse_editor_lines(&editor.skills)),
+        model: trimmed_some(&editor.model),
+        provider: trimmed_some(&editor.provider),
+        base_url: trimmed_some(&editor.base_url),
+        script: trimmed_some(&editor.script),
+        context_from: editor.run_continuity.then(|| vec!["self".to_owned()]),
+        enabled_toolsets: None,
+        workdir: trimmed_some(&editor.workdir),
+        no_agent: editor.no_agent.then_some(true),
+        repeat: None,
+        monitor_script: trimmed_some(&editor.monitor_script),
+        monitor_url: trimmed_some(&editor.monitor_url),
+    }
+}
 
 /// Engine ops (GUI → engine, fire-and-forget over the inbox).
 pub enum CronOp {
@@ -455,6 +898,43 @@ pub enum CronOp {
     /// Fixtured stand-in for the global `cron.changed` broadcast (the
     /// smoke drives the silent-relist leg deterministically).
     DebugChanged,
+    // ── the editor (E2.3) ──
+    /// Mobile `openNewJobDialog` — a fresh blank editor + blueprints +
+    /// delivery targets loads.
+    OpenEditorNew,
+    /// Mobile `openEditJobDialog` — open on a job and prefill from
+    /// `GET api/cron/jobs/{id}`.
+    OpenEditorEdit {
+        id: String,
+    },
+    /// Mobile `closeEditor` — reset to the default (closed) state.
+    CloseEditor,
+    /// Mobile `selectBlueprint` (None back to the blank job).
+    SelectBlueprint {
+        key: Option<String>,
+    },
+    /// Mobile `updateBlueprintValue`.
+    SetBlueprintValue {
+        name: String,
+        value: String,
+    },
+    /// Mobile `updateEditorField` (+ `applyFieldChange`'s monitor rules).
+    SetEditorField {
+        name: String,
+        value: String,
+    },
+    /// Mobile `setMonitorMode`.
+    SetMonitorMode {
+        mode: String,
+    },
+    /// Mobile `toggleNoAgent` (monitor section clears when turning on).
+    ToggleNoAgent,
+    /// Mobile `toggleRunContinuity`.
+    ToggleRunContinuity,
+    /// Validate + dispatch the save (instantiate / create(+monitor PUT) /
+    /// PUT updates), then close + re-list on success; failure keeps the
+    /// editor open with the copy and never re-lists.
+    SaveEditor,
 }
 
 enum Inbox {
@@ -478,6 +958,140 @@ enum CronFixtureEvent {
     Changed,
 }
 
+/// The editor's QML view data (the pump's mirror of `CronEditorState` —
+/// parallel slot arrays for the blueprint form; None-state maps to all
+/// defaults in the bridge).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct EditorSnapshot {
+    pub is_open: bool,
+    pub is_new: bool,
+    pub job_id: String,
+    pub loading: bool,
+    pub saving: bool,
+    /// Mobile `hasChanges` — the discard-confirm gate.
+    pub dirty: bool,
+    pub name: String,
+    pub schedule: String,
+    pub prompt: String,
+    pub deliver: String,
+    pub skills: String,
+    pub model: String,
+    pub provider: String,
+    pub base_url: String,
+    pub script: String,
+    pub workdir: String,
+    pub enabled: bool,
+    pub no_agent: bool,
+    pub run_continuity: bool,
+    pub monitor_mode: String,
+    pub monitor_script: String,
+    pub monitor_url: String,
+    pub schedule_error: String,
+    pub error: String,
+    pub blueprint_keys: Vec<String>,
+    pub blueprint_titles: Vec<String>,
+    pub blueprint_description: String,
+    pub selected_blueprint_key: String,
+    // The SELECTED blueprint's slot fields (blank-mode: all empty).
+    pub slot_names: Vec<String>,
+    pub slot_labels: Vec<String>,
+    pub slot_types: Vec<String>,
+    /// The slot's options joined with `\n` ("" when none); the QML
+    /// ComboBox splits.
+    pub slot_options: Vec<String>,
+    pub slot_helps: Vec<String>,
+    pub slot_values: Vec<String>,
+    pub delivery_options: Vec<String>,
+    pub delivery_names: Vec<String>,
+}
+
+/// Build the editor's QML view (pump-side). The slot arrays come from the
+/// SELECTED blueprint's fields (blank-mode editor: all six empty); values
+/// read the blueprint_values map.
+fn editor_snapshot(editor: &CronEditorState) -> EditorSnapshot {
+    let slot_fields = editor
+        .selected_blueprint()
+        .and_then(|b| b.fields.as_ref())
+        .map(|fields| {
+            (
+                fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
+                fields
+                    .iter()
+                    .map(|f| f.label.clone().unwrap_or_default())
+                    .collect::<Vec<_>>(),
+                fields
+                    .iter()
+                    .map(|f| f.field_type.clone().unwrap_or_else(|| "text".to_owned()))
+                    .collect::<Vec<_>>(),
+                fields
+                    .iter()
+                    .map(|f| f.options.clone().unwrap_or_default().join("\n"))
+                    .collect::<Vec<_>>(),
+                fields
+                    .iter()
+                    .map(|f| f.help.clone().unwrap_or_default())
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .unwrap_or_default();
+    let (slot_names, slot_labels, slot_types, slot_options, slot_helps) = slot_fields;
+    let slot_values = slot_names
+        .iter()
+        .map(|name| {
+            editor
+                .blueprint_values
+                .get(name)
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect();
+    EditorSnapshot {
+        is_open: editor.is_open,
+        is_new: editor.is_new,
+        job_id: editor.job_id.clone().unwrap_or_default(),
+        loading: editor.is_loading,
+        saving: editor.is_saving,
+        dirty: editor_is_dirty(editor),
+        name: editor.name.clone(),
+        schedule: editor.schedule.clone(),
+        prompt: editor.prompt.clone(),
+        deliver: editor.deliver.clone(),
+        skills: editor.skills.clone(),
+        model: editor.model.clone(),
+        provider: editor.provider.clone(),
+        base_url: editor.base_url.clone(),
+        script: editor.script.clone(),
+        workdir: editor.workdir.clone(),
+        enabled: editor.enabled,
+        no_agent: editor.no_agent,
+        run_continuity: editor.run_continuity,
+        monitor_mode: editor.monitor_mode.clone(),
+        monitor_script: editor.monitor_script.clone(),
+        monitor_url: editor.monitor_url.clone(),
+        schedule_error: editor.schedule_error.clone(),
+        error: editor.error.clone(),
+        blueprint_keys: editor.blueprints.iter().map(|b| b.key.clone()).collect(),
+        blueprint_titles: editor
+            .blueprints
+            .iter()
+            .map(|b| b.title.clone().unwrap_or_default())
+            .collect(),
+        blueprint_description: editor
+            .selected_blueprint()
+            .and_then(|b| b.description.clone())
+            .unwrap_or_default(),
+        selected_blueprint_key: editor.selected_blueprint_key.clone().unwrap_or_default(),
+        slot_names,
+        slot_labels,
+        slot_types,
+        slot_options,
+        slot_helps,
+        slot_values,
+        delivery_options: editor.delivery_options(),
+        delivery_names: editor.delivery_names(),
+    }
+}
+
 /// The engine's one snapshot (the bridge's props mirror it).
 #[derive(Debug, Clone)]
 pub struct CronSnapshot {
@@ -496,6 +1110,14 @@ pub struct CronSnapshot {
     pub delete_target_name: String,
     /// Completed list deliveries (re-lists after actions included).
     pub refresh_seq: u64,
+    /// The editor state, snapshot as QML data (None = closed; every
+    /// field resets in the pump). E2.3.
+    pub editor: Option<EditorSnapshot>,
+    /// --cronsmoke only: the JSON body of the LAST save-shaped REST call
+    /// (create POST / updates PUT / instantiate POST) — the smoke's
+    /// exact-body assert. Empty in real mode (the wire tests prove the
+    /// real bodies via wiremock captured bodies).
+    pub save_wire: String,
 }
 
 #[derive(Default)]
@@ -602,6 +1224,58 @@ impl CronEngine {
     pub fn debug_push_changed(&self) {
         let _ = self.ops.send(Inbox::Op(CronOp::DebugChanged));
     }
+
+    // ── the editor ops (E2.3) ──
+
+    pub fn open_editor_new(&self) {
+        let _ = self.ops.send(Inbox::Op(CronOp::OpenEditorNew));
+    }
+
+    pub fn open_editor_edit(&self, id: &str) {
+        let _ = self
+            .ops
+            .send(Inbox::Op(CronOp::OpenEditorEdit { id: id.to_owned() }));
+    }
+
+    pub fn close_editor(&self) {
+        let _ = self.ops.send(Inbox::Op(CronOp::CloseEditor));
+    }
+
+    pub fn select_blueprint(&self, key: Option<String>) {
+        let _ = self.ops.send(Inbox::Op(CronOp::SelectBlueprint { key }));
+    }
+
+    pub fn set_blueprint_value(&self, name: &str, value: &str) {
+        let _ = self.ops.send(Inbox::Op(CronOp::SetBlueprintValue {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        }));
+    }
+
+    pub fn set_editor_field(&self, name: &str, value: &str) {
+        let _ = self.ops.send(Inbox::Op(CronOp::SetEditorField {
+            name: name.to_owned(),
+            value: value.to_owned(),
+        }));
+    }
+
+    pub fn set_monitor_mode(&self, mode: &str) {
+        let _ = self.ops.send(Inbox::Op(CronOp::SetMonitorMode {
+            mode: mode.to_owned(),
+        }));
+    }
+
+    pub fn toggle_no_agent(&self) {
+        let _ = self.ops.send(Inbox::Op(CronOp::ToggleNoAgent));
+    }
+
+    pub fn toggle_run_continuity(&self) {
+        let _ = self.ops.send(Inbox::Op(CronOp::ToggleRunContinuity));
+    }
+
+    pub fn save_editor(&self) {
+        let _ = self.ops.send(Inbox::Op(CronOp::SaveEditor));
+    }
 }
 
 /// Build the engine task with the inbox it consumes (sessions shape).
@@ -635,6 +1309,9 @@ fn engine_task(
         action_error: String::new(),
         refresh_seq: 0,
         dirty: true,
+        editor: None,
+        fixture_save_wire: None,
+        fixture_created: 0,
     }
 }
 
@@ -789,6 +1466,13 @@ struct EngineTask {
     action_error: String,
     refresh_seq: u64,
     dirty: bool,
+    // ── the editor (E2.3; None = closed) ──
+    editor: Option<CronEditorState>,
+    /// The fixture's save-wire log (fixture mode only; real bodies go
+    /// through the wiremock captures).
+    fixture_save_wire: Option<serde_json::Value>,
+    /// The canned create/instantiate id counter.
+    fixture_created: u64,
 }
 
 impl EngineTask {
@@ -851,6 +1535,12 @@ impl EngineTask {
                 .map(|j| display_name(&j.name))
                 .unwrap_or_default(),
             refresh_seq: self.refresh_seq,
+            editor: self.editor.as_ref().map(editor_snapshot),
+            save_wire: self
+                .fixture_save_wire
+                .as_ref()
+                .map(|body| body.to_string())
+                .unwrap_or_default(),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -897,6 +1587,51 @@ impl EngineTask {
                     self.apply_fixture(CronFixtureEvent::Changed);
                 }
             }
+            CronOp::OpenEditorNew => self.op_open_editor(None).await,
+            CronOp::OpenEditorEdit { id } => self.op_open_editor(Some(id)).await,
+            CronOp::CloseEditor => {
+                // Mobile closeEditor: reset to the default (closed) state,
+                // whatever was loading/saving.
+                self.editor = None;
+                self.mark_dirty();
+            }
+            CronOp::SelectBlueprint { key } => {
+                if let Some(editor) = self.editor.as_mut() {
+                    select_editor_blueprint(editor, key);
+                    self.mark_dirty();
+                }
+            }
+            CronOp::SetBlueprintValue { name, value } => {
+                if let Some(editor) = self.editor.as_mut() {
+                    set_editor_blueprint_value(editor, &name, &value);
+                    self.mark_dirty();
+                }
+            }
+            CronOp::SetEditorField { name, value } => {
+                if let Some(editor) = self.editor.as_mut() {
+                    apply_editor_field(editor, &name, &value);
+                    self.mark_dirty();
+                }
+            }
+            CronOp::SetMonitorMode { mode } => {
+                if let Some(editor) = self.editor.as_mut() {
+                    set_editor_monitor_mode(editor, &mode);
+                    self.mark_dirty();
+                }
+            }
+            CronOp::ToggleNoAgent => {
+                if let Some(editor) = self.editor.as_mut() {
+                    toggle_editor_no_agent(editor);
+                    self.mark_dirty();
+                }
+            }
+            CronOp::ToggleRunContinuity => {
+                if let Some(editor) = self.editor.as_mut() {
+                    toggle_editor_run_continuity(editor);
+                    self.mark_dirty();
+                }
+            }
+            CronOp::SaveEditor => self.op_save().await,
         }
     }
 
@@ -1253,6 +1988,243 @@ impl EngineTask {
         }
     }
 
+    // ── the editor ops (E2.3) ────────────────────────────────────────────
+
+    /// Mobile `openNewJobDialog` / `openEditJobDialog` (281-293 / 337-406).
+    /// The open is synchronous-with-its-fetches (the serial inbox resolves
+    /// before the next op runs): open → delivery targets (silent failure) →
+    /// blueprints on NEW (failure = editor copy) or the job fetch + prefill
+    /// on EDIT (failure = editor copy, editor STAYS open).
+    async fn op_open_editor(&mut self, id: Option<String>) {
+        if self.fixture {
+            self.fixture_open_editor(id);
+            return;
+        }
+        let mut editor = CronEditorState::new_blank();
+        if let Some(id) = id {
+            editor.is_new = false;
+            editor.job_id = Some(id);
+            editor.is_loading = true;
+        }
+        self.editor = Some(editor);
+        self.mark_dirty();
+        if self.rest.is_none() {
+            // No transport: mirror the list arm's copy on the EDITOR
+            // surface (open stays, the form stays blank — the save
+            // validation owns it; the list keeps its own error surface).
+            if let Some(editor) = self.editor.as_mut() {
+                editor.is_loading = false;
+                editor.error = "Connect to a dashboard first (Connect screen).".to_owned();
+            }
+            self.mark_dirty();
+            return;
+        }
+        // loadDeliveryTargets — silently failing (mobile 322-335): the
+        // picker falls back to origin/local. (Every rest borrow ends at
+        // its statement — the editor writes then mutate freely.)
+        let targets = self
+            .rest
+            .as_ref()
+            .expect("rest checked")
+            .get_cron_delivery_targets()
+            .await;
+        if let (Ok(response), Some(editor)) = (targets, self.editor.as_mut()) {
+            editor.delivery_targets = response.targets.unwrap_or_default();
+        }
+        // The new-job arm loads blueprints (291); the edit arm fetches the
+        // job and prefills (349-404). A failure keeps the editor open with
+        // the copy (mobile 309-317 / 390-403).
+        let job_id = self.editor.as_ref().and_then(|e| e.job_id.clone());
+        match job_id {
+            None => {
+                let blueprints = self
+                    .rest
+                    .as_ref()
+                    .expect("rest checked")
+                    .get_cron_blueprints()
+                    .await;
+                if let Some(editor) = self.editor.as_mut() {
+                    match blueprints {
+                        Ok(response) => {
+                            editor.blueprints = response.blueprints.unwrap_or_default();
+                        }
+                        Err(err) => {
+                            editor.error = format!("Failed to load blueprints: {err}");
+                        }
+                    }
+                }
+            }
+            Some(job_id) => {
+                let job = self
+                    .rest
+                    .as_ref()
+                    .expect("rest checked")
+                    .get_cron_job(&job_id)
+                    .await;
+                if let Some(editor) = self.editor.as_mut() {
+                    match job {
+                        Ok(job) => prefill_editor_from_job(editor, &job),
+                        Err(err) => {
+                            editor.is_loading = false;
+                            editor.error = format!("Failed to load job: {err}");
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(editor) = self.editor.as_mut() {
+            editor.is_loading = false;
+        }
+        self.mark_dirty();
+    }
+
+    /// Mobile `saveEditor` (458-526): validate → mark saving → dispatch —
+    /// blueprint-instantiate / create(+ monitor follow-up PUT + rollback) /
+    /// PUT updates — then close + re-list on success; a failure keeps the
+    /// editor open (isSaving false + the copy) and never re-lists.
+    async fn op_save(&mut self) {
+        let Some(mut work) = self.editor.clone() else {
+            return;
+        };
+        if !work.is_open {
+            return;
+        }
+        // The validation gate (459-463) — nothing leaves the process on a
+        // blank schedule without a blueprint.
+        if let Some(message) = work.validate() {
+            work.schedule_error = message.to_owned();
+            self.editor = Some(work);
+            self.mark_dirty();
+            return;
+        }
+        work.is_saving = true;
+        work.error.clear();
+        self.editor = Some(work.clone());
+        self.mark_dirty();
+        // Mid-save flush: the Save affordance greys out before the flight
+        // (the pump collapses the rest — the locked bridge pattern).
+        self.flush();
+
+        if self.fixture {
+            self.fixture_save(work);
+            return;
+        }
+
+        if self.rest.is_none() {
+            self.save_failed(work, "not connected".to_owned());
+            return;
+        }
+        if work.is_new && work.selected_blueprint_key.is_some() {
+            // Mobile saveEditor's blueprint arm (469-477): instantiate the
+            // blueprint with the FULL slot map.
+            let request = InstantiateBlueprintRequest {
+                blueprint: work.selected_blueprint_key.clone().expect("checked"),
+                values: work
+                    .blueprint_values
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect(),
+            };
+            let result = self
+                .rest
+                .as_ref()
+                .expect("rest checked")
+                .instantiate_cron_blueprint(request)
+                .await;
+            self.save_finished(work, result).await;
+            return;
+        }
+        if work.is_new {
+            // The create-with-monitor sequence (createNewJobWithMonitor
+            // 532-581): POST (monitor fields dropped server-side) → the
+            // non-blank monitor fields ride a follow-up PUT of the created
+            // id; a failed PUT DELETES the just-created job (rollback).
+            let request = editor_create_request(&work);
+            let created = self
+                .rest
+                .as_ref()
+                .expect("rest checked")
+                .create_cron_job(request)
+                .await;
+            let created_job = match created {
+                Ok(job) => job,
+                Err(err) => {
+                    self.save_failed(work, err.to_string());
+                    return;
+                }
+            };
+            let monitor_updates = editor_monitor_updates(&work);
+            if monitor_updates.is_empty() {
+                self.editor_saved(work).await;
+                return;
+            }
+            let apply = self
+                .rest
+                .as_ref()
+                .expect("rest checked")
+                .update_cron_job(
+                    &created_job.id,
+                    UpdateCronJobRequest {
+                        updates: monitor_updates,
+                    },
+                )
+                .await;
+            match apply {
+                Ok(_) => self.editor_saved(work).await,
+                Err(err) => {
+                    // Roll back — a half-configured job is worse than none.
+                    if let Some(rest) = self.rest.as_ref() {
+                        let _ = rest.delete_cron_job(&created_job.id).await;
+                    }
+                    self.save_failed(work, err.to_string());
+                }
+            }
+            return;
+        }
+        // The edit arm (478-505): PUT the exact updates map.
+        let Some(job_id) = work.job_id.clone() else {
+            self.save_failed(work, "no job open".to_owned());
+            return;
+        };
+        let request = UpdateCronJobRequest {
+            updates: editor_updates_map(&work),
+        };
+        let result = self
+            .rest
+            .as_ref()
+            .expect("rest checked")
+            .update_cron_job(&job_id, request)
+            .await;
+        self.save_finished(work, result).await;
+    }
+
+    /// A save-shaped Result<CronJob, RestError> resolves into
+    /// close+re-list or the editor failure state (mobile 507-524).
+    async fn save_finished(&mut self, work: CronEditorState, result: Result<CronJob, RestError>) {
+        match result {
+            Ok(_) => self.editor_saved(work).await,
+            Err(err) => self.save_failed(work, err.to_string()),
+        }
+    }
+
+    /// The success leg (507-511): close the editor, then one fresh
+    /// re-list (the E2.2 op — no parallel writer). Same shape as a
+    /// completed quick action.
+    async fn editor_saved(&mut self, _work: CronEditorState) {
+        self.editor = None;
+        self.mark_dirty();
+        self.op_refresh().await;
+    }
+
+    /// The failure leg (513-523): editor stays open, isSaving false,
+    /// failure copy, the row list untouched (no re-list ever).
+    fn save_failed(&mut self, mut editor: CronEditorState, message: String) {
+        editor.is_saving = false;
+        editor.error = format!("Failed to save: {message}");
+        self.editor = Some(editor);
+        self.mark_dirty();
+    }
+
     // ── fixture (--cronsmoke: canned, no sockets, no stores) ─────────────
 
     fn start_fixture(&mut self) {
@@ -1264,6 +2236,9 @@ impl EngineTask {
         self.error = String::new();
         self.error_auth_stale = false;
         self.action_error = String::new();
+        self.editor = None;
+        self.fixture_save_wire = None;
+        self.fixture_created = 0;
         self.rows = fixture_rows();
         self.mark_dirty();
         self.fixture_relist();
@@ -1332,6 +2307,117 @@ impl EngineTask {
         self.action_error = String::new();
         self.fixture_relist();
     }
+
+    // ── the fixture editor (E2.3 — canned, in-memory; the smoke asserts
+    // the exact SAVE bodies through the save_wire log) ──
+
+    /// The fixture open: canned blueprints/targets on NEW (the mobile
+    /// ViewModel test's data), a canned prefilled edit, canned failures
+    /// per the fx-fail id convention.
+    fn fixture_open_editor(&mut self, id: Option<String>) {
+        let mut editor = CronEditorState::new_blank();
+        match id {
+            None => {
+                editor.blueprints = fixture_blueprints();
+                editor.delivery_targets = fixture_delivery_targets();
+            }
+            Some(job_id) => {
+                editor.is_new = false;
+                editor.job_id = Some(job_id.clone());
+                editor.delivery_targets = fixture_delivery_targets();
+                if let Some(job) = self.rows.iter().find(|j| j.id == job_id) {
+                    prefill_editor_from_job(&mut editor, job);
+                } else {
+                    // Any other id (fx-fail included) = the canned GET
+                    // failure: the editor stays open, form blank.
+                    editor.error = "Failed to load job: canned failure".to_owned();
+                }
+            }
+        }
+        self.editor = Some(editor);
+        self.mark_dirty();
+    }
+
+    /// The fixture save: record the exact would-be body in the save-wire
+    /// log, then apply the canned outcome (create/instantiate APPEND rows,
+    /// a PUT updates the canned row, failures keep everything).
+    fn fixture_save(&mut self, work: CronEditorState) {
+        if work.is_new && work.selected_blueprint_key.is_some() {
+            let key = work.selected_blueprint_key.clone().expect("checked");
+            let body = serde_json::json!({
+                "blueprint": key.clone(),
+                "values": serde_json::Value::Object(
+                    work.blueprint_values
+                        .iter()
+                        .map(|(k, v)| (k.clone(), serde_json::json!(v.clone())))
+                        .collect(),
+                ),
+            });
+            self.fixture_save_wire = Some(body);
+            let title = work
+                .selected_blueprint()
+                .and_then(|b| b.title.clone())
+                .unwrap_or_else(|| key.clone());
+            let created = fixture_created_job(
+                serde_json::json!({
+                    "id": "fx-brief",
+                    "name": title,
+                    "schedule": "0 8 * * *",
+                    "state": "scheduled"
+                }),
+                self.fixture_created,
+            );
+            self.fixture_created += 1;
+            self.rows.push(created);
+            self.editor = None;
+            self.mark_dirty();
+            self.fixture_relist();
+            return;
+        }
+        if work.is_new {
+            // The canned monitor PUT is a silent success (the smoke asserts
+            // the POST body; the wire tests pin the real follow-up PUT).
+            let request = editor_create_request(&work);
+            let body = serde_json::to_value(&request).expect("canned create body");
+            self.fixture_save_wire = Some(body);
+            let created = fixture_created_job(
+                serde_json::json!({
+                    "id": "fx-created",
+                    "name": work.name.clone(),
+                    "schedule": work.schedule.clone(),
+                    "state": "scheduled"
+                }),
+                self.fixture_created,
+            );
+            self.fixture_created += 1;
+            self.rows.push(created);
+            self.editor = None;
+            self.mark_dirty();
+            self.fixture_relist();
+            return;
+        }
+        // The edit arm: record the exact updates map, then the canned PUT
+        // outcome — fx-fail ids fail (editor stays open, no list change),
+        // everything else applies + re-lists.
+        let id = work.job_id.clone().unwrap_or_default();
+        let updates = editor_updates_map(&work);
+        self.fixture_save_wire =
+            Some(serde_json::json!({"updates": serde_json::Value::Object(updates.clone())}));
+        let mut editor = work;
+        editor.is_saving = false;
+        if id.starts_with("fx-fail") {
+            editor.error = "Failed to save: canned failure".to_owned();
+            self.editor = Some(editor);
+            self.mark_dirty();
+            return;
+        }
+        if let Some(job) = self.rows.iter_mut().find(|j| j.id == id) {
+            fixture_apply_updates(job, &updates);
+        }
+        self.editor = None;
+        self.mark_dirty();
+        self.fixture_relist();
+    }
 }
 
 // ── The canned fixture list (deterministic; every display chain present) ─────
@@ -1345,7 +2431,9 @@ fn fixture_rows() -> Vec<CronJob> {
             "last_run_status": "exited",
             "next_run": "2026-10-15T09:00+02:00",
             "last_run_at": "2026-10-15T08:55+02:00",
-            "repeat": {"times": 100, "completed": 3}
+            "repeat": {"times": 100, "completed": 3},
+            "context_from": ["self"],
+            "monitor_script": "check.sh"
         }),
         serde_json::json!({
             "id": "fx-legacy", "name": "Legacy job",
@@ -1388,6 +2476,134 @@ fn fixture_rows() -> Vec<CronJob> {
     .into_iter()
     .map(|value| serde_json::from_value(value).expect("canned CronJob"))
     .collect()
+}
+
+/// The canned CREATION body→row (create / instantiate append): a scheduled
+/// job whose display chain is the saved values.
+fn fixture_created_job(value: serde_json::Value, seq: u64) -> CronJob {
+    let mut value = value;
+    // A deterministic unique-id suffix (the smoke's per-run counter).
+    if let Some(obj) = value.as_object_mut()
+        && let Some(id) = obj
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned)
+    {
+        obj.insert("id".into(), serde_json::json!(format!("{id}-{seq}")));
+    }
+    serde_json::from_value(value).expect("canned created CronJob")
+}
+
+/// The canned blueprint catalog (mobile `CronJobsViewModelTest`'s
+/// `morningBrief` — one time slot + one delivery enum slot).
+fn fixture_blueprints() -> Vec<CronBlueprint> {
+    [serde_json::json!({
+        "key": "morning-brief",
+        "title": "Morning briefing",
+        "description": "A short daily briefing.",
+        "category": "digest",
+        "tags": ["daily"],
+        "schedule": "0 8 * * *",
+        "schedule_human": "Every day at 08:00",
+        "command": "brief",
+        "app_url": "",
+        "fields": [
+            {
+                "name": "time",
+                "type": "time",
+                "label": "What time?",
+                "default": "08:00",
+                "help": "24h local time, e.g. 08:00",
+                "strict": true
+            },
+            {
+                "name": "deliver",
+                "type": "enum",
+                "label": "Where to deliver?",
+                "default": "origin",
+                "options": ["origin", "local", "telegram"],
+                "strict": false
+            }
+        ]
+    })]
+    .into_iter()
+    .map(|value| serde_json::from_value(value).expect("canned blueprint"))
+    .collect()
+}
+
+/// The canned delivery targets (mobile test data) → options
+/// `origin, local, telegram`.
+fn fixture_delivery_targets() -> Vec<DeliveryTarget> {
+    [
+        serde_json::json!({
+            "id": "local",
+            "name": "Local (save only)",
+            "home_target_set": true
+        }),
+        serde_json::json!({
+            "id": "telegram",
+            "name": "Telegram",
+            "home_target_set": true
+        }),
+    ]
+    .into_iter()
+    .map(|value| serde_json::from_value(value).expect("canned target"))
+    .collect()
+}
+
+/// The canned PUT apply (fixture edit-save success): the known editor keys
+/// land on the row; unknown keys skip (the backend map is open); explicit
+/// nulls CLEAR (mobile semantics for the model/provider/... / monitor
+/// sets), context_from nulls clear the continuity.
+fn fixture_apply_updates(job: &mut CronJob, updates: &serde_json::Map<String, serde_json::Value>) {
+    let text = |value: Option<&serde_json::Value>| {
+        value
+            .and_then(serde_json::Value::as_str)
+            .map(ToOwned::to_owned)
+    };
+    for (key, value) in updates {
+        match key.as_str() {
+            "name" => {
+                if let Some(name) = value.as_str() {
+                    job.name = name.to_owned();
+                }
+            }
+            "schedule" => {
+                if let Some(schedule) = value.as_str() {
+                    job.schedule = Some(serde_json::json!(schedule));
+                }
+            }
+            "prompt" => job.prompt = text(Some(value)),
+            "deliver" => job.deliver = text(Some(value)),
+            "skills" => {
+                job.skills = value.as_array().map(|lines| {
+                    lines
+                        .iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                });
+            }
+            "model" => job.model = text(Some(value)),
+            "provider" => job.provider = text(Some(value)),
+            "base_url" => job.base_url = text(Some(value)),
+            "script" => job.script = text(Some(value)),
+            "workdir" => job.workdir = text(Some(value)),
+            "no_agent" => job.no_agent = value.as_bool(),
+            "context_from" => {
+                job.context_from = value.as_array().map(|list| {
+                    list.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                });
+            }
+            "monitor_script" => job.monitor_script = text(Some(value)),
+            "monitor_url" => job.monitor_url = text(Some(value)),
+            // Unknown keys skip (open map — server-tolerant parity).
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2179,5 +3395,1123 @@ mod tests {
             "fixture mode never consults the profile store: {:?}",
             snap.error
         );
+    }
+
+    // ── the editor core (E2.3) ───────────────────────────────────────────
+
+    fn target(id: &str, name: &str) -> DeliveryTarget {
+        serde_json::from_value(serde_json::json!({"id": id, "name": name})).expect("target")
+    }
+
+    fn field(default: Option<serde_json::Value>) -> hermes_proto::rest::CronBlueprintField {
+        hermes_proto::rest::CronBlueprintField {
+            name: "f".to_owned(),
+            field_type: None,
+            label: None,
+            default,
+            options: None,
+            optional: None,
+            strict: None,
+            help: None,
+        }
+    }
+
+    #[test]
+    fn editor_defaults_match_mobile_state() {
+        let closed = CronEditorState::default();
+        assert!(!closed.is_open && !closed.is_new);
+        assert_eq!(closed.deliver, "local");
+        assert!(closed.enabled);
+        assert!(!closed.no_agent);
+        assert!(!closed.run_continuity);
+        assert_eq!(closed.monitor_mode, "off");
+        assert!(closed.blueprints.is_empty() && closed.delivery_targets.is_empty());
+
+        let fresh = CronEditorState::new_blank();
+        assert!(fresh.is_open && fresh.is_new && fresh.job_id.is_none());
+        assert!(!fresh.is_loading && !fresh.is_saving);
+    }
+
+    #[test]
+    fn delivery_options_port_the_ordering_rule_verbatim() {
+        let mut editor = CronEditorState::new_blank();
+        editor.delivery_targets = fixture_delivery_targets();
+        // origin first, then the targets, local already present.
+        assert_eq!(
+            editor.delivery_options(),
+            vec!["origin", "local", "telegram"]
+        );
+        // A feed WITHOUT local appends local LAST.
+        editor.delivery_targets = vec![target("telegram", "Telegram")];
+        assert_eq!(
+            editor.delivery_options(),
+            vec!["origin", "telegram", "local"]
+        );
+        // An empty feed → origin, local.
+        editor.delivery_targets.clear();
+        assert_eq!(editor.delivery_options(), vec!["origin", "local"]);
+    }
+
+    #[test]
+    fn delivery_display_names_map_targets_and_fixed_origin() {
+        let mut editor = CronEditorState::new_blank();
+        editor.delivery_targets =
+            vec![target("local", "Local (save only)"), target("telegram", "")];
+        assert_eq!(
+            editor.delivery_names(),
+            vec!["origin", "Local (save only)", "telegram"]
+        );
+    }
+
+    #[test]
+    fn blueprint_default_text_is_the_primitive_content() {
+        assert_eq!(
+            blueprint_default_text(&field(Some(json!("08:00")))),
+            "08:00"
+        );
+        assert_eq!(blueprint_default_text(&field(Some(json!(3)))), "3");
+        assert_eq!(blueprint_default_text(&field(Some(json!(true)))), "true");
+        // Objects / nulls / missing → "".
+        assert_eq!(blueprint_default_text(&field(Some(json!({"a": 1})))), "");
+        assert_eq!(blueprint_default_text(&field(Some(json!(null)))), "");
+        assert_eq!(blueprint_default_text(&field(None)), "");
+    }
+
+    #[test]
+    fn select_blueprint_seeds_and_null_returns_to_blank() {
+        let mut editor = CronEditorState::new_blank();
+        editor.blueprints = fixture_blueprints();
+        select_editor_blueprint(&mut editor, Some("morning-brief".into()));
+        assert_eq!(
+            editor.selected_blueprint_key.as_deref(),
+            Some("morning-brief")
+        );
+        assert_eq!(
+            editor.blueprint_values.get("time").map(String::as_str),
+            Some("08:00")
+        );
+        assert_eq!(
+            editor.blueprint_values.get("deliver").map(String::as_str),
+            Some("origin")
+        );
+        assert_eq!(
+            editor
+                .selected_blueprint()
+                .and_then(|b| b.title.clone())
+                .as_deref(),
+            Some("Morning briefing")
+        );
+        // A slot edit overrides the seed (mobile updateBlueprintValue).
+        set_editor_blueprint_value(&mut editor, "time", "09:30");
+        assert_eq!(
+            editor.blueprint_values.get("time").map(String::as_str),
+            Some("09:30")
+        );
+        // selectBlueprint(null) returns to the blank job.
+        select_editor_blueprint(&mut editor, None);
+        assert!(editor.selected_blueprint_key.is_none());
+        assert!(editor.blueprint_values.is_empty());
+    }
+
+    #[test]
+    fn validate_requires_a_schedule_without_a_blueprint() {
+        let mut editor = CronEditorState::new_blank();
+        assert_eq!(editor.validate(), Some("Schedule is required"));
+        editor.schedule = "   ".to_owned(); // blank = whitespace too (isBlank)
+        assert_eq!(editor.validate(), Some("Schedule is required"));
+        editor.schedule = "0 9 * * *".to_owned();
+        assert!(editor.validate().is_none());
+        // Blueprint mode is EXEMPT even with a blank schedule.
+        editor.schedule.clear();
+        editor.blueprints = fixture_blueprints();
+        select_editor_blueprint(&mut editor, Some("morning-brief".into()));
+        assert!(editor.validate().is_none());
+    }
+
+    #[test]
+    fn monitor_field_change_enforces_exclusivity() {
+        let mut editor = CronEditorState::new_blank();
+        set_editor_monitor_mode(&mut editor, "script");
+        apply_editor_field(&mut editor, "monitor_script", "check.sh");
+        apply_editor_field(&mut editor, "monitor_url", "https://c"); // entering ONE clears the other (637-639)
+        assert_eq!(editor.monitor_url, "https://c");
+        assert_eq!(editor.monitor_script, "");
+        apply_editor_field(&mut editor, "monitor_script", "check.sh");
+        assert_eq!(editor.monitor_script, "check.sh");
+        assert_eq!(editor.monitor_url, "");
+        // Erasing to blank does NOT clear the other side (637: only
+        // NON-blank input clears).
+        apply_editor_field(&mut editor, "monitor_url", "");
+        assert_eq!(editor.monitor_script, "check.sh");
+        assert_eq!(editor.monitor_url, "");
+    }
+
+    #[test]
+    fn set_monitor_mode_switches_and_off_clears_both() {
+        let mut editor = CronEditorState::new_blank();
+        set_editor_monitor_mode(&mut editor, "script");
+        apply_editor_field(&mut editor, "monitor_script", "check.sh");
+        // Switch to url: the script source clears (mobile test parity).
+        set_editor_monitor_mode(&mut editor, "url");
+        assert_eq!(editor.monitor_script, "");
+        apply_editor_field(&mut editor, "monitor_url", "https://c");
+        // Off clears BOTH.
+        set_editor_monitor_mode(&mut editor, "off");
+        assert_eq!(editor.monitor_mode, "off");
+        assert_eq!(editor.monitor_script, "");
+        assert_eq!(editor.monitor_url, "");
+    }
+
+    #[test]
+    fn toggle_no_agent_clears_the_monitor_section() {
+        let mut editor = CronEditorState::new_blank();
+        set_editor_monitor_mode(&mut editor, "script");
+        apply_editor_field(&mut editor, "monitor_script", "check.sh");
+        toggle_editor_no_agent(&mut editor);
+        assert!(editor.no_agent);
+        assert_eq!(editor.monitor_mode, "off");
+        assert_eq!(editor.monitor_script, "");
+        assert_eq!(editor.monitor_url, "");
+        // Flipping OFF leaves the monitor section as-is (old false branch).
+        set_editor_monitor_mode(&mut editor, "script");
+        toggle_editor_no_agent(&mut editor);
+        assert!(!editor.no_agent);
+        assert_eq!(editor.monitor_mode, "script");
+    }
+
+    #[test]
+    fn run_continuity_field_and_toggle_parse_booleans() {
+        let mut editor = CronEditorState::new_blank();
+        apply_editor_field(&mut editor, "run_continuity", "true");
+        assert!(editor.run_continuity);
+        apply_editor_field(&mut editor, "run_continuity", "junk");
+        assert!(!editor.run_continuity);
+        toggle_editor_run_continuity(&mut editor);
+        assert!(editor.run_continuity);
+    }
+
+    #[test]
+    fn extract_restores_the_schedule_value_chain() {
+        let job_of =
+            |value: serde_json::Value| serde_json::from_value::<CronJob>(value).expect("CronJob");
+        // Primitive schedule → its content.
+        let job = job_of(json!({"id": "j", "name": "n", "schedule": "0 9 * * 1"}));
+        assert_eq!(extract_schedule_string(&job), "0 9 * * 1");
+        // Object with a "value" key → the RAW value first (594-598).
+        let job = job_of(json!({
+            "id": "j", "name": "n", "schedule": {"value": "0 9 * * 1", "display": "every day"}
+        }));
+        assert_eq!(extract_schedule_string(&job), "0 9 * * 1");
+        // Object without value → the scheduleText chain (display →
+        // schedule_display → "").
+        let job = job_of(json!({
+            "id": "j", "name": "n", "schedule": {"display": "every day"}, "schedule_display": "legacy"
+        }));
+        assert_eq!(extract_schedule_string(&job), "every day");
+        let job = job_of(json!({"id": "j", "name": "n", "schedule_display": "legacy"}));
+        assert_eq!(extract_schedule_string(&job), "legacy");
+        let job = job_of(json!({"id": "j", "name": "n"}));
+        assert_eq!(extract_schedule_string(&job), "");
+    }
+
+    #[test]
+    fn prefill_matches_mobile_open_edit() {
+        let job: CronJob = serde_json::from_value(json!({
+            "id": "j6", "name": "Monitored",
+            "schedule": {"value": "0 9 * * 1", "display": "Mondays"},
+            "prompt": "Hello", "deliver": "telegram:42",
+            "skills": ["a", "b"], "model": "m1", "provider": "openrouter",
+            "base_url": "https://x", "script": "s.sh", "workdir": "/w",
+            "enabled": false, "no_agent": true,
+            "context_from": ["self"],
+            "monitor_url": "https://c/status"
+        }))
+        .expect("job");
+        let mut editor = CronEditorState::new_blank();
+        editor.is_new = false;
+        editor.job_id = Some("j6".into());
+        prefill_editor_from_job(&mut editor, &job);
+        assert_eq!(editor.name, "Monitored");
+        assert_eq!(editor.schedule, "0 9 * * 1");
+        assert_eq!(editor.prompt, "Hello");
+        assert_eq!(editor.deliver, "telegram:42");
+        assert_eq!(editor.skills, "a\nb");
+        assert_eq!(editor.model, "m1");
+        assert!(!editor.enabled, "mobile enabled ?: true keeps the FALSE");
+        assert!(editor.no_agent);
+        assert!(editor.run_continuity);
+        assert_eq!(editor.monitor_mode, "url");
+        assert_eq!(editor.monitor_script, "");
+        assert_eq!(editor.monitor_url, "https://c/status");
+        // Absent editors fields fall back to the mobile defaults.
+        let bare: CronJob = serde_json::from_value(json!({"id": "k", "name": "x"})).expect("job");
+        let mut editor = CronEditorState::new_blank();
+        prefill_editor_from_job(&mut editor, &bare);
+        assert!(editor.enabled && !editor.no_agent);
+        assert_eq!(editor.deliver, "local");
+        assert_eq!(editor.monitor_mode, "off");
+        assert!(!editor.run_continuity);
+    }
+
+    #[test]
+    fn updates_map_rides_the_mobile_key_set() {
+        use serde_json::Value;
+        // A blank-name blank-everything editor → schedule/prompt/deliver/
+        // skills + the cleared-with-null set; NO name key.
+        let mut editor = CronEditorState::default();
+        let map = editor_updates_map(&editor);
+        assert!(!map.contains_key("name"));
+        assert_eq!(map.get("schedule"), Some(&json!("")));
+        assert_eq!(map.get("prompt"), Some(&json!("")));
+        assert_eq!(map.get("deliver"), Some(&json!("local")));
+        assert_eq!(map.get("skills"), Some(&json!([])));
+        assert_eq!(map.get("model"), Some(&Value::Null));
+        assert_eq!(map.get("provider"), Some(&Value::Null));
+        assert_eq!(map.get("base_url"), Some(&Value::Null));
+        assert_eq!(map.get("script"), Some(&Value::Null));
+        assert_eq!(map.get("workdir"), Some(&Value::Null));
+        assert_eq!(map.get("no_agent"), Some(&json!(false)));
+        assert_eq!(map.get("context_from"), Some(&Value::Null));
+        assert_eq!(map.get("monitor_script"), Some(&Value::Null));
+        assert_eq!(map.get("monitor_url"), Some(&Value::Null));
+        assert_eq!(map.len(), 13, "mobile sends NO enabled/repeat key");
+
+        // A filled editor: name rides; continuity on → ["self"]; skills
+        // parse per line (trim + skip empties); enabled stays absent.
+        editor.name = "  ".to_owned(); // whitespace is NOT empty (isNotEmpty)
+        editor.schedule = "0 9 * * *".to_owned();
+        editor.model = "  ".to_owned(); // blank → null (ifBlank)
+        editor.skills = " one \n\ntwo".to_owned();
+        editor.run_continuity = true;
+        editor.monitor_script = "watch.sh".to_owned();
+        let map = editor_updates_map(&editor);
+        assert_eq!(map.get("name"), Some(&json!("  ")));
+        assert_eq!(map.get("model"), Some(&Value::Null));
+        assert_eq!(map.get("skills"), Some(&json!(["one", "two"])));
+        assert_eq!(map.get("context_from"), Some(&json!(["self"])));
+        assert_eq!(map.get("monitor_script"), Some(&json!("watch.sh")));
+    }
+
+    #[test]
+    fn create_request_rides_mobile_encode_defaults() {
+        let request = editor_create_request(&CronEditorState::default());
+        let wire = serde_json::to_value(&request).unwrap();
+        // schedule always; empty name/prompt omitted; deliver == "local"
+        // omitted; skills ALWAYS (an empty array is non-default);
+        // everything else omitted.
+        assert_eq!(wire, json!({"schedule": "", "skills": []}));
+
+        let editor = CronEditorState {
+            name: "Watch job".to_owned(),
+            schedule: "every 10m".to_owned(),
+            prompt: "Summarize".to_owned(),
+            deliver: "telegram:7".to_owned(), // ≠ local → rides
+            no_agent: true,
+            run_continuity: true,
+            monitor_script: " watch.sh ".to_owned(), // untrimmed on create
+            ..CronEditorState::default()
+        };
+        let wire = serde_json::to_value(editor_create_request(&editor)).unwrap();
+        assert_eq!(
+            wire,
+            json!({
+                "name": "Watch job",
+                "schedule": "every 10m",
+                "prompt": "Summarize",
+                "deliver": "telegram:7",
+                "skills": [],
+                "no_agent": true,
+                "context_from": ["self"],
+                "monitor_script": " watch.sh "
+            })
+        );
+    }
+
+    #[test]
+    fn editor_monitor_updates_trim_and_skip_blank() {
+        let mut editor = CronEditorState::new_blank();
+        editor.monitor_script = " check.sh ".to_owned();
+        let updates = editor_monitor_updates(&editor);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates.get("monitor_script"), Some(&json!("check.sh")));
+        editor.monitor_script = "  ".to_owned();
+        let updates = editor_monitor_updates(&editor);
+        assert!(updates.is_empty(), "blank sources skip the follow-up PUT");
+    }
+
+    #[test]
+    fn editor_dirty_predicate_is_mobile_has_changes() {
+        let editor = CronEditorState::default();
+        assert!(!editor_is_dirty(&editor));
+        let editor = CronEditorState {
+            name: "x".to_owned(),
+            ..CronEditorState::default()
+        };
+        assert!(editor_is_dirty(&editor));
+        let mut editor = CronEditorState::default();
+        set_editor_monitor_mode(&mut editor, "script"); // mode ≠ off → dirty
+        assert!(editor_is_dirty(&editor));
+        // A pre-filled EDIT is ALWAYS dirty (a non-empty name suffices).
+        let job: CronJob = serde_json::from_value(json!({"id": "j", "name": "n"})).expect("job");
+        let mut editor = CronEditorState::default();
+        prefill_editor_from_job(&mut editor, &job);
+        assert!(editor_is_dirty(&editor));
+    }
+
+    #[test]
+    fn parse_editor_lines_mirror_kotlin_parse_lines() {
+        assert_eq!(
+            parse_editor_lines(" one \n\ntwo\nthird "),
+            vec!["one", "two", "third"]
+        );
+        assert!(parse_editor_lines("").is_empty());
+    }
+
+    // ── the editor + fixture (engine-level; the QML smoke mirrors these) ──
+
+    fn editor_of(snap: &CronSnapshot) -> EditorSnapshot {
+        snap.editor
+            .clone()
+            .expect("the fixture editor must be open")
+    }
+
+    #[test]
+    fn fixture_editor_open_serves_the_canned_catalog() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000);
+        engine.open_editor_new();
+        let snap = wait_snapshot(&rx, |s| s.editor.as_ref().is_some_and(|e| e.is_open), 5_000);
+        let editor = editor_of(&snap);
+        assert!(editor.is_new && !editor.loading);
+        assert_eq!(editor.blueprint_keys, vec!["morning-brief"]);
+        assert_eq!(editor.blueprint_titles, vec!["Morning briefing"]);
+        assert_eq!(
+            editor.delivery_options,
+            vec![
+                String::from("origin"),
+                "local".to_owned(),
+                "telegram".to_owned()
+            ]
+        );
+        assert_eq!(
+            editor.delivery_names,
+            vec![
+                "origin".to_owned(),
+                "Local (save only)".to_owned(),
+                "Telegram".to_owned()
+            ]
+        );
+        assert!(
+            !editor.dirty,
+            "a blank editor is not dirty (mobile hasChanges)"
+        );
+        assert_eq!(editor.error, "");
+        // Close is the mobile reset: the snapshot's editor is None.
+        engine.close_editor();
+        wait_snapshot(&rx, |s| s.editor.is_none(), 5_000);
+    }
+
+    #[test]
+    fn fixture_editor_validation_gate_sends_nothing() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        let before =
+            wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000).refresh_seq;
+        engine.open_editor_new();
+        wait_snapshot(&rx, |s| s.editor.as_ref().is_some_and(|e| e.is_open), 5_000);
+        // Blank + no blueprint → the schedule field's error, NOTHING sent.
+        engine.save_editor();
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.schedule_error == "Schedule is required")
+            },
+            5_000,
+        );
+        assert_eq!(snapshot_save_wire(&snap), "");
+        assert!(!editor_of(&snap).saving);
+        assert_quiet(&rx, before, 250);
+    }
+
+    fn snapshot_save_wire(snap: &CronSnapshot) -> String {
+        snap.save_wire.clone()
+    }
+
+    #[test]
+    fn fixture_editor_create_records_the_exact_post_body() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000);
+        engine.open_editor_new();
+        wait_snapshot(&rx, |s| s.editor.as_ref().is_some_and(|e| e.is_open), 5_000);
+        engine.set_editor_field("name", "Test job");
+        engine.set_editor_field("schedule", "0 9 * * *");
+        engine.set_editor_field("prompt", "Say hi");
+        engine.save_editor();
+        // ONE serial reduction per op: the close + save-wire + appended row
+        // ride the SAME flush message, so the probe checks all three (a
+        // split wait would chase row state no later op ever re-sends).
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor.is_none()
+                    && !s.save_wire.is_empty()
+                    && s.rows.iter().any(|r| r.name == "Test job")
+            },
+            5_000,
+        );
+        // The EXACT mobile create body (encodeDefaults: name/prompt/deliver
+        // defaults omitted; skills ALWAYS).
+        assert_eq!(
+            snap.save_wire,
+            json!({"name": "Test job", "schedule": "0 9 * * *", "prompt": "Say hi", "skills": []})
+                .to_string()
+        );
+        assert_eq!(snap.error, "");
+    }
+
+    #[test]
+    fn fixture_editor_instantiate_uses_the_blueprint_slots() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000);
+        engine.open_editor_new();
+        engine.select_blueprint(Some("morning-brief".to_owned()));
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.selected_blueprint_key == "morning-brief")
+            },
+            5_000,
+        );
+        let editor = editor_of(&snap);
+        // The slots mirror the blueprint's fields + seeded values.
+        assert_eq!(editor.slot_names, vec!["time", "deliver"]);
+        assert_eq!(editor.slot_types, vec!["time", "enum"]);
+        assert_eq!(editor.slot_options, vec!["", "origin\nlocal\ntelegram"]);
+        assert_eq!(editor.slot_helps, vec!["24h local time, e.g. 08:00", ""]);
+        assert_eq!(editor.slot_values, vec!["08:00", "origin"]);
+        assert_eq!(editor.blueprint_description, "A short daily briefing.");
+        engine.set_blueprint_value("time", "09:30");
+        engine.save_editor();
+        // ONE serial reduction per op (the same flush message carries the
+        // close, the wire, and the appended row — see the create leg).
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor.is_none()
+                    && !s.save_wire.is_empty()
+                    && s.rows.iter().any(|r| r.name == "Morning briefing")
+            },
+            5_000,
+        );
+        // The EXACT instantiate body: full slot map (seeded + edited).
+        assert_eq!(
+            snap.save_wire,
+            json!({"blueprint": "morning-brief",
+                   "values": {"deliver": "origin", "time": "09:30"}})
+            .to_string()
+        );
+        assert_eq!(snap.error, "");
+    }
+
+    #[test]
+    fn fixture_editor_edit_prefills_and_puts_the_exact_updates() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000);
+        engine.open_editor_edit("fx-nowcast");
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && !e.is_new && !e.loading)
+            },
+            5_000,
+        );
+        let editor = editor_of(&snap);
+        // The mobile prefill chain (extract value/display, mode detect,
+        // skills join, continuity read).
+        assert_eq!(editor.job_id, "fx-nowcast");
+        assert_eq!(editor.name, "Nowcast");
+        assert_eq!(editor.schedule, "every 5min");
+        assert_eq!(editor.deliver, "local");
+        assert!(editor.run_continuity);
+        assert_eq!(editor.monitor_mode, "script");
+        assert_eq!(editor.monitor_script, "check.sh");
+        assert!(
+            editor.dirty,
+            "a prefilled edit is always dirty (mobile quirk)"
+        );
+        // Rename + wipe the monitor source.
+        engine.set_editor_field("name", "Nowcast v2");
+        engine.set_editor_field("monitor_script", "");
+        engine.save_editor();
+        let snap = wait_snapshot(
+            &rx,
+            |s| s.editor.is_none() && s.rows.iter().any(|r| r.name == "Nowcast v2"),
+            5_000,
+        );
+        assert_eq!(snap.error, "");
+        // The EXACT PUT updates map (name renamed; monitor cleared to null;
+        // continuity rides ["self"]).
+        let expected: serde_json::Value = serde_json::from_value(json!({
+            "updates": {
+                "name": "Nowcast v2",
+                "schedule": "every 5min",
+                "prompt": "",
+                "deliver": "local",
+                "skills": [],
+                "model": null,
+                "provider": null,
+                "base_url": null,
+                "script": null,
+                "workdir": null,
+                "no_agent": false,
+                "context_from": ["self"],
+                "monitor_script": null,
+                "monitor_url": null
+            }
+        }))
+        .unwrap();
+        let sent: serde_json::Value = serde_json::from_str(&snap.save_wire).expect("wire json");
+        assert_eq!(sent, expected);
+    }
+
+    #[test]
+    fn fixture_editor_failed_save_keeps_the_editor_and_rows() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000);
+        // The canned GET failure: this id is in the fx-fail family (a later
+        // save fails too) but NOT a canned row, so the open hits the
+        // not-found arm — the editor stays OPEN with the copy.
+        engine.open_editor_edit("fx-fail-missing");
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.error == "Failed to load job: canned failure")
+            },
+            5_000,
+        );
+        assert!(!editor_of(&snap).is_new);
+        engine.set_editor_field("name", "X");
+        engine.set_editor_field("schedule", "0 9 * * *");
+        engine.save_editor();
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.error == "Failed to save: canned failure")
+            },
+            5_000,
+        );
+        let editor = editor_of(&snap);
+        assert!(editor.is_open, "a failed save keeps the editor open");
+        assert!(!editor.saving);
+        assert_eq!(snap.rows.len(), 7, "the failed save kept the list");
+        assert!(
+            snap.rows.iter().any(|r| r.id.contains("fx-fail")),
+            "the failing job's row survives"
+        );
+        assert_quiet(&rx, snap.refresh_seq, 250);
+        // The mobile-failure close still works.
+        engine.close_editor();
+        wait_snapshot(&rx, |s| s.editor.is_none(), 5_000);
+    }
+
+    #[test]
+    fn fixture_editor_monitor_toggles_keep_the_invariants() {
+        let engine = CronEngine::with_config(CronEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.rows.len() == 7 && s.refresh_seq >= 2, 5_000);
+        engine.open_editor_new();
+        wait_snapshot(&rx, |s| s.editor.as_ref().is_some_and(|e| e.is_open), 5_000);
+        engine.set_monitor_mode("script");
+        engine.set_editor_field("monitor_script", "check.sh");
+        engine.set_monitor_mode("url"); // switching clears the script source
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.monitor_mode == "url" && e.monitor_script.is_empty())
+            },
+            5_000,
+        );
+        // no_agent ON clears the section (the backend rejection guard).
+        engine.toggle_no_agent();
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.no_agent && e.monitor_mode == "off")
+            },
+            5_000,
+        );
+        assert_eq!(snapshot_save_wire(&snap), "", "no save happened here");
+        engine.close_editor();
+        wait_snapshot(&rx, |s| s.editor.is_none(), 5_000);
+    }
+
+    // ── the editor's wire path (wiremock: exact bodies + outcomes) ───────
+
+    async fn build_editor_mocks() -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_string(r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-1";</script>"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/jobs"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    async fn build_editor_create_mocks() -> wiremock::MockServer {
+        let server = build_editor_mocks().await;
+        // The editor data (blueprints + targets) rides the REAL shapes.
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/blueprints"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "blueprints": [{
+                        "key": "morning-brief", "title": "Morning briefing",
+                        "fields": [
+                            {"name": "time", "type": "time", "default": "08:00"},
+                            {"name": "deliver", "type": "enum",
+                             "options": ["origin", "local", "telegram"], "default": "origin"}
+                        ]
+                    }]
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/delivery-targets"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "targets": [
+                        {"id": "local", "name": "Local (save only)", "home_target_set": true},
+                        {"id": "telegram", "name": "Telegram", "home_target_set": true}
+                    ]
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        // The create POST: the EXACT mobile body (encodeDefaults shape) —
+        // name/prompt ride; deliver == local omitted; skills [] rides;
+        // no_agent true rides; monitor pair rides (the backend drops them,
+        // the request still CARRIES them).
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/api/cron/jobs"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer spa-tok-1",
+            ))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "name": "Watch job",
+                "schedule": "every 10m",
+                "prompt": "Summarize",
+                "skills": [],
+                "monitor_script": "watch.sh"
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "j-new", "name": "Watch job"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        // The follow-up monitor PUT of the created id (the TRIMMED set).
+        wiremock::Mock::given(wiremock::matchers::method("PUT"))
+            .and(wiremock::matchers::path("/api/cron/jobs/j-new"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer spa-tok-1",
+            ))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "updates": {"monitor_script": "watch.sh"}
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "j-new", "name": "Watch job"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn wire_editor_create_carries_the_mobile_field_set_then_relists() {
+        let rt = tokio::runtime::Runtime::new().expect("mock-setup runtime");
+        let server = rt.block_on(build_editor_create_mocks());
+        let (ws_config, credential) = dead_ws_seam();
+        let root = seed_mock_profile("editor", "stored-fallback", &server.uri());
+        let engine = CronEngine::with_config(CronEngineConfig {
+            profiles_dir: Some(root),
+            ws_config,
+            credential,
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        wait_snapshot(&rx, |s| s.rows.is_empty() && s.refresh_seq >= 1, 5_000);
+        engine.open_editor_new();
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && e.blueprint_keys.len() == 1)
+            },
+            5_000,
+        );
+        let editor = editor_of(&snap);
+        // The REAL delivery options order (targets landed).
+        assert_eq!(
+            editor.delivery_options,
+            vec![
+                "origin".to_owned(),
+                "local".to_owned(),
+                "telegram".to_owned()
+            ]
+        );
+        engine.set_editor_field("name", "Watch job");
+        engine.set_editor_field("schedule", "every 10m");
+        engine.set_editor_field("prompt", "Summarize");
+        engine.set_editor_field("monitor_script", "watch.sh");
+        // A create-with-monitor sequence: the POST rides the mobile body
+        // (the monitor pair included), then the follow-up PUT applies the
+        // TRIMMED monitor set (createNewJobWithMonitor parity).
+        engine.save_editor();
+        let snap = wait_snapshot(&rx, |s| s.editor.is_none() && s.refresh_seq >= 2, 8_000);
+        assert_eq!(snap.error, "");
+        rt.block_on(server.verify());
+    }
+
+    async fn build_editor_edit_mocks() -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_string(r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-2";</script>"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/jobs"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/jobs/j7"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "id": "j7", "name": "Monitored",
+                    "schedule": "every 10m",
+                    "monitor_url": "https://c/status",
+                    "context_from": ["self"]
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/delivery-targets"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({"targets": []})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        // The edit PUT: the EXACT updates map (monitor cleared to null —
+        // the user erased it; continuity rides [["self"]]).
+        wiremock::Mock::given(wiremock::matchers::method("PUT"))
+            .and(wiremock::matchers::path("/api/cron/jobs/j7"))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "updates": {
+                    "name": "Renamed",
+                    "schedule": "every 10m",
+                    "prompt": "",
+                    "deliver": "local",
+                    "skills": [],
+                    "model": null,
+                    "provider": null,
+                    "base_url": null,
+                    "script": null,
+                    "workdir": null,
+                    "no_agent": false,
+                    "context_from": ["self"],
+                    "monitor_script": null,
+                    "monitor_url": null
+                }
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "j7", "name": "Renamed"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn wire_editor_edit_sends_the_exact_updates_map_and_relists() {
+        let rt = tokio::runtime::Runtime::new().expect("mock-setup runtime");
+        let server = rt.block_on(build_editor_edit_mocks());
+        let (ws_config, credential) = dead_ws_seam();
+        let root = seed_mock_profile("edit", "stored-fallback", &server.uri());
+        let engine = CronEngine::with_config(CronEngineConfig {
+            profiles_dir: Some(root),
+            ws_config,
+            credential,
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        wait_snapshot(&rx, |s| s.rows.is_empty() && s.refresh_seq >= 1, 5_000);
+        engine.open_editor_edit("j7");
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && !e.loading && e.name == "Monitored")
+            },
+            5_000,
+        );
+        // The prefill read the wire job: url-monitor mode + continuity.
+        let editor = editor_of(&snap);
+        assert_eq!(editor.monitor_mode, "url");
+        assert_eq!(editor.monitor_url, "https://c/status");
+        assert!(editor.run_continuity);
+        // Erase the monitor source + rename, save: the PUT rides the exact
+        // map (monitor_url null — the erase; monitor_script null — absent).
+        engine.set_editor_field("monitor_url", "");
+        engine.set_editor_field("name", "Renamed");
+        engine.save_editor();
+        let snap = wait_snapshot(&rx, |s| s.editor.is_none() && s.refresh_seq >= 2, 8_000);
+        assert_eq!(snap.error, "");
+        rt.block_on(server.verify());
+    }
+
+    async fn build_editor_instantiate_mocks() -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_string(r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-3";</script>"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/jobs"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(2)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/blueprints"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "blueprints": [{
+                        "key": "morning-brief", "title": "Morning briefing",
+                        "fields": [{"name": "time", "type": "time", "default": "08:00"}]
+                    }]
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/delivery-targets"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({"targets": []})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        // The instantiate POST: the exact body (full slot map).
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/api/cron/blueprints/instantiate"))
+            .and(wiremock::matchers::header(
+                "authorization",
+                "Bearer spa-tok-3",
+            ))
+            .and(wiremock::matchers::body_json(serde_json::json!({
+                "blueprint": "morning-brief",
+                "values": {"time": "09:30"}
+            })))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({"id": "j-brief", "name": "Morning briefing"}),
+                ),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn wire_blueprint_instantiate_rides_the_exact_endpoint() {
+        let rt = tokio::runtime::Runtime::new().expect("mock-setup runtime");
+        let server = rt.block_on(build_editor_instantiate_mocks());
+        let (ws_config, credential) = dead_ws_seam();
+        let root = seed_mock_profile("inst", "stored-fallback", &server.uri());
+        let engine = CronEngine::with_config(CronEngineConfig {
+            profiles_dir: Some(root),
+            ws_config,
+            credential,
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        wait_snapshot(&rx, |s| s.rows.is_empty() && s.refresh_seq >= 1, 5_000);
+        engine.open_editor_new();
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.is_open && e.blueprint_keys.len() == 1)
+            },
+            5_000,
+        );
+        engine.select_blueprint(Some("morning-brief".to_owned()));
+        engine.set_blueprint_value("time", "09:30");
+        engine.save_editor();
+        let snap = wait_snapshot(&rx, |s| s.editor.is_none() && s.refresh_seq >= 2, 8_000);
+        assert_eq!(snap.error, "");
+        rt.block_on(server.verify());
+    }
+
+    /// The monitor rollback mocks: POST ok, the monitor PUT answers 400,
+    /// the rollback DELETE is expected (mobile
+    /// `monitor update failure rolls back the created job` at wire level).
+    async fn build_monitor_rollback_mocks() -> wiremock::MockServer {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_string(r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-4";</script>"#),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/jobs"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .and(wiremock::matchers::path("/api/cron/delivery-targets"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200).set_body_json(json!({"targets": []})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .and(wiremock::matchers::path("/api/cron/jobs"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({"id": "j-mon", "name": "Watch job"})),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("PUT"))
+            .and(wiremock::matchers::path("/api/cron/jobs/j-mon"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(400).set_body_json(serde_json::json!({
+                    "detail": "monitor_script and monitor_url are mutually exclusive"
+                })),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+        wiremock::Mock::given(wiremock::matchers::method("DELETE"))
+            .and(wiremock::matchers::path("/api/cron/jobs/j-mon"))
+            .respond_with(wiremock::ResponseTemplate::new(204))
+            .expect(1)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    #[test]
+    fn wire_monitor_put_failure_rolls_back_the_create() {
+        let rt = tokio::runtime::Runtime::new().expect("mock-setup runtime");
+        let server = rt.block_on(build_monitor_rollback_mocks());
+        let (ws_config, credential) = dead_ws_seam();
+        let root = seed_mock_profile("rollback", "stored-fallback", &server.uri());
+        let engine = CronEngine::with_config(CronEngineConfig {
+            profiles_dir: Some(root),
+            ws_config,
+            credential,
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        wait_snapshot(&rx, |s| s.rows.is_empty() && s.refresh_seq >= 1, 5_000);
+        engine.open_editor_new();
+        wait_snapshot(&rx, |s| s.editor.as_ref().is_some_and(|e| e.is_open), 5_000);
+        engine.set_editor_field("name", "Watch job");
+        engine.set_editor_field("schedule", "every 10m");
+        engine.set_editor_field("monitor_url", "https://c/status");
+        engine.save_editor();
+        // The PUT failed → the editor STAYS open with the copy; the
+        // rollback DELETE rode the wire; NO re-list (rows stay empty).
+        let snap = wait_snapshot(
+            &rx,
+            |s| {
+                s.editor
+                    .as_ref()
+                    .is_some_and(|e| e.error.contains("mutually exclusive"))
+            },
+            8_000,
+        );
+        assert!(editor_of(&snap).is_open, "a failed save keeps the editor");
+        assert!(!editor_of(&snap).saving);
+        assert!(
+            snap.rows.is_empty(),
+            "the failed save never re-listed: {}",
+            snap.rows.len()
+        );
+        rt.block_on(server.verify());
     }
 }
