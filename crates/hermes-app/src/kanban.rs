@@ -1819,7 +1819,17 @@ impl EngineTask {
         self.sync = SyncStatus::Disconnected;
     }
 
+    /// Every tail-status transition flushes: the chip must not go stale on
+    /// a quiet board (E2.6 live-leg finding). The reconcile keeps its
+    /// own dirty marks (still-listed / fallback paths).
     async fn handle_tail_status(&mut self, status: TailStatus) {
+        // Every transition is user-visible (the sync chip): mark dirty so
+        // the flush carries it. The E2.6 live leg caught the chip going
+        // STALE in real mode — tail statuses arrive with no other engine
+        // work on a quiet board, so Connected/Disconnected never reached
+        // the bridge (the fixture smoke could not see this: its canned
+        // events always forced their own flushes).
+        self.mark_dirty();
         match status {
             TailStatus::Connected => {
                 self.tail_live = true;
@@ -1839,7 +1849,6 @@ impl EngineTask {
                 self.tail_live = false;
                 self.tail_stopped = true;
                 self.sync = SyncStatus::BoardUnavailable;
-                self.mark_dirty();
                 // Mobile reconcileUnavailableBoard: re-read the boards list
                 // over REST. The inline await keeps the serial inbox (the
                 // socket is dead — nothing else can arrive meanwhile); a
