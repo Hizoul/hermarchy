@@ -32,6 +32,9 @@ fn main() {
                 // Card E1.2 sessions:
                 "qml/SessionsScreen.qml",
                 "qml/SessionsSmoke.qml",
+                // Card E1.4 logs:
+                "qml/LogsScreen.qml",
+                "qml/LogsSmoke.qml",
             ]),
     )
     // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /
@@ -43,6 +46,7 @@ fn main() {
         "src/theme.rs",
         "src/chat_bridge.rs",
         "src/sessions_bridge.rs",
+        "src/logs_bridge.rs",
     ])
     .build();
 }

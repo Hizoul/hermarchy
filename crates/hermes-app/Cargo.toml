@@ -36,5 +36,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 # same discipline as hermes-proto's live-gw — never on CI, LAN/loopback only.
 live-e2e = []
 
+# Card E1.4: the logs engine's profile→REST roundtrip tests drive wiremock
+# (already resolved for hermes-proto — same version line).
+[dev-dependencies]
+wiremock = "0.6"
+
 [build-dependencies]
 cxx-qt-build = "=0.10.0"
