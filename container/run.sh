@@ -6,9 +6,11 @@
 #   container/run.sh build    -> cargo build --workspace
 #   container/run.sh clippy   -> cargo clippy --workspace --all-targets -- -D warnings
 #   container/run.sh fmt      -> cargo fmt --all -- --check
-#   container/run.sh selftest -> build hermes-app + run the T2 offscreen smoke
-#                                (forces QT_QPA_PLATFORM=offscreen itself; exit
-#                                code is the smoke verdict)
+#   container/run.sh selftest -> build hermes-app + run the offscreen smoke
+#                                (T6 shell replay; forces QT_QPA_PLATFORM=
+#                                offscreen itself; exit code is the verdict)
+#   container/run.sh smoke    -> card gate scoped to hermes-app: fmt + clippy
+#                                + unit tests + color-literal guard + selftest
 # Anything else runs verbatim inside the image, e.g.
 #   container/run.sh cargo test -p hermes-proto
 #   container/run.sh bash
@@ -23,6 +25,11 @@ case "${1:-bash}" in
   clippy) set -- cargo clippy --workspace --all-targets -- -D warnings ;;
   fmt)    set -- cargo fmt --all -- --check ;;
   selftest) set -- cargo run -q -p hermes-app -- --selftest ;;
+  smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
+       cargo clippy -p hermes-app --all-targets -- -D warnings &&
+       cargo test -p hermes-app &&
+       scripts/check-color-literals.sh &&
+       cargo run -q -p hermes-app -- --selftest" ;;
   bash|sh) : ;;
 esac
 exec podman run --rm -i \
