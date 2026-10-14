@@ -27,8 +27,6 @@ fn main() {
                 // Card T8 chat:
                 "qml/ChatScreen.qml",
                 "qml/ChatSmoke.qml",
-                // Card E1.3 processes panel:
-                "qml/ProcessesPanel.qml",
                 // Card E1.2 sessions:
                 "qml/SessionsScreen.qml",
                 "qml/SessionsSmoke.qml",
