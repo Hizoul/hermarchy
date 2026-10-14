@@ -2955,5 +2955,5 @@ teardown.
 - **Live-leg discipline for this card**: re-list/re-fetch deltas are
   asserted RELATIVELY on cron (every cron REST write broadcasts) and
   exactly-once on kanban (debounced reload); engine-level E2E first,
-  fixture smokes carry the QML wiring (cronsomke 40 / kanbansmoke 58);
+  fixture smokes carry the QML wiring (cronsmoke 40 / kanbansmoke 58);
   see the review handoff for the honest gaps.

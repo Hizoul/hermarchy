@@ -292,10 +292,18 @@ impl ClientTask {
         }
     }
 
+    /// A status transition pairs the TailDebug snapshot with the watch
+    /// send: the snapshot lands FIRST (mutex release happens-before the
+    /// send), so a subscriber that wakes on the change (the engine's
+    /// forwarder, tests' wait_status-then-snapshot) always reads the new
+    /// status already in place — the send-first order let a snapshot read
+    /// land in the unwritten window (full-suite parallel smoke flake).
     fn set_status(&mut self, status: TailStatus) {
+        {
+            let mut dbg = self.debug.lock().unwrap_or_else(|e| e.into_inner());
+            dbg.status = status.label().to_owned();
+        }
         let _ = self.status_tx.send(status);
-        let mut dbg = self.debug.lock().unwrap_or_else(|e| e.into_inner());
-        dbg.status = status.label().to_owned();
     }
 
     fn handle_command(&mut self, cmd: TailCommand) {
