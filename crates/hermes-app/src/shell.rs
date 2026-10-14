@@ -116,6 +116,10 @@ pub mod qobject {
         /// Rail/click path: runs the SAME registry action the keyboard would
         /// (`nav.<screen>`), so mouse and keyboard share one execution path.
         #[qinvokable]
+        // QML method names are case-sensitive and cxx-qt does NOT auto-
+        // camelCase (traced: cxx-qt-gen 0.10 Name rules — no auto_case by
+        // default); the QML side calls this as navTo (NavRail.clicks).
+        #[cxx_name = "navTo"]
         fn nav_to(self: Pin<&mut Self>, index: i32) -> bool;
 
         /// Selftest probe ONLY: which action would this key match right now,

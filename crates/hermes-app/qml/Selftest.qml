@@ -234,6 +234,19 @@ Item {
             driver.expect(driver.hexOf(Theme.colorBackground) === "#eff1f5",
                           "palette-swap goes both directions",
                           driver.hexOf(Theme.colorBackground))
+        },
+        // ── rail-invokable probe: NavRail clicks are the mouse-owned path
+        // the key replay never touches; this pins the QML-visible invokable
+        // name against a silent naming mismatch (see protocol-notes) ──
+        function() {
+            shell.navTo(1)
+            driver.expect(shell.currentScreen === "connect",
+                          "rail invokable navTo executes nav.connect (mouse path)",
+                          shell.currentScreen)
+            shell.navTo(0)
+            driver.expect(shell.currentScreen === "chat",
+                          "rail invokable navTo goes back to chat",
+                          shell.currentScreen)
         }
     ]
 
