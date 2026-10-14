@@ -1370,3 +1370,109 @@ Traced mobile sources (read-only): `data/ws/WsMethods.kt`,
   $ref + strict schemas, unknown/missing/required-marks, wire-key match
   against all-fields samples) cover the six via `typed_methods()` /
   `sample_params()` with no fixture change.
+
+## Sessions screen (E1.2 — decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `ui/sessions/{SessionsScreen.kt,
+SessionsViewModel.kt, SessionsPaging.kt, SessionSearchFormatting.kt,
+SessionAge.kt, SessionLiveStatusReducer.kt, SessionProject.kt,
+AutomationSessionGroup.kt}`, `ui/sessions/components/{SessionCard.kt,
+SessionAgeLabels.kt, SessionsStatsRow.kt}`, `data/local/SessionListCacheStore.kt`,
+`data/ws/SessionLiveStatusSource.kt`, `data/ws/ChangeEvents.kt`, and the
+gateway's own `tui_gateway/methods_session.py` + `tui_gateway/server.py`
+(wire ground truth). One bullet per fact.
+
+- **List source is the WS `session.list` on desktop** (E1.1 typed
+  `SESSION_LIST`); mobile lists via REST `GET api/sessions` with
+  `limit/offset/order="recent"/source/excludeSources/archived`
+  (`SessionsViewModel.loadSessions`, limit 50 = `PAGE_SIZE`, "Matches the
+  desktop sidebar's SIDEBAR_SESSIONS_PAGE_SIZE (50); the backend caps limit
+  at 100"). Gateway WS call shape (`methods_session.py` `session.list`):
+  NO offset key on the contract, default limit 200, rows are
+  `_session_row_summary` of stored sessions most-recent-first (deny-list:
+  `tool` sub-agents + `kanban` dispatcher rows; per-source filtering +
+  tip-merge over-fetch `max(limit*2, 200)` then truncate; NO
+  `live_message_count` in the bulk listing — per-session scan).
+  Recorded DELTA: mobile's REST offset paging is not portable; the
+  SessionsPaging-style `has_more` derives from the page cap instead.
+- **SessionsPaging port** (`SessionsPaging.kt`): `has_more` = a received
+  page filled the requested limit (the list is recent-first and capped, so
+  a fuller window may exist); desktop `load-more` grows the window
+  (50 → 200, the gateway's default ceiling) and REPLACES the rows — the
+  pure math is unit-tested in the engine.
+- **Search is a client-side filter on desktop.** Mobile: server-backed FTS5
+  (`ApiClient.searchSessions`), 300 ms debounce (`SEARCH_DEBOUNCE_MS`),
+  20-per-page offset paging, legacy-backend dedupe by `session_id`
+  (`SessionsViewModel.setSearchQuery` / `requestSearchPage`); search mode =
+  `searchQuery.isNotBlank()` (`SessionsUiState.isSearchMode`). Desktop: every
+  whitespace token of the query must match title OR preview (case-
+  insensitive substring); rows keep gateway order; instant, no debounce.
+  Delta recorded: the FTS endpoint and its paging are not ported (the WS
+  contract's only server filter is the exact-title lookup).
+- **Desktop drops (recorded, not silent)** — mobile UI elements beyond the
+  card's row subset: Conversations/Automations section tabs
+  (`HistorySection`), source filter chips, project chips + group-by-project
+  (needs `cwd`/`git_repo_root`/ProjectInfo — absent from the WS row,
+  `additionalProperties: false`; `SessionProject.kt` not portable), pinned
+  section, bulk selection + delete, rename/archive/pin/delete per-row menus,
+  empty-session cleanup badge/dialog (#787), prune dialog (#785/#786 class),
+  stats row (`SessionsStatsRow`), skeleton shimmer (`SkeletonListState` →
+  desktop uses the T7 LoadingState), toast copy, and the REST cache store
+  (`SessionListCacheStore.kt` is a SharedPreferences page cache — the
+  desktop's offline fallback is the T9 `sessions` registry table instead;
+  gateway list remains authoritative).
+- **Display-title fallback port** (`SessionsScreen.displayTitle` chain,
+  REST-only links dropped): `title` if non-blank → else `preview` capped at
+  80 chars → "Untitled" (`history_untitled` copy). Preview renders
+  whitespace-flattened, never when it equals the title (mobile SessionCard
+  `WhitespaceRun` rule).
+- **Live status = snapshot-only on desktop.** Mobile arms: a WS-event
+  reducer + snapshot polls on ONE shared connection (`SessionLiveStatusReduce
+  r.kt`, keyed by STORED id with a runtime→stored map). Desktop delta: the
+  gateway routes session-scoped event frames to the OWNING session's
+  transport (`server.py write_json` — event frames with a session_id go to
+  that session's transport; only session-less global broadcasts fan to every
+  `register_live_transport` peer) — the sessions engine's own second
+  connection receives global events (`sessions.changed` etc.) but NOT other
+  sessions' turn events, so the event arm cannot port; the reducer port is
+  the `apply_snapshot` arm: decode `session.active_list`, rows whose
+  `status` is `working` → WORKING and `waiting` → WAITING (idle/starting/
+  unknown → no chip), keyed by `session_key` = stored id
+  (`SessionLiveStatusSource.kt` decoder), replacing the map wholesale like
+  mobile `applySnapshot`.
+- **Live-status polling cadence (mobile parity)**: backstop poll every
+  30 000 ms while connected (`LIVE_STATUS_POLL_INTERVAL_MS`,
+  `SessionsViewModel.kt:336` — desktop: connected-only, no visibility gate;
+  no Android lifecycle on desktop), an immediate snapshot on CONNECTED
+  (connected→clear/rehydrate parity of the tracking loops), and on every
+  `sessions.changed` push (mobile `ChangeEventHub` filter
+  `ChangeEvents.SESSIONS = "sessions.changed"`; snapshot + silent list
+  refresh — no spinner, no filter reset, issue #784 trace).
+- **Age rendering** (`SessionAge.kt` + `SessionAgeLabels.kt`): buckets
+  <60 s "now", <60 min `%dm`, <24 h `%dh`, <7 d `%dd`, else calendar date
+  (same-year `MMMd`, else full year). Mobile source = `last_active` > 0
+  else `started_at` (`SessionInfo.activityEpochSeconds`) — `last_active` is
+  REST-only, so the WS row ports with `started_at` alone (recorded).
+  Re-renders on a 60 s tick (`AGE_TICK_MS = 60_000`, `SessionsScreen.kt:140`);
+  desktop ticks through a pure engine op so the engine stays the single
+  truth.
+- **Source label map** (`SessionCard.kt sourceLabel`): null/"→ Unknown;
+  telegram/tg→Telegram; web/dashboard/webui→Web; api/rest/api_server→API;
+  cli/terminal→CLI; tui→TUI; desktop→Desktop; acp→ACP; cron→Cron;
+  bot_room→Bot room; else title-cased with spaces. Mobile shows an icon;
+  desktop renders the label text (icon set not ported).
+- **Open → chat handoff: QML calls the Chat bridge's EXISTING resume
+  invokable** (`Chat.openSession`, chat_bridge.rs) — mobile's
+  `NavigationController.openChatSession(session.id)` reuses one wire; the
+  desktop does NOT mint a second sessions-side resume path. The row id the
+  WS list carries is the stored session id (the chat resume key).
+- **Screen-table growth (SCREENS 2→3)**: `sessions` sits between chat and
+  connect (`Ctrl+1/2/3`); the search-focus combo (mobile-parity affordance)
+  is the `sessions.focus_search` registry entry, `Ctrl+F`,
+  `Screen("sessions")`-scoped, following `chat.focus_composer` (composer/
+  search focus seq + signal pattern from T6/T8).
+- **Fixtures**: `--sessionsmoke` mirrors T8's ChatSmoke discipline — a
+  canned in-memory fixture (rows + `sessions.changed` push + active-list
+  snapshot) inside the engine; SessionSmoke.qml drives search/open through
+  bridge invokables and asserts parallel-array bridge state; the store stays
+  None (hermetic — sockets off, config-dir untouched).
