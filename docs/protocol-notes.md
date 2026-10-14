@@ -2201,3 +2201,46 @@ E2.3's card; deltas recorded at the end. One bullet per fact.
   pattern. Wire-path (EXACT REST paths+methods + re-list-after-action)
   coverage lives in the engine's wiremock #[test]s, wire-shape tests stay
   under hermes-proto (E1.4 discipline).
+
+### Execute-time facts (E2.2 implementation, 2026-10-14)
+
+- **Activation rebuilds BOTH transports** (chat per-activate parity): every
+  `activate("")` re-opens the profile store, re-mints the SPA token into a
+  fresh RestClient and spawns a fresh WsClient generation (tagged; replaced
+  forwarders die with their generation). Delta vs logs (its same-profile
+  no-op holds a static token forever): the cron REST credential RECOVERS on
+  a page revisit after a stale session, the same way chat's re-activate
+  `connect()` re-acquires.
+- **`op_action` hoists the rest borrow** like `op_refresh`: the E2.1
+  RestClient borrow ends before any state application (the result is owned
+  once the call resolves) — re-listing after a completed action borrows
+  the mutated task state again.
+- **The credential seam (tests)**: a cron `CronEngineConfig` carries the
+  chat/sessions `ws_config`+`credential` pair — BOTH set → the ws side
+  uses the seam while the REST side STILL builds from the profile store
+  (unlike sessions' test_seam, which skips the store wholesale: cron's
+  REST list needs the secrets). The wiremock tests use an
+  instantly-failing credential + a dead ws endpoint so acquire makes NO
+  network call — the mocks count ONLY the REST traffic.
+- **Engine runtime rule re-confirmed**: with_config spawns the task via
+  the runtime HANDLE (`rt.spawn`) — plain `#[test]` threads have no tokio
+  context (the naive `tokio::spawn` panics; the sessions/logs note again),
+  and #[tokio::test] contexts are illegal next to an engine-owned runtime.
+- **The silent-leg smoke drives pushes deterministically**: the fixture's
+  StartFixture canned push (~100 ms) plus a fixture-only
+  `debugPushChanged` invokable (the shell debugMatchAction precedent)
+  stand in for a second global broadcast; the fixture tests consume the
+  START push first (`refreshSeq >= 2`) so the later quiet-window asserts
+  cannot race a late push.
+- **clippy**: the formatter port needed the edition-2024 let-chain for the
+  shortcut table (`&& let Ok(step) = …parse` — collapsible_if) and no
+  `let _ =` on spawned tasks (let_underscore_future — sessions parity);
+  `trim().split_whitespace()` is rejected by clippy outright
+  (trim_split_whitespace — split_whitespace already trims).
+- **Smoke gate grew `cronsmoke`** (`container/run.sh cronsmoke`; inside
+  `smoke` after logssmoke): 20 checks — every display chain from the
+  canned rows (object display / legacy spellings / humanized cron /
+  sentinel run copies / fire cue / action gates), pause+resume+trigger
+  re-lists, the confirm-gated delete cycle (arm → cancel keeps → confirm
+  removes, no-target confirm no-op), the failed-action rows-kept+
+  actionError leg, and the silent `cron.changed` re-list.
