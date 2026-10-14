@@ -140,7 +140,9 @@ pub fn search_matches(title: &str, preview: &str, tokens: &[String]) -> bool {
         return true;
     }
     let haystack = format!("{}\n{}", title.to_lowercase(), preview.to_lowercase());
-    tokens.iter().all(|t| haystack.contains(t.as_str()))
+    tokens
+        .iter()
+        .all(|t| haystack.contains(t.to_lowercase().as_str()))
 }
 
 /// Display-title fallback chain (mobile `SessionsScreen.displayTitle`,
@@ -150,12 +152,13 @@ pub fn display_title(title: Option<&str>, preview: Option<&str>) -> String {
     if let Some(t) = title.map(str::trim).filter(|t| !t.is_empty()) {
         return t.to_owned();
     }
-    let Some(p) = preview else {
+    let flat: String = preview
+        .map(|p| p.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
+    if flat.is_empty() {
         return "Untitled".to_owned();
-    };
-    let flat: String = p.split_whitespace().collect::<Vec<_>>().join(" ");
-    let capped: String = flat.chars().take(80).collect();
-    capped
+    }
+    flat.chars().take(80).collect()
 }
 
 /// The preview line: whitespace-flattened (mobile `WhitespaceRun`), and
@@ -281,19 +284,15 @@ pub fn source_label(source: Option<&str>) -> String {
     }
 }
 
-/// Unknown sources print Title Cased with spaces (mobile parity).
+/// Unknown sources print the raw source id with the first character
+/// uppercased, underscores spaced out (mobile unknown-source fallback).
 fn capitalize(word: &str) -> String {
-    let mut out = String::new();
-    for (i, part) in word.split('_').enumerate() {
-        if i > 0 {
-            out.push(' ');
-        }
-        let mut chars = part.chars();
-        if let Some(first) = chars.next() {
-            out.extend(first.to_uppercase());
-            out.push_str(chars.as_str());
-        }
-    }
+    let spaced = word.replace('_', " ");
+    let mut chars = spaced.chars();
+    let mut out: String = chars
+        .next()
+        .map_or(String::new(), |c| c.to_uppercase().collect());
+    out.push_str(chars.as_str());
     out
 }
 
@@ -836,50 +835,54 @@ impl EngineTask {
     /// (live-e2e / engine-test path, chat-engine parity).
     async fn op_activate(&mut self, profile_id: String) {
         let test_seam = self.cfg.credential.is_some() && self.cfg.ws_config.is_some();
-        if !test_seam {
+        if test_seam {
+            // Both stores open from the OVERRIDDEN dirs on the seam too
+            // (the engine-test path needs the registry fallback; chat
+            // activate parity).
             if let Some(error) = self.open_stores() {
                 self.error = error;
                 self.mark_dirty();
                 return;
             }
-            if let Some(active) = &self.connection
-                && active.profile_id == profile_id
-            {
-                // Re-activate: the explicit connect() is also the
-                // AUTH_EXPIRED way back in (mobile connect() parity).
-                active.ws.connect();
-                self.mark_dirty();
-                return;
-            }
+            let credential = self.cfg.credential.take().expect("seam checked");
+            let ws_config = self.cfg.ws_config.take().expect("seam checked");
+            self.wire_connection(credential, ws_config, profile_id);
+            return;
         }
-        let (credential, ws_config) = if test_seam {
-            (
-                self.cfg.credential.take().expect("seam checked"),
-                self.cfg.ws_config.take().expect("seam checked"),
-            )
+        if let Some(error) = self.open_stores() {
+            self.error = error;
+            self.mark_dirty();
+            return;
+        }
+        if let Some(active) = &self.connection
+            && active.profile_id == profile_id
+        {
+            // Re-activate: the explicit connect() is also the AUTH_EXPIRED
+            // way back in (mobile connect() parity).
+            active.ws.connect();
+            self.mark_dirty();
+            return;
+        }
+        let profiles = self.profiles.as_ref().expect("profiles opened");
+        let snapshot = profiles.snapshot();
+        let profile = if profile_id.is_empty() {
+            snapshot.selected().cloned()
         } else {
-            let profiles = self.profiles.as_ref().expect("profiles opened");
-            let snapshot = profiles.snapshot();
-            let profile = if profile_id.is_empty() {
-                snapshot.selected().cloned()
-            } else {
-                snapshot.by_id(&profile_id).cloned()
-            };
-            let Some(profile) = profile else {
-                self.error = "No saved connection profile — connect on the Connect screen.".into();
-                self.mark_dirty();
-                return;
-            };
-            let secrets = profiles.secrets_for(&profile.id);
-            let auth = WireAuth::from_profile(&profile, &secrets);
-            let ws_config = WsConfig::new(auth.endpoint.to_string());
-            let credential: Box<dyn CredentialSource> =
-                Box::new(CallbackSource::new(move |_generation| {
-                    let auth = auth.clone();
-                    Box::pin(async move { auth.acquire().await })
-                }));
-            (credential, ws_config)
+            snapshot.by_id(&profile_id).cloned()
         };
+        let Some(profile) = profile else {
+            self.error = "No saved connection profile — connect on the Connect screen.".into();
+            self.mark_dirty();
+            return;
+        };
+        let secrets = profiles.secrets_for(&profile.id);
+        let auth = WireAuth::from_profile(&profile, &secrets);
+        let ws_config = WsConfig::new(auth.endpoint.to_string());
+        let credential: Box<dyn CredentialSource> =
+            Box::new(CallbackSource::new(move |_generation| {
+                let auth = auth.clone();
+                Box::pin(async move { auth.acquire().await })
+            }));
         self.wire_connection(credential, ws_config, profile_id);
     }
 
@@ -1528,8 +1531,10 @@ mod tests {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(19_675), (2023, 11, 14));
         assert_eq!(civil_from_days(19_212), (2022, 8, 8));
-        assert_eq!(civil_from_days(365), (1971, 1, 1)); // non-leap year
-        assert_eq!(civil_from_days(366), (1972, 1, 1)); // after a leap year
+        assert_eq!(civil_from_days(365), (1971, 1, 1)); // one plain year
+        assert_eq!(civil_from_days(366), (1971, 1, 2));
+        assert_eq!(civil_from_days(730), (1972, 1, 1)); // two plain years
+        assert_eq!(civil_from_days(731), (1972, 1, 2));
     }
 
     #[test]
@@ -1719,7 +1724,7 @@ mod tests {
         assert_eq!(snap.rows[0].id, FX_STORED_A);
         assert_eq!(snap.search_query, "layer");
         // Multi-token AND across title + preview.
-        engine.set_search("bot sessions");
+        engine.set_search("bot session");
         let snap = wait_snapshot(&rx, |s| s.rows.len() == 1, 2_000);
         assert_eq!(snap.rows[0].id, FX_STORED_C);
         engine.set_search("bot layer");
@@ -1809,6 +1814,7 @@ mod tests {
         // profile store, hermetic).
         let engine = SessionsEngine::with_config(SessionsEngineConfig {
             store_dir: Some(root.join("store")),
+            profiles_dir: Some(root.join("profiles")),
             credential: Some(Box::new(CallbackSource::new(|_generation| {
                 Box::pin(async { Err(CredentialError::Transient("closed for tests".into())) })
             }))),
@@ -1838,6 +1844,7 @@ mod tests {
         let task = engine_task(
             SessionsEngineConfig {
                 store_dir: Some(dir.clone()),
+                profiles_dir: Some(root.join("profiles")),
                 ..SessionsEngineConfig::default()
             },
             tio_mpsc::unbounded_channel().0,

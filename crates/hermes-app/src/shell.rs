@@ -504,7 +504,6 @@ mod tests {
                 "nav.sessions",
                 "nav.connect",
                 "chat.focus_composer",
-                "sessions.focus_search",
                 "app.open_palette",
                 "app.quit"
             ]

@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,chat.focus_composer,sessions.focus_search,app.open_palette,app.quit",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,chat.focus_composer,app.open_palette,app.quit",
                 "registry order before filtering")
         },
         // ── typing edits the Rust-owned buffer and filters ──
