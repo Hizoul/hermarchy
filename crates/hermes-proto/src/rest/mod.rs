@@ -214,6 +214,51 @@ impl ProbeResult {
     }
 }
 
+/// Server-side log filters for `GET api/logs` (mobile `LogsFilters`,
+/// `ui/logs/LogsViewModel.kt`): they mirror the desktop dashboard's own
+/// LogsPage (`file=&lines=&level=&component=`). Defaults are the mobile
+/// defaults; ALL four pairs ride every call — default values are values,
+/// never omissions (mobile Retrofit default-args parity).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogFilters {
+    pub file: String,
+    pub level: String,
+    pub component: String,
+    /// Requested tail length (mobile: Int).
+    pub lines: i64,
+}
+
+impl Default for LogFilters {
+    fn default() -> Self {
+        Self {
+            file: "agent".to_owned(),
+            level: "ALL".to_owned(),
+            component: "all".to_owned(),
+            lines: 100,
+        }
+    }
+}
+
+/// `GET api/logs` response (mobile `data/model/LogResponse.kt`): the
+/// dashboard has TWO documented spellings for the same payload, `lines` and
+/// `logs` — either may be absent, so the read is tolerant (E1.4 rule).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default)]
+pub struct LogResponse {
+    pub lines: Option<Vec<String>>,
+    pub logs: Option<Vec<String>>,
+}
+
+impl LogResponse {
+    /// The mobile VM's view list: `lines ?: logs ?: emptyList()`.
+    pub fn lines_view(&self) -> Vec<String> {
+        self.lines
+            .clone()
+            .or_else(|| self.logs.clone())
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Serialize)]
 struct PasswordLoginBody {
     provider: String,
@@ -368,6 +413,18 @@ impl RestClient {
             .map_err(|e| RestError::Endpoint {
                 message: e.to_string(),
             })?;
+        self.execute_url(client, method, url, body).await
+    }
+
+    /// Execute against a PRE-BUILT URL (query pairs included) — the
+    /// `ServerEndpoint` base-path rule already applied by the caller.
+    async fn execute_url(
+        &self,
+        client: &reqwest::Client,
+        method: reqwest::Method,
+        url: url::Url,
+        body: Option<serde_json::Value>,
+    ) -> Result<reqwest::Response, RestError> {
         let req = client.request(method, url);
         let req = self.stamp_auth(req);
         let req = match body {
@@ -385,6 +442,31 @@ impl RestClient {
     pub async fn get_json<T: DeserializeOwned>(&self, path: &str) -> Result<T, RestError> {
         let response = self
             .execute(&self.http, reqwest::Method::GET, path, None)
+            .await?;
+        finish_json(response).await
+    }
+
+    /// The dashboard logs tail (mobile `HermesApiService.getLogs`, card
+    /// E1.4): `GET api/logs` with the file/lines/level/component filters —
+    /// all four pairs sent, default values included. Decode is the
+    /// tolerant `LogResponse` (either spelling, empty when absent).
+    pub async fn get_logs(&self, filters: &LogFilters) -> Result<LogResponse, RestError> {
+        let mut url = self
+            .endpoint
+            .resolve("api/logs")
+            .map_err(|e| RestError::Endpoint {
+                message: e.to_string(),
+            })?;
+        {
+            // url-crate pair encoding: values must never travel raw.
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("file", filters.file.as_str());
+            pairs.append_pair("lines", filters.lines.to_string().as_str());
+            pairs.append_pair("level", filters.level.as_str());
+            pairs.append_pair("component", filters.component.as_str());
+        }
+        let response = self
+            .execute_url(&self.http, reqwest::Method::GET, url, None)
             .await?;
         finish_json(response).await
     }

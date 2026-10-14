@@ -3,11 +3,13 @@
 //! and the explicit stale-token recovery. Example tokens/usernames only —
 //! no secrets in fixtures (AGENTS.md security posture).
 
-use hermes_proto::rest::{AuthMode, Gate, RestClient, RestError, ServerEndpoint};
+use hermes_proto::rest::{
+    AuthMode, Gate, LogFilters, LogResponse, RestClient, RestError, ServerEndpoint,
+};
 use serde_json::{Value, json};
 use wiremock::{
     Mock, MockServer, Request, ResponseTemplate,
-    matchers::{body_json, header, method, path},
+    matchers::{body_json, header, method, path, query_param},
 };
 
 fn client_at(uri: &str, mode: AuthMode) -> RestClient {
@@ -487,4 +489,186 @@ async fn refresh_spa_token_fails_typed_when_token_absent() {
     );
     let err = client.refresh_spa_token().await.expect_err("no token");
     assert!(matches!(err, RestError::Decode { .. }), "got {err}");
+}
+
+// ── E1.4: GET api/logs (mobile HermesApiService.getLogs) ────────────────────
+
+#[tokio::test]
+async fn get_logs_token_mode_sends_all_four_defaults_and_decodes_lines() {
+    let server = MockServer::start().await;
+    // Default filters ride verbatim; cookie auth never coexists with the
+    // Bearer stamp (mode rule — mobile issue #470).
+    Mock::given(method("GET"))
+        .and(path("/api/logs"))
+        .and(query_param("file", "agent"))
+        .and(query_param("lines", "100"))
+        .and(query_param("level", "ALL"))
+        .and(query_param("component", "all"))
+        .and(header("authorization", "Bearer tok-1"))
+        .and(absent_header("cookie"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "lines": ["INFO booted", "ERROR turn failed"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".to_owned(),
+        },
+    );
+    let response = client.get_logs(&LogFilters::default()).await.expect("logs");
+    assert_eq!(
+        response.lines_view(),
+        vec!["INFO booted".to_owned(), "ERROR turn failed".to_owned()]
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_logs_changed_filters_change_the_query_and_cookie_mode_uses_logs_spelling() {
+    let server = MockServer::start().await;
+    // Token mode with non-default filters: every changed value must ride.
+    Mock::given(method("GET"))
+        .and(path("/api/logs"))
+        .and(query_param("file", "gateway"))
+        .and(query_param("lines", "200"))
+        .and(query_param("level", "ERROR"))
+        .and(query_param("component", "gateway"))
+        .and(header("authorization", "Bearer tok-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            // the second documented spelling
+            "logs": ["ERROR gateway transport"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".to_owned(),
+        },
+    );
+    let filters = LogFilters {
+        file: "gateway".to_owned(),
+        level: "ERROR".to_owned(),
+        component: "gateway".to_owned(),
+        lines: 200,
+    };
+    let response = client.get_logs(&filters).await.expect("logs");
+    assert_eq!(
+        response.lines_view(),
+        vec!["ERROR gateway transport".to_owned()]
+    );
+    assert_eq!(
+        response.lines, None,
+        "the un-sent spelling stays absent on the model"
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_logs_basic_mode_replays_the_session_cookie_without_authorization() {
+    let server = MockServer::start().await;
+    // Gated (cookie) mode: the session cookie is the credential; an
+    // Authorization header would 401 the request (mobile issue #470).
+    Mock::given(method("GET"))
+        .and(path("/api/logs"))
+        .and(query_param("file", "agent"))
+        .and(query_param("lines", "100"))
+        .and(query_param("level", "ALL"))
+        .and(query_param("component", "all"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "logs": ["INFO agent tick"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".to_owned(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let response = client.get_logs(&LogFilters::default()).await.expect("logs");
+    assert_eq!(response.lines_view(), vec!["INFO agent tick".to_owned()]);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_logs_tolerates_absent_or_both_absent_spellings() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/logs"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".to_owned(),
+        },
+    );
+    let got = client.get_logs(&LogFilters::default()).await.expect("logs");
+    assert!(got.lines_view().is_empty(), "neither spelling → empty view");
+    assert_eq!(got, LogResponse::default(), "both spellings absent");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_logs_401_is_typed_auth_expired_and_never_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/logs"))
+        .and(header("authorization", "Bearer stale-tok"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "session token expired"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "stale-tok".to_owned(),
+        },
+    );
+    let err = client
+        .get_logs(&LogFilters::default())
+        .await
+        .expect_err("401 must fail");
+    match err {
+        RestError::AuthExpired { ref message } => {
+            assert!(message.contains("session token expired"))
+        }
+        other => panic!("expected AuthExpired, got {other:?}"),
+    }
+    // Exactly one request went out — no in-client retry (T4/E1.4 policy).
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn log_filters_defaults_match_the_mobile_view_model() {
+    let filters = LogFilters::default();
+    assert_eq!(filters.file, "agent");
+    assert_eq!(filters.lines, 100);
+    assert_eq!(filters.level, "ALL");
+    assert_eq!(filters.component, "all");
+    // A response with BOTH spellings prefers `lines` (mobile `?:` order).
+    let both = LogResponse {
+        lines: Some(vec!["from-lines".to_owned()]),
+        logs: Some(vec!["from-logs".to_owned()]),
+    };
+    assert_eq!(both.lines_view(), vec!["from-lines".to_owned()]);
 }

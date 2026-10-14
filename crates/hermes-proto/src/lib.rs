@@ -28,8 +28,8 @@ pub use methods::{
 };
 pub use params::DESKTOP_SESSION_SOURCE;
 pub use rest::{
-    AuthMode, AuthProvider, EndpointError, Gate, ProbeResult, RestClient, RestClientBuilder,
-    RestError, ServerEndpoint, StatusInfo,
+    AuthMode, AuthProvider, EndpointError, Gate, LogFilters, LogResponse, ProbeResult, RestClient,
+    RestClientBuilder, RestError, ServerEndpoint, StatusInfo,
 };
 pub use ws::{
     ConnectionStatus, CredentialSource, RpcCallError, StaticTokenSource, TicketSource, WsClient,
