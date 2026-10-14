@@ -2244,3 +2244,229 @@ E2.3's card; deltas recorded at the end. One bullet per fact.
   re-lists, the confirm-gated delete cycle (arm → cancel keeps → confirm
   removes, no-target confirm no-op), the failed-action rows-kept+
   actionError leg, and the silent `cron.changed` re-list.
+
+## Cron editor (E2.3 — decisions before code, 2026-10-14)
+
+Traced mobile sources (read-only): `ui/cron/CronJobsViewModel.kt`
+(`CronJobEditorState` 47-95, `openNewJobDialog` 281-293, `loadEditorBlueprints`
+295-320, `loadDeliveryTargets` 322-335, `openEditJobDialog` 337-406,
+`closeEditor` 408-410, `selectBlueprint` 412-427, `updateBlueprintValue`
+429-442, `updateEditorField` 444-456 + `applyFieldChange` 609-642,
+`saveEditor` 458-526, `createNewJobWithMonitor` 532-581, `extractScheduleString`
+594-601, `parseLines` 603-608, `toggleRunContinuity` 644-654,
+`toggleNoAgent` 656-672, `setMonitorMode` 674-691, `editorMonitorUpdates`
+693-702), `ui/cron/CronJobsScreen.kt` (`CronJobEditorDialog` 379-692 incl.
+`hasChanges` 391-396 + discard confirm 405-412/670-691,
+`MonitorModeSection` 694-756, `BlueprintStartFromDropdown` 782-833,
+`BlueprintSlotField` 835-890, `DeliverField` 892-952, and the create
+affordances — header icon-button 103 + empty-state action 129),
+`data/model/CronJobRequests.kt`, `data/model/CronBlueprint.kt`,
+`data/model/CronJob.kt`, `ui/cron/CronJobsViewModelTest.kt`, and
+`res/values/strings.xml` (`cron_edit_*` 1281-1316, `cron_discard_*`
+1315-1316). One bullet per fact; the E2.2 card's recorded deltas for the
+editor (empty-state create affordance, row Edit, RunDetailsDialog) are
+resolved here where the card ports them.
+
+### Editor state + field semantics (mobile `CronJobEditorState`)
+
+- State fields (47-95): `isOpen/isNew/jobId/isLoading/isSaving/toastMessage`,
+  the string form fields `name, schedule, prompt, deliver(def "local"),
+  skills(text, one skill per line), model, provider, base_url, script,
+  workdir`, `enabled (def true)`, `no_agent (def false)`, `runContinuity
+  (def false)`, `monitorMode "off"|"script"|"url"` + `monitor_script` +
+  `monitor_url`, then the blueprint path `blueprints, deliveryTargets,
+  selectedBlueprintKey, blueprintValues`. Desktop mirror `CronEditorState`;
+  `enabled` carries NO form control and NO wire key (two traced facts:
+  the mobile dialog renders no enabled toggle — grep of the editor form —
+  and neither `CreateCronJobRequest` nor the PUT updates map ever carries
+  `enabled`; the field is state-only, engine-carried for parity).
+- Delivery options (85-94, ported verbatim): `origin` FIRST, then the
+  delivery targets' ids in the targets order, then `local` appended
+  ONLY when no target id is `local`. Display names (mobile
+  `DeliverField.displayNames` 909-910): target `name` (blank → its id),
+  plus the fixed `"origin"` → `"origin"`; an id with no target entry
+  (e.g. `local` when the targets endpoint lacked it) displays raw.
+- Delivery targets come from `GET api/cron/delivery-targets`
+  (`loadDeliveryTargets`, called on EVERY editor open — new 292 AND edit
+  405). Failure is SILENT (322-335): the picker falls back to origin/local
+  and the editor keeps working. This card lands the endpoint on the REST
+  client (the E2.1 recorded delta resolves here — one GET + the
+  `DeliveryTarget{id, name, home_target_set, home_env_var}` model port).
+- Blueprints come from `GET api/cron/blueprints` on NEW opens ONLY
+  (`openNewJobDialog` 291); an edit-open never loads them (picker hidden —
+  483 `state.isNew && state.blueprints.isNotEmpty()`). Blueprint failure
+  surfaces editor copy `Failed to load blueprints: <err>` (309-317) while
+  the editor stays open with an empty catalog.
+- Edit-open prefill (`openEditJobDialog` 337-406): open with
+  `isLoading=true` then `GET api/cron/jobs/{id}`; on success populate —
+  `name`, `schedule = extractScheduleString(job)` (594-601: primitive →
+  its content; object → `["value"]` content first, FALLBACK
+  `job.scheduleText` = `["display"]` → `schedule_display` → ""; else
+  `scheduleText`), `prompt ?: ""`, `deliver ?: "local"`, skills joined "\n"
+  (the `parseLines` inverse — `joinToString("\n")`), `model/provider/
+  base_url/script/workdir orEmpty`, `enabled ?: true`, `no_agent ?: false`,
+  `runContinuity = context_from?.contains("self")`, monitor mode —
+  `monitor_script` non-blank → "script", else `monitor_url` non-blank →
+  "url", else "off" (378-382) — and both monitor source fields verbatim.
+  Failure (390-403): the editor STAYS OPEN showing only the title + job id
+  + copy `Failed to load job: <err>` — no save affordance race (the form
+  fields stay blank; save would PUT an empty schedule → the backend owns
+  the rejection; traced as-is).
+- Field changes (`applyFieldChange` 609-642): the named string fields map
+  1:1; `run_continuity` parses a boolean from the string; the monitor pair
+  enforce exclusivity as FIELD BEHAVIOUR — entering a non-blank
+  `monitor_script` clears `monitor_url`, and vice versa (637-639) (the
+  backend invariant `monitor_script XOR monitor_url` mirrored client-side).
+- `setMonitorMode` (674-691): `"script"` keeps `monitor_script` and clears
+  `monitor_url`; `"url"` keeps `monitor_url` clears `monitor_script`;
+  `"off"` clears BOTH. Mode switches never keep the other source.
+- `toggleNoAgent` (656-672): flipping no_agent ON (old false) clears the
+  whole monitor section (`monitorMode→"off"`, both sources) — the backend
+  rejects monitor + no_agent together (`cron/jobs.py
+  _validate_job_mode_invariants`); flipping OFF leaves it alone.
+- The form (mobile editor 498-661): in blueprint mode (412-427
+  `selectedBlueprint != null`) ONLY the blueprint's typed slots render —
+  `BlueprintSlotField`: the slot named `deliver` renders the DELIVERY
+  picker; `type == "enum" | "weekdays"` renders an options dropdown;
+  anything else a single-line text field with placeholder `HH:MM` when
+  `type == "time"` and the field's `help` as supporting text (863-888).
+  Blueprint slot values seed from `selectBlueprint` — every field's
+  `defaultText` = `(default as? JsonPrimitive)?.content ?: ""` (Kotlin
+  `CronBlueprintField.defaultText`: a JSON primitive's STRING CONTENT — a
+  numeric default `3` yields `"3"`, `true` yields `"true"`, non-primitive
+  JSON yields "") — and `updateBlueprintValue(name, value)` edits one
+  slot. Blank mode renders the full field list: name, schedule
+  (placeholder "e.g. 0 9 * * * or every 2h"), prompt (monospace,
+  multi-line), delivery, skills ("One per line"), model, provider,
+  base URL, script, work directory, the no-agent checkbox ("No agent
+  (script-only)"), the run-continuity checkbox + hint, and the monitor
+  section.
+- Run continuity (627-649, 67-70): the checkbox injects the job's own
+  previous output into each run via `context_from:["self"]` (backend cron
+  self-continuity, recurring jobs). Wire rules differ per verb: CREATE
+  sends `context_from: ["self"]` when on, omits the key when off (mobile
+  default-null semantics); PUT ALWAYS sends it — `["self"]` on, explicit
+  `null` off (clears).
+- Monitor fields on CREATE (mobile doc, `CronJobRequests.kt` 21-24 + VM
+  532-581): the backend REST create model DROPS them silently → mobile
+  POSTs, then applies `monitor_script`/`monitor_url` (the non-blank
+  fields, TRIMMED — `editorMonitorUpdates` 693-702) via a follow-up
+  `PUT updates` of the created id; if that PUT fails the just-created job
+  is DELETED (rollback — "a half-configured job is worse than no job") and
+  the PUT error surfaces. No monitor fields → no follow-up PUT.
+
+### Save dispatch + validation (mobile `saveEditor` 458-526)
+
+- The single traced VALIDATION gate (459-463): when no blueprint is
+  selected (`selectedBlueprintKey == null`) and `schedule` is blank →
+  copy "Schedule is required", NO network call, the editor stays open.
+  Blueprint mode is EXEMPT (the backend renders prompt+schedule from the
+  filled values). There is no other client validation (no url/schedule
+  syntax checks).
+- Dispatch: `isNew && selectedBlueprintKey != null` → `POST
+  api/cron/blueprints/instantiate` `{"blueprint": <key>, "values": <the
+  FULL slot map>}` (every field's current value, seeded defaults included
+  — the mobile test asserts exactly the seeded map); `isNew` → create
+  (below); else `PUT api/cron/jobs/{id}` with `{"updates": {...}}`.
+- The PUT updates map (481-499, EXACT key set): `name` ONLY when
+  non-empty; `schedule`, `prompt`, `deliver` ALWAYS (even empty strings);
+  `skills` ALWAYS the parsed line array (blank → `[]`); `model`,
+  `provider`, `base_url`, `script`, `workdir` — blank → explicit `null`
+  (clears the backend field); `no_agent` ALWAYS the boolean;
+  `context_from` `["self"]` when continuity else null;
+  `monitor_script`/`monitor_url` — blank → null (Kotlin comment: "empty
+  string or null both mean clear the field"). The `enabled` toggle is NOT
+  part of this editor surface (see the state bullet).
+- The CREATE body (542-563 `CreateCronJobRequest` with mobile kotlinx
+  `encodeDefaults = false`): `schedule` ALWAYS; `name`/`prompt` omitted
+  when empty (default `""`); `deliver` omitted when equal to the default
+  `"local"`; `skills` ALWAYS the parsed array (an empty array is
+  non-default on mobile and rides the wire); `model/provider/base_url/
+  script/workdir` omitted when blank; `no_agent` omitted unless `true`;
+  `context_from` `["self"]` when continuity on; `repeat` never set by
+  the mobile editor; monitor pair omitted unless non-blank. Desktop
+  `CreateCronJobRequest` (proto E2.1) mirrors this by deciding
+  `Option::Some/None` per field at save time (the proto's skip
+  predicates handle `no_agent`).
+- Outcome (507-524): SUCCESS → close the editor AND `loadCronJobs(
+  forceRefresh = true)` (desktop: close + the E2.2 re-list op — one
+  REST GET, no parallel writer, locked decision 2); FAILURE → `isSaving =
+  false`, copy `Failed to save: <err>`, the editor STAYS OPEN, the row
+  list is untouched (fails keep the prior list — locked decision 2).
+- `hasChanges` + discard confirm (391-412, 670-691): the dialog's
+  close/back asks "Discard changes?" / "You have unsaved changes. Discard
+  them?" (Cancel/Discard) ONLY when `hasChanges && !isNew` — new jobs
+  close without confirmation; a NEW job WITH changes also closes
+  directly. `hasChanges` = any of `name/schedule/prompt/skills/
+  monitor_script/monitor_url` non-empty OR `monitorMode != "off"` — an
+  EDIT of a job with any prefilled field therefore always "has changes"
+  and always asks (mobile quirk, ported verbatim).
+
+### Desktop shapes (locked decisions applied)
+
+- The editor is an IN-SCREEN overlay of `CronScreen.qml` (locked decision
+  1): scrim + centered panel, the delete-confirm dialog's sibling shape;
+  NO new screens-table entry, no new shell shortcuts (locked decision 3 —
+  the New-job/Edit affordances are plain page buttons).
+- Create affordances restored for the editor (E2.2's two deltas resolve):
+  the header gains a "New job" ToolButton (mobile 103) and the empty
+  state gains its create action (mobile 129; actionLabel "New job").
+- Editor failure surfaces: the validation copy shows INLINE under the
+  schedule field (per-field, card requirement; mobile shows it as the
+  editor toast — same copy); load/save failures show in the editor footer
+  (error role). Toasts stay dropped (E2.2 decision); nothing auto-clears —
+  field/blueprint changes clear the copy (`updateEditorField`/
+  `selectBlueprint`/`updateBlueprintValue` set `toastMessage = null`,
+  mobile parity 423/437/451).
+- The deliver COMBO (editable `ExposedDropdownMenuBox`) translates to a
+  text field + option-chip row (the desktop shape keeps the mobile
+  semantics: picking fills the field, typed text keeps the free-text
+  form `telegram:chat_id`); blueprint enum slots stay a real ComboBox
+  (non-editable on both). UI-shape delta, engine semantics identical
+  (`setEditorField("deliver", value)`).
+- Monitor mode = a non-editable ComboBox (Off/Script/URL —
+  `MonitorModeSection` 694-756 port): disabled while `no_agent` (the
+  exclusion "warning" is behavioral — typing one source clears the other,
+  mode switches clear the other source, no-agent clears the section; the
+  section always carries the hint copy "Agent runs only when the source
+  output changes").
+- All editor state reaches QML through ONE `CronSnapshot` extension
+  behind the shared `notify = cron_changed` (locked bridge pattern); the
+  engine field ops (`setEditorField/setMonitorMode/toggleNoAgent/
+  toggleRunContinuity/selectBlueprint/setBlueprintValue`) are engine
+  invokables — the QML form is dumb. Save stays `saveEditor()`.
+- The saving indicator: the engine flushes the `isSaving` snapshot BEFORE
+  the fetches (double-flush, chat-engine precedent) so the Save button
+  disables mid-flight; the pump collapses the rest. A double-tap can
+  still queue two save ops before the pump lands (E2.2 quick-action
+  parity, accepted — the backend would create two jobs; mobile's
+  dialog-save disables the same race AFTER the state round-trips).
+- Editor + fixture: `--cronsmoke` fixture serves canned blueprints
+  (mobile test's `morning-brief`: time "time" default "08:00" + deliver
+  enum default "origin", options origin/local/telegram) + canned targets
+  (`local` "Local (save only)", `telegram` "Telegram" → options
+  `origin, local, telegram`), a canned prefilled edit job, canned
+  create/PUT/instantiate SUCCESS that mutates the canned list (the
+  re-list provably reflects the save), canned failures for the save path
+  (fx-fail ids), and a fixture-only `debugSaveWire` property: the JSON of
+  the LAST save-shaped call (create POST / updates PUT / instantiate
+  POST) so the smoke asserts the EXACT body (keys serialize sorted —
+  serde_json BTreeMap backing). Validation gate asserts the wire log
+  stays EMPTY and the re-list never fires.
+
+### Recorded deltas (not silently dropped)
+
+- `enabled`: state-carried, never editable, never on the wire (mobile
+  parity — the field exists for backend-compat reads only).
+- The deliver combo's editable-dropdown chrome is a text field + chips
+  (above); the blueprint enum combo shows an empty selection when the
+  value is outside `options` (mobile shows the raw value — cosmetic).
+- Blueprint `schedule_human`/`command`/`app_url`, field `optional`/
+  `strict` ride the proto models but have NO editor UI (mobile does not
+  use them in the dialog either).
+- The mobile `rememberSyncedTextFieldState` per-field sync plumbing is
+  QML's native two-way binding here (no desktop equivalent needed).
+- The editor's own ws/REST failure paths reuse the typed `RestError`
+  copy ("HTTP <code>: <detail>") like the list/actions — not mobile's
+  bare detail string (mobile `mapHttpError` flattens; the desktop keeps
+  the typed prefix, consistent with E2.2's action_error leg).
