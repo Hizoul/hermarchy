@@ -11,6 +11,13 @@
 #                                offscreen itself; exit code is the verdict)
 #   container/run.sh smoke    -> card gate scoped to hermes-app: fmt + clippy
 #                                + unit tests + color-literal guard + selftest
+#   container/run.sh hostnet CMD... -> same image/paths with --network host,
+#                                for the LIVE-dashboard legs (live-gw, live-e2e):
+#                                the podman bridge cannot reach a host-bound
+#                                loopback dashboard (127.0.0.1 in the container
+#                                is the container's own loopback), host-network
+#                                mode shares the host's netns instead. CMD runs
+#                                verbatim (typically: env LIVE_GW_URL=… cargo test …).
 # Anything else runs verbatim inside the image, e.g.
 #   container/run.sh cargo test -p hermes-proto
 #   container/run.sh bash
@@ -19,11 +26,13 @@
 # the hermes-desktop-cache volume so builds stay warm across invocations.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
+net=()
 case "${1:-bash}" in
-  test)   set -- cargo test --workspace ;;
-  build)  set -- cargo build --workspace ;;
-  clippy) set -- cargo clippy --workspace --all-targets -- -D warnings ;;
-  fmt)    set -- cargo fmt --all -- --check ;;
+  hostnet) net+=("--network" "host"); shift ;;
+  test)    set -- cargo test --workspace ;;
+  build)   set -- cargo build --workspace ;;
+  clippy)  set -- cargo clippy --workspace --all-targets -- -D warnings ;;
+  fmt)     set -- cargo fmt --all -- --check ;;
   selftest) set -- cargo run -q -p hermes-app -- --selftest ;;
   chatsmoke) set -- cargo run -q -p hermes-app -- --chatsmoke ;;
   smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
@@ -35,6 +44,7 @@ case "${1:-bash}" in
   bash|sh) : ;;
 esac
 exec podman run --rm -i \
+  ${net[@]+"${net[@]}"} \
   --userns=keep-id \
   -v "$root":/work:z \
   -v hermes-desktop-cache:/cache \
