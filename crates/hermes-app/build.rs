@@ -48,6 +48,8 @@ fn main() {
                 "qml/settings/config.qml",
                 // Card E3.10 plugins section:
                 "qml/settings/plugins.qml",
+                // Card E3.8 providers + credentials section:
+                "qml/settings/providers.qml",
                 "qml/SettingsSmoke.qml",
             ]),
     )
@@ -66,6 +68,7 @@ fn main() {
         "src/settings_bridge.rs",
         "src/config_bridge.rs",
         "src/plugins_bridge.rs",
+        "src/providers_bridge.rs",
     ])
     .build();
 }

@@ -13,6 +13,7 @@
 
 use crate::config;
 use crate::plugins;
+use crate::providers;
 
 /// One named, deterministic, Qt-free check.
 pub struct SmokeCheck {
@@ -29,6 +30,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
         run: plugins::smoke_check,
+    },
+    SmokeCheck {
+        name: "providers section: exact REST paths, poll terminal, pool wire key",
+        run: providers::smoke_check,
     },
 ];
 
@@ -67,7 +72,8 @@ mod tests {
         // the registry's one row must resolve through the SAME lookup the
         // bridge uses.
         use crate::settings_sections;
-        assert_eq!(settings_sections::sections().len(), 2);
+        assert_eq!(settings_sections::sections().len(), 3);
         assert_eq!(settings_sections::default_section_id(), "config");
+        assert!(settings_sections::section_by_id("providers").is_some());
     }
 }

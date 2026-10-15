@@ -20,6 +20,8 @@ mod logs;
 mod logs_bridge;
 mod plugins;
 mod plugins_bridge;
+mod providers;
+mod providers_bridge;
 mod qobjects;
 mod sessions;
 mod sessions_bridge;

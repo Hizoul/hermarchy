@@ -43,6 +43,10 @@ ApplicationWindow {
         id: config
     }
 
+    Providers {
+        id: providers
+    }
+
     property var report: []
     property int failures: 0
 
@@ -55,10 +59,11 @@ ApplicationWindow {
     }
 
     Component.onCompleted: {
-        report.push("settingssmoke: shell registry + config fixture, in-memory")
+        report.push("settingssmoke: shell registry + config + providers fixtures, in-memory")
         config.startConfigFixture()
-        // The fixture is armed BEFORE the page instantiates: the page's
-        // activate/refresh then run against the fixture (LogsSmoke parity).
+        providers.startProvidersFixture()
+        // The fixtures are armed BEFORE the page instantiates: the page's
+        // activate/refresh then run against the fixtures (LogsSmoke parity).
         pageLoader.active = true
         step = -1
     }
@@ -82,6 +87,7 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             config.pumpConfig()
+            providers.pumpProviders()
             root.advance()
         }
     }
@@ -89,9 +95,12 @@ ApplicationWindow {
     function advance() {
         switch (root.step) {
         case -1: {
-            // The shell registry: one row, "config", the default.
-            check(settings.sectionIds.length === 2 && settings.sectionIds[0] === "config" && settings.sectionIds[1] === "plugins",
-                  "section registry carries exactly the config row",
+            // The shell registry: config, plugins, then providers.
+            check(settings.sectionIds.length === 3
+                  && settings.sectionIds[0] === "config"
+                  && settings.sectionIds[1] === "plugins"
+                  && settings.sectionIds[2] === "providers",
+                  "section registry carries config, plugins, providers in order",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
@@ -214,6 +223,173 @@ ApplicationWindow {
             check(config.yamlText === "not: [valid",
                   "the editor content survives a failed save", config.yamlText)
             root.step = 10
+            return
+        }
+        case 10: {
+            // ── providers section: the shell switches to the registry row ──
+            settings.setActiveSection("providers")
+            check(settings.activeSection === "providers",
+                  "the providers row selects through the registry", settings.activeSection)
+            check(settings.sectionPage.indexOf("qml/settings/providers.qml") !== -1,
+                  "the providers page resolves through the registry", settings.sectionPage)
+            root.step = 11
+            return
+        }
+        case 11: {
+            // The page instantiated and its activate/refresh ran.
+            if (providers.refreshSeq < 1 || providers.providerIds.length === 0)
+                return
+            check(providers.providerIds.length === 5 && providers.providerNames[0] === "Anthropic",
+                  "provider rows render from the catalog", providers.providerNames.join(","))
+            check(providers.providerActions.join(",") === "connect,connect,disconnect,hint,how_to_connect",
+                  "each provider row shows its mobile action",
+                  providers.providerActions.join(","))
+            check(providers.poolProviders.length === 2 && providers.poolLabels[0] === "work"
+                  && providers.poolLabels[1] === "(API key 1)",
+                  "the credentials pool renders with the unlabelled fallback",
+                  providers.poolLabels.join(","))
+            providers.startFlow("anthropic")
+            root.step = 12
+            return
+        }
+        case 12: {
+            if (providers.flowPhase !== "waiting_code" && providers.flowPhase !== "error")
+                return
+            check(providers.flowPhase === "waiting_code",
+                  "pkce start lands on the paste-code step", providers.flowPhase)
+            check(providers.flowAuthUrl.indexOf("https://") === 0,
+                  "the sign-in URL is the validated https link", providers.flowAuthUrl)
+            check(providers.lastCall === "POST api/providers/oauth/anthropic/start",
+                  "start POSTs the exact path", providers.lastCall)
+            providers.submitCode()
+            root.step = 13
+            return
+        }
+        case 13: {
+            if (providers.flowError === "")
+                return
+            check(providers.flowError === "Paste the authorization code first.",
+                  "an empty code is refused inline (no request)", providers.flowError)
+            check(providers.lastCall === "POST api/providers/oauth/anthropic/start",
+                  "the refused submit sent nothing", providers.lastCall)
+            providers.setCodeInput("pasted-code")
+            providers.submitCode()
+            root.step = 14
+            return
+        }
+        case 14: {
+            if (providers.flowPhase !== "done")
+                return
+            check(providers.lastCall === "POST api/providers/oauth/anthropic/submit",
+                  "the code is submitted to the exact path", providers.lastCall)
+            check(providers.toast === "OAuth connected", "the connect toast confirms", providers.toast)
+            check(providers.providerActions[0] === "disconnect",
+                  "the catalog reloads after success (now connected)", providers.providerActions[0])
+            providers.dismissFlow()
+            root.step = 15
+            return
+        }
+        case 15: {
+            if (providers.flowPhase !== "idle")
+                return
+            providers.startFlow("openai-codex")
+            root.step = 16
+            return
+        }
+        case 16: {
+            if (providers.flowPhase !== "polling")
+                return
+            check(providers.flowUserCode === "ABCD-1234",
+                  "device flow shows the user code", providers.flowUserCode)
+            check(providers.flowVerificationUrl.indexOf("https://") === 0,
+                  "device flow shows the verification URL", providers.flowVerificationUrl)
+            root.step = 17
+            return
+        }
+        case 17: {
+            // Two polls: pending, then approved — the cadence stops on approval.
+            if (providers.flowPhase !== "done")
+                return
+            check(providers.lastCall === "GET api/providers/oauth/openai-codex/poll/fixture-session",
+                  "the device poll terminates on approval", providers.lastCall)
+            providers.dismissFlow()
+            root.step = 18
+            return
+        }
+        case 18: {
+            if (providers.flowPhase !== "idle")
+                return
+            providers.startFlow("openai-codex")
+            root.step = 19
+            return
+        }
+        case 19: {
+            if (providers.flowPhase !== "polling")
+                return
+            providers.cancelFlow()
+            root.step = 20
+            return
+        }
+        case 20: {
+            if (providers.flowPhase !== "idle")
+                return
+            check(providers.lastCall === "DELETE api/providers/oauth/sessions/fixture-session",
+                  "cancel DELETEs the session", providers.lastCall)
+            providers.startFlow("claude-cli")
+            root.step = 21
+            return
+        }
+        case 21: {
+            if (providers.flowPhase !== "show_cli")
+                return
+            check(providers.flowCliCommand === "claude setup-token",
+                  "external providers show the CLI command without a request",
+                  providers.flowCliCommand)
+            providers.dismissFlow()
+            root.step = 22
+            return
+        }
+        case 22: {
+            if (providers.flowPhase !== "idle")
+                return
+            providers.disconnect("nous")
+            root.step = 23
+            return
+        }
+        case 23: {
+            if (providers.toast !== "Disconnected")
+                return
+            check(providers.lastCall === "DELETE api/providers/oauth/nous",
+                  "disconnect DELETEs the exact provider path", providers.lastCall)
+            check(providers.providerActions[2] === "connect",
+                  "a disconnected provider offers connect again", providers.providerActions[2])
+            providers.addCredential("openrouter", "sk-smoke-9876", "smoke")
+            root.step = 24
+            return
+        }
+        case 24: {
+            if (providers.poolAddedSeq < 1 || providers.poolProviders.length < 3)
+                return
+            check(providers.lastCall === "POST api/credentials/pool",
+                  "pool add POSTs the pool path", providers.lastCall)
+            check(providers.poolPreviews[2] === "…9876",
+                  "the pool row carries only the masked preview", providers.poolPreviews[2])
+            check(providers.poolPreviews.join(",").indexOf("sk-smoke") === -1
+                  && providers.poolLabels.join(",").indexOf("sk-smoke") === -1,
+                  "the full key never reappears in any row", providers.poolPreviews.join(","))
+            providers.removeCredential("openrouter", 1)
+            root.step = 25
+            return
+        }
+        case 25: {
+            if (providers.poolProviders.length !== 2)
+                return
+            check(providers.lastCall === "DELETE api/credentials/pool/openrouter/1",
+                  "pool remove DELETEs the provider/index path", providers.lastCall)
+            check(providers.poolIndexes.join(",") === "0,2",
+                  "the removed entry is gone and the rest keep their indexes",
+                  providers.poolIndexes.join(","))
+            root.step = 26
             root.finish()
             return
         }

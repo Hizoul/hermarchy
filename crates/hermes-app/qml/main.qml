@@ -78,6 +78,12 @@ ApplicationWindow {
         id: plugins
     }
 
+    // Card E3.8 providers bridge: ONE instance for the whole app (chat
+    // parity); the settings/providers.qml page binds to it.
+    Providers {
+        id: providers
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -94,6 +100,7 @@ ApplicationWindow {
             kanban.pumpKanban()
             config.pumpConfig()
             plugins.pumpPlugins()
+            providers.pumpProviders()
         }
     }
 
