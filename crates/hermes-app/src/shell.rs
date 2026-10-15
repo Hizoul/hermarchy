@@ -300,6 +300,10 @@ impl ShellRust {
                 self.set_screen(shortcuts::SCREENS[5].id);
                 Vec::new()
             }
+            ActionId::NavSettings => {
+                self.set_screen(shortcuts::SCREENS[6].id);
+                Vec::new()
+            }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -518,6 +522,7 @@ mod tests {
                 "nav.logs",
                 "nav.cron",
                 "nav.kanban",
+                "nav.settings",
                 "chat.focus_composer",
                 "app.open_palette",
                 "app.quit"
@@ -543,6 +548,7 @@ mod tests {
                 "nav.logs",
                 "nav.cron",
                 "nav.kanban",
+                "nav.settings",
                 "app.open_palette"
             ]
         );
@@ -558,6 +564,7 @@ mod tests {
                 "nav.logs",
                 "nav.cron",
                 "nav.kanban",
+                "nav.settings",
                 "app.open_palette"
             ]
         );
@@ -605,11 +612,11 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 9 rows on the chat screen (E2.4 table)
+        let mut shell = shell_open(); // 10 rows on the chat screen (E3.4 table)
         for _ in 0..10 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 8);
+        assert_eq!(shell.palette_index, 9);
         for _ in 0..10 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
@@ -689,9 +696,12 @@ mod tests {
         let (moved, _) = shell.nav_to(5);
         assert!(moved);
         assert_eq!(shell.current_screen.to_string(), "kanban");
+        let (moved, _) = shell.nav_to(6);
+        assert!(moved);
+        assert_eq!(shell.current_screen.to_string(), "settings");
         let (moved, _) = shell.nav_to(9);
         assert!(!moved, "out-of-range rail index is rejected");
-        assert_eq!(shell.current_screen.to_string(), "kanban");
+        assert_eq!(shell.current_screen.to_string(), "settings");
     }
 
     #[test]

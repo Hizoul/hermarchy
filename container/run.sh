@@ -15,6 +15,7 @@
 #   container/run.sh smoke    -> card gate scoped to hermes-app: fmt + clippy
 #                                + unit tests + color-literal guard + selftest
 #                                + chatsmoke + sessionsmoke + logssmoke
+#                                + cronsmoke + kanbansmoke + settingssmoke
 #   container/run.sh hostnet CMD... -> same image/paths with --network host,
 #                                for the LIVE-dashboard legs (live-gw, live-e2e):
 #                                the podman bridge cannot reach a host-bound
@@ -43,6 +44,7 @@ case "${1:-bash}" in
   logssmoke) set -- cargo run -q -p hermes-app -- --logssmoke ;;
   cronsmoke) set -- cargo run -q -p hermes-app -- --cronsmoke ;;
   kanbansmoke) set -- cargo run -q -p hermes-app -- --kanbansmoke ;;
+  settingssmoke) set -- cargo run -q -p hermes-app -- --settingssmoke ;;
   smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
        cargo clippy -p hermes-app --all-targets -- -D warnings &&
        cargo test -p hermes-app &&
@@ -52,7 +54,8 @@ case "${1:-bash}" in
        cargo run -q -p hermes-app -- --sessionsmoke &&
        cargo run -q -p hermes-app -- --logssmoke &&
        cargo run -q -p hermes-app -- --cronsmoke &&
-       cargo run -q -p hermes-app -- --kanbansmoke" ;;
+       cargo run -q -p hermes-app -- --kanbansmoke &&
+       cargo run -q -p hermes-app -- --settingssmoke" ;;
   bash|sh) : ;;
 esac
 exec podman run --rm -i \

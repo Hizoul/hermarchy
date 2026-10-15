@@ -3666,3 +3666,122 @@ One bullet per fact.
   (E3.1's ActionStatusResponse; the post-setup spawn here returns
   `{ok, pid, name, key}` and the tail is screen logic), and the
   `OAuthCancelResponse` screen flow states (E3.8's).
+
+## E3.4 settings shell + config section
+
+Mobile sources traced (read-only `../mobile/`):
+`app/src/main/java/com/m57/hermescontrol/ui/config/ConfigScreen.kt`,
+`ConfigViewModel.kt`, `ConfigFormData.kt`. REST surface: E3.1's
+`crates/hermes-proto/src/rest/config.rs` (`get_config`/`update_config`/
+`get_raw_config`/`update_raw_config`/`get_config_schema`/
+`get_config_defaults`).
+
+- **Shell container** (locked D3 block, this card only): `SCREENS` grows
+  6→7 with `{id: "settings", label: "Settings"}` (Ctrl+7, after kanban);
+  `settings_sections.rs` is a new append-only registry
+  (`SETTINGS_SECTIONS: [Section; 1]`, this card lands only `config`) each
+  row carrying `{id, label, qml_path}`; `settings.rs` is a Qt-free engine
+  holding JUST the active-section string (no REST of its own — every
+  section builds its own `RestClient` at activation, logs/cron
+  precedent); `settings_bridge.rs` composes the active section's full
+  `qrc:/qt/qml/...` URL from its `qml_path` so `SettingsScreen.qml`'s
+  `Loader.source` never hardcodes a page name.
+- **ConfigViewModel.loadAll trace** (`:111-304`): GET `api/config`
+  (required, success publishes `values` immediately + `isLoading=false`),
+  then schema (`getConfigSchema`) and defaults (`getConfigDefaults`)
+  concurrently (SwrCache-backed, cache hit skips the network await). A
+  config failure with NO cached values surfaces `errorMessage`; a failure
+  WITH existing values keeps them and surfaces a toast instead (never a
+  blank screen). Desktop delta (protocol-notes, recorded, not drift): the
+  desktop engine (`crates/hermes-app/src/config.rs`) is a strictly serial
+  inbox loop (sessions/logs precedent) — it fetches config, then schema
+  (if not cached), then defaults (if not cached) in sequence, with no
+  cross-profile SwrCache (a profile switch rebuilds the REST client the
+  same way logs/cron do, so the cache would be stale anyway).
+- **`ConfigFormData.kt` flatten/coverage pure functions ported verbatim**:
+  `flattenConfig` (nested JSON object walk → dot-path leaves),
+  `isCoveredBySchema` (ancestor-or-self against the schema key set),
+  `collectUncoveredPaths` (sorted, feeds the desktop's trailing "Other"
+  category), `ConfigRow.label` (last dot-path segment, `_`→space, first
+  char uppercased), `ConfigRow.category` (field's `category` or
+  `"general"`; `"Other"` when uncovered), `jsonText` (display text:
+  `JsonPrimitive.content` / array-or-object `toString()`),
+  `rowMatchesQuery` (key/label/description/category/value-text
+  substring, ported minus the `options` sweep — the desktop editor shows
+  no select-list text to search, recorded delta).
+- **`saveConfig` trace** (`:401-458`): `buildChangeset` rebuilds a NESTED
+  JSON map from the flat dot-path `pendingChanges` map and PUTs
+  `api/config` with ONLY that changeset (`ConfigUpdateRequest{config:
+  <changeset>, profile: None}` — the desktop has no profile-scoped PUT
+  consumer, recorded delta) — never the whole config. On success,
+  `pendingChanges` clears and the screen re-GETs `api/config` to
+  reconcile with the server's authoritative state; on failure the toast
+  reports the error and pendingChanges (and the just-edited view) are
+  left exactly as they were (mobile keeps `it.values`; the desktop ported
+  the same "never revert the user's typed edits on a failed save" rule).
+  `config.rs::build_changeset`/`flatten_config` are unit-tested against
+  this exact rebuild (`changeset_rebuilds_nested_shape_from_dot_paths`,
+  `changeset_is_the_changed_keys_only`).
+- **`toggleYamlMode`/`saveYamlConfig` trace** (`:353-514`): entering YAML
+  mode GETs `api/config/raw` (`RawConfigResponse{path, yaml}`); leaving it
+  clears `yamlText` locally (no fetch). `saveYamlConfig` PUTs
+  `api/config/raw` (`UpdateRawConfigRequest{yaml_text, profile: None}`);
+  on success it re-GETs `api/config`; on failure the toast reports the
+  error and — the card's explicit acceptance criterion — the editor
+  content is left EXACTLY as the user typed it (never reverted, never
+  cleared). The desktop's `--settingssmoke` leg exercises a REAL failure
+  via a fixture-only toggle (`fixture_set_raw_save_fails`) since the
+  mobile source has no documented validation-failure branch of its own
+  (recorded delta: the desktop still needs this arm for a real backend
+  422).
+- **Rendered semantics vs mobile Compose shapes** (card rule 7 — port the
+  StateViews/Theme-token semantics, not the widget tree): mobile renders
+  per-field-type Compose controls (`Switch` for boolean, two dropdown
+  variants for `select`, a numeric field with intermediate-text handling,
+  a monospace JSON text area for `object`/`list`, a plain
+  `OutlinedTextField` otherwise — `ConfigScreen.kt:688-764`). The desktop
+  renders ONE text field per row regardless of declared type and coerces
+  the committed text through `config.rs::coerce_input(field_type, raw)`
+  at commit time (`boolean`→bool parse, `integer`/`number`→numeric parse,
+  else a string leaf) — recorded delta, no select/dropdown/JSON widgets
+  in the MVP. Category tabs (`ConfigTabs`), the "Other" tab semantics,
+  the modified-row indicator, the reset-to-default and clear-to-blank
+  affordances, and the search-filters-across-categories vs
+  tabs-filter-within-category split all port directly.
+- **Out of scope / deltas recorded, not silently dropped**: mobile's
+  `SwrCache<ConfigSchemaResponse>`/`SwrCache<Map<String, JsonElement>>`
+  per-data-scope caches (no desktop store schema for this — every
+  profile switch is a fresh fetch); the searchable/dropdown select
+  widgets, the dedicated number-field intermediate-text state machine and
+  the JSON object/list editor (desktop: one coerced text field for
+  every type — see above); `resetCategoryToDefaults`'s mobile toast
+  copy ("Reset N field(s) to defaults…") is ported verbatim
+  (`config.rs::op_reset_category_to_defaults`) but its OutlinedButton
+  affordance is not wired into `config.qml`'s MVP header (the engine op
+  + unit test exist; the QML action is a follow-up, not a silent drop —
+  `ConfigEngine::reset_category_to_defaults` is public and tested).
+  Reasoning/model `config.get`/`config.set` WS paths: the mobile Config
+  screen touches NEITHER — those are chat-side typed surfaces (T3), out
+  of this card's scope entirely (confirmed by reading `ConfigViewModel.kt`
+  end to end — no `WsClient`/`call_typed` import anywhere in it).
+- **No change-push events** (card lock, corroborated again here): the
+  E3.1 fixture's `x-notifications` carries no `config.changed` — every
+  mutation is REST manual-refresh + post-action re-list (no WS arm
+  anywhere in `config.rs`).
+- **Smoke** (`--settingssmoke`, registered ONCE by this card in
+  `container/run.sh` + the `smoke` dispatch chain, after kanbansmoke):
+  `settings_smoke.rs` holds the append-only per-section Rust check table
+  (`CHECKS`/`run_all`, run both as a plain `#[test]` and from the argv
+  leg before the Qt pipeline spins up); `qml/SettingsSmoke.qml` drives the
+  REAL `SettingsScreen.qml` + `qml/settings/config.qml` against the
+  config engine's canned fixture (schema/config/defaults/raw, no sockets)
+  and asserts: the category-grouped load + the "Other" tab; a field edit
+  + Save PUTs `api/config` with the exact changed-keys-only body
+  (asserted via the snapshot's `last_write_call` mirror, chatsmoke/
+  cronsmoke "assert exact REST paths/methods" discipline;
+  `lastWriteCall === "PUT api/config"`); the raw editor round-trip
+  (`PUT api/config/raw`); the invalid-raw-save-keeps-content leg; and
+  section selection resolving through the Rust-owned registry (today's
+  sole `config` row — proving the switch mechanics a second E3.x section
+  card will exercise for real once it lands).
+

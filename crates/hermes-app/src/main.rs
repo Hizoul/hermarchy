@@ -8,6 +8,8 @@
 mod chat;
 mod chat_bridge;
 mod chat_engine;
+mod config;
+mod config_bridge;
 mod connect;
 mod cron;
 mod cron_bridge;
@@ -19,6 +21,10 @@ mod logs_bridge;
 mod qobjects;
 mod sessions;
 mod sessions_bridge;
+mod settings;
+mod settings_bridge;
+mod settings_sections;
+mod settings_smoke;
 mod shell;
 mod shortcuts;
 mod theme;
@@ -32,6 +38,7 @@ use crate::kanban_bridge::{KANBANSMOKE_DONE, KANBANSMOKE_FAILED, KANBANSMOKE_REP
 use crate::logs_bridge::{LOGSSMOKE_DONE, LOGSSMOKE_FAILED, LOGSSMOKE_REPORT};
 use crate::qobjects::QML_READY;
 use crate::sessions_bridge::{SESSIONSMOKE_DONE, SESSIONSMOKE_FAILED, SESSIONSMOKE_REPORT};
+use crate::settings_bridge::{SETTINGSMOKE_DONE, SETTINGSMOKE_FAILED, SETTINGSMOKE_REPORT};
 use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
@@ -48,6 +55,7 @@ fn qml_main_url(
     logssmoke: bool,
     cronsmoke: bool,
     kanbansmoke: bool,
+    settingssmoke: bool,
 ) -> String {
     let page = if chatsmoke {
         "ChatSmoke.qml"
@@ -59,6 +67,8 @@ fn qml_main_url(
         "CronSmoke.qml"
     } else if kanbansmoke {
         "KanbanSmoke.qml"
+    } else if settingssmoke {
+        "SettingsSmoke.qml"
     } else {
         "main.qml"
     };
@@ -78,8 +88,16 @@ fn main() {
     let logssmoke = std::env::args().any(|arg| arg == "--logssmoke");
     let cronsmoke = std::env::args().any(|arg| arg == "--cronsmoke");
     let kanbansmoke = std::env::args().any(|arg| arg == "--kanbansmoke");
+    let settingssmoke = std::env::args().any(|arg| arg == "--settingssmoke");
 
-    if selftest || chatsmoke || sessionsmoke || logssmoke || cronsmoke || kanbansmoke {
+    if selftest
+        || chatsmoke
+        || sessionsmoke
+        || logssmoke
+        || cronsmoke
+        || kanbansmoke
+        || settingssmoke
+    {
         // Headless smokes: force the offscreen platform plugin unless the
         // caller already picked one. QApplication resolves this env when it
         // selects the platform plugin at startup.
@@ -111,6 +129,7 @@ fn main() {
             logssmoke,
             cronsmoke,
             kanbansmoke,
+            settingssmoke,
         )));
     }
 
@@ -145,6 +164,52 @@ fn main() {
             std::process::exit(1);
         }
         println!("kanbansmoke ok: kanban bridge + fixture engine + tail coordinator green");
+        return;
+    }
+
+    if settingssmoke {
+        // The pure, Qt-free registry table runs FIRST (settings_smoke.rs);
+        // a failure here is a logic bug, not a UI regression, and fails
+        // fast before the offscreen Qt pipeline even spins up.
+        let (table_lines, table_failures) = settings_smoke::run_all();
+        for line in &table_lines {
+            println!("{line}");
+        }
+        if table_failures > 0 {
+            eprintln!("settingssmoke FAILED: the pure check table found regressions");
+            std::process::exit(1);
+        }
+        // The fixture driver runs the REAL SettingsScreen (section
+        // registry) + ConfigScreen page (the config fixture arms first,
+        // then the loader); run the event loop until the SettingsSmoke
+        // driver quits (verdict in the SETTINGSMOKE_* statics). A plain
+        // thread watchdog covers a BROKEN page load (KanbanSmoke
+        // precedent).
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !SETTINGSMOKE_DONE.load(Ordering::SeqCst) {
+                eprintln!("settingssmoke FAILED: watchdog timeout — the driver never finished");
+                std::process::exit(2);
+            }
+        });
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+        if !SETTINGSMOKE_DONE.load(Ordering::SeqCst) {
+            eprintln!("settingssmoke FAILED: the driver never finished");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            SETTINGSMOKE_REPORT
+                .lock()
+                .expect("settingsmoke report poisoned")
+        );
+        if SETTINGSMOKE_FAILED.load(Ordering::SeqCst) {
+            eprintln!("settingssmoke FAILED: the fixture replay found regressions");
+            std::process::exit(1);
+        }
+        println!("settingssmoke ok: settings shell + config section fixture pipeline green");
         return;
     }
 
@@ -281,7 +346,7 @@ fn main() {
         if !QML_READY.load(Ordering::SeqCst) {
             eprintln!(
                 "selftest FAILED: engine load of {} did not produce the root object",
-                qml_main_url(false, false, false, false, false)
+                qml_main_url(false, false, false, false, false, false)
             );
             std::process::exit(1);
         }

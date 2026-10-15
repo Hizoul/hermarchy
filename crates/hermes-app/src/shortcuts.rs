@@ -20,6 +20,7 @@ pub enum ActionId {
     NavKanban,
     FocusComposer,
     FocusSearch,
+    NavSettings,
     OpenPalette,
     Quit,
     PaletteMoveUp,
@@ -38,7 +39,7 @@ pub struct Screen {
     pub label: &'static str,
 }
 
-pub const SCREENS: [Screen; 6] = [
+pub const SCREENS: [Screen; 7] = [
     Screen {
         id: "chat",
         label: "Chat",
@@ -68,6 +69,15 @@ pub const SCREENS: [Screen; 6] = [
     Screen {
         id: "kanban",
         label: "Kanban",
+    },
+    // E3.4: the appended 7th and FINAL rail seat for the whole E3 epic —
+    // the six earlier seats keep their exact place. No further SCREENS
+    // entries are ever added by an E3.5-E3.10 section card (locked
+    // architecture); settings hosts every config/model/toolsets/skills/
+    // plugins/providers/keys section behind the ONE nav rail seat.
+    Screen {
+        id: "settings",
+        label: "Settings",
     },
 ];
 
@@ -181,6 +191,7 @@ const KEYS_CTRL_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), CTRL)];
 const KEYS_CTRL_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), CTRL)];
 const KEYS_CTRL_5: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'5'), CTRL)];
 const KEYS_CTRL_6: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'6'), CTRL)];
+const KEYS_CTRL_7: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'7'), CTRL)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
@@ -199,7 +210,7 @@ const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
 const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 14] = [
+pub static REGISTRY: [ShortcutAction; 15] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -248,6 +259,15 @@ pub static REGISTRY: [ShortcutAction; 14] = [
         label: SCREENS[5].label,
         sequence: "Ctrl+6",
         keys: &KEYS_CTRL_6,
+        scopes: &SCOPE_MAIN,
+    },
+    // E3.4: the appended 7th rail seat; the earlier seats did not move.
+    ShortcutAction {
+        id: "nav.settings",
+        action_id: ActionId::NavSettings,
+        label: SCREENS[6].label,
+        sequence: "Ctrl+7",
+        keys: &KEYS_CTRL_7,
         scopes: &SCOPE_MAIN,
     },
     ShortcutAction {
@@ -622,18 +642,21 @@ mod tests {
         let logs = listed_actions("logs");
         let cron = listed_actions("cron");
         let kanban = listed_actions("kanban");
-        assert_eq!(chat.len(), 9); // 6 nav + composer + palette + quit
-        assert_eq!(sessions.len(), 9); // 6 nav + focus_search + palette + quit
-        assert_eq!(connect.len(), 8); // E1.2 table growth: 6 nav + palette + quit
-        assert_eq!(logs.len(), 8); // E1.4: 6 nav + palette + quit (no screen action)
-        assert_eq!(cron.len(), 8); // E2.2: 6 nav + palette + quit
-        assert_eq!(kanban.len(), 8); // E2.4: 6 nav + palette + quit
+        let settings = listed_actions("settings");
+        assert_eq!(chat.len(), 10); // 7 nav + composer + palette + quit
+        assert_eq!(sessions.len(), 10); // 7 nav + focus_search + palette + quit
+        assert_eq!(connect.len(), 9); // E1.2 table growth: 7 nav + palette + quit
+        assert_eq!(logs.len(), 9); // E1.4: 7 nav + palette + quit (no screen action)
+        assert_eq!(cron.len(), 9); // E2.2: 7 nav + palette + quit
+        assert_eq!(kanban.len(), 9); // E2.4: 7 nav + palette + quit
+        assert_eq!(settings.len(), 9); // E3.4: 7 nav + palette + quit
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
         assert!(chat.iter().any(|a| a.id == "nav.logs"));
         assert!(chat.iter().any(|a| a.id == "nav.cron"));
         assert!(chat.iter().any(|a| a.id == "nav.kanban"));
+        assert!(chat.iter().any(|a| a.id == "nav.settings"));
         assert_eq!(
             logs.iter().map(|a| a.id).collect::<Vec<&str>>(),
             vec![
@@ -643,6 +666,7 @@ mod tests {
                 "nav.logs",
                 "nav.cron",
                 "nav.kanban",
+                "nav.settings",
                 "app.open_palette",
                 "app.quit",
             ],
@@ -652,7 +676,8 @@ mod tests {
         assert!(!connect.iter().any(|a| a.id == "sessions.focus_search"));
         // E1.4 table growth rule: Ctrl+4 is nav.logs, the earlier seats did
         // not move (Ctrl+3 stays nav.connect). E2.2: Ctrl+5 is nav.cron.
-        // E2.4: Ctrl+6 is nav.kanban — the whole 6-seat row in order.
+        // E2.4: Ctrl+6 is nav.kanban. E3.4: Ctrl+7 is nav.settings — the
+        // whole 7-seat row in order.
         for (code, id) in [
             (b'1', "nav.chat"),
             (b'2', "nav.sessions"),
@@ -660,6 +685,7 @@ mod tests {
             (b'4', "nav.logs"),
             (b'5', "nav.cron"),
             (b'6', "nav.kanban"),
+            (b'7', "nav.settings"),
         ] {
             assert_eq!(
                 dispatch(&ctx("logs"), &ev(qt::key_ascii(code), qt::MOD_CTRL, "")).map(|a| a.id),
@@ -672,6 +698,7 @@ mod tests {
         assert_eq!(fuzzy_filter("logs", "").len(), logs.len());
         assert_eq!(fuzzy_filter("cron", "").len(), cron.len());
         assert_eq!(fuzzy_filter("kanban", "").len(), kanban.len());
+        assert_eq!(fuzzy_filter("settings", "").len(), settings.len());
     }
 
     #[test]
@@ -690,6 +717,7 @@ mod tests {
                 "nav.logs",
                 "nav.cron",
                 "nav.kanban",
+                "nav.settings",
                 "app.open_palette"
             ]
         );

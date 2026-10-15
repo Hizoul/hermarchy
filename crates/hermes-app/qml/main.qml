@@ -59,6 +59,19 @@ ApplicationWindow {
         id: kanban
     }
 
+    // Card E3.4 settings shell bridge: ONE instance for the whole app
+    // (chat parity); the SettingsScreen page binds to it (section
+    // registry + active section — no REST of its own).
+    Settings {
+        id: settings
+    }
+
+    // Card E3.4 config section bridge: ONE instance for the whole app
+    // (chat parity); the settings/config.qml page binds to it.
+    Config {
+        id: config
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -73,6 +86,7 @@ ApplicationWindow {
             logs.pumpLogs()
             cron.pumpCron()
             kanban.pumpKanban()
+            config.pumpConfig()
         }
     }
 
@@ -150,13 +164,19 @@ ApplicationWindow {
                 id: kanbanPage
                 KanbanScreen {}
             }
+            // Card E3.4 settings shell page.
+            Component {
+                id: settingsPage
+                SettingsScreen {}
+            }
             readonly property var pages: ({
                 "chat": chatPage,
                 "sessions": sessionsPage,
                 "connect": connectPage,
                 "logs": logsPage,
                 "cron": cronPage,
-                "kanban": kanbanPage
+                "kanban": kanbanPage,
+                "settings": settingsPage
             })
 
             function ensurePage() {

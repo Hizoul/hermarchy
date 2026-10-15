@@ -43,6 +43,10 @@ fn main() {
                 "qml/KanbanSmoke.qml",
                 // Card E2.5 kanban task detail (the drill-in page):
                 "qml/KanbanTaskDetail.qml",
+                // Card E3.4 settings shell + config section:
+                "qml/settings/SettingsScreen.qml",
+                "qml/settings/config.qml",
+                "qml/SettingsSmoke.qml",
             ]),
     )
     // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /
@@ -57,6 +61,8 @@ fn main() {
         "src/logs_bridge.rs",
         "src/cron_bridge.rs",
         "src/kanban_bridge.rs",
+        "src/settings_bridge.rs",
+        "src/config_bridge.rs",
     ])
     .build();
 }

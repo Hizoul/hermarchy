@@ -1,0 +1,66 @@
+//! Settings smoke check table (card E3.4) — APPEND-ONLY: every E3.5–E3.10
+//! section card appends exactly one row (a check-fn + a `SmokeCheck` entry)
+//! when it lands its section. This card registers the table itself and the
+//! first (config) row; no later card may add a new `--settingssmoke` argv
+//! leg or touch `container/run.sh` again (locked architecture).
+//!
+//! The table runs twice: as a plain `#[test]` here (CI-cheap, no Qt, no
+//! tokio) and from the `--settingssmoke` QML driver
+//! (`qml/SettingsSmoke.qml`) via [`run_all`], whose report lines are
+//! folded into the driver's own UI-level checks (section load, the
+//! changed-keys-only PUT, raw roundtrip, invalid raw keeps content,
+//! section switch through the registry).
+
+use crate::config;
+
+/// One named, deterministic, Qt-free check.
+pub struct SmokeCheck {
+    pub name: &'static str,
+    pub run: fn() -> Result<(), String>,
+}
+
+/// The whole table — one row per settings section, append-only.
+pub const CHECKS: &[SmokeCheck] = &[SmokeCheck {
+    name: "config section: flatten + changed-keys-only diff",
+    run: config::smoke_check,
+}];
+
+/// Run every check, returning one report line per check plus a summary
+/// line (chatsmoke/cronsmoke report-line discipline).
+pub fn run_all() -> (Vec<String>, usize) {
+    let mut lines = Vec::new();
+    let mut failures = 0usize;
+    for check in CHECKS {
+        match (check.run)() {
+            Ok(()) => lines.push(format!("ok   {}", check.name)),
+            Err(err) => {
+                failures += 1;
+                lines.push(format!("FAIL {} — {err}", check.name));
+            }
+        }
+    }
+    (lines, failures)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_registry_table_runs_clean() {
+        let (lines, failures) = run_all();
+        assert_eq!(failures, 0, "{}", lines.join("\n"));
+        assert_eq!(lines.len(), CHECKS.len());
+        assert!(!CHECKS.is_empty(), "the config row must be registered");
+    }
+
+    #[test]
+    fn section_registry_math_matches_settings_sections() {
+        // Card step 5: "Engine unit tests (section registry math + …)" —
+        // the registry's one row must resolve through the SAME lookup the
+        // bridge uses.
+        use crate::settings_sections;
+        assert_eq!(settings_sections::sections().len(), 1);
+        assert_eq!(settings_sections::default_section_id(), "config");
+    }
+}
