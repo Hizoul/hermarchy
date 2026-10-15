@@ -25,6 +25,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+pub mod analytics;
 pub mod config;
 pub mod cron;
 pub mod endpoint;
@@ -37,6 +38,11 @@ pub use endpoint::{EndpointError, ServerEndpoint};
 
 // Re-exports of the typed REST surfaces (impl blocks live with their models):
 // `rest::CronJob` etc., mirroring `rest::AuthMode` visibility above.
+pub use analytics::{
+    AnalyticsDailyEntry, AnalyticsModelEntry, AnalyticsResponse, AnalyticsSkillEntry,
+    AnalyticsSkills, AnalyticsSkillsSummary, AnalyticsToolUsage, AnalyticsTotals,
+    ModelsAnalyticsModelEntry, ModelsAnalyticsResponse, ModelsAnalyticsTotals,
+};
 pub use config::{
     ActionResponse, ActionStatusResponse, ConfigSchemaResponse, ConfigUpdateRequest,
     CredentialPoolAddRequest, CredentialPoolEntry, CredentialPoolProvider, CredentialPoolResponse,

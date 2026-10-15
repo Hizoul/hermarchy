@@ -4889,3 +4889,84 @@ settings REST surface. Desktop clients cited as `crates/hermes-proto/src/rest/*`
   `api/tools/toolsets` (28 rows), `api/skills` (83), `api/skills/hub/{sources,search}`,
   `api/providers/oauth`, `api/credentials/pool`, `api/env` (names only logged),
   `api/dashboard/plugins/catalog` (614 entries), `api/profiles{,/active}`.
+
+
+## Analytics typed surface (E4.1 — traced facts + as-built, 2026-10-15)
+
+Scope: `crates/hermes-proto` typed values + drift tests only. No UI, engine,
+or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m57/hermescontrol/`.
+
+### REST `api/analytics/*`
+
+- `GET api/analytics/usage` takes `days` (required, mobile `Int`) and
+  `profile` (optional). Response = `AnalyticsResponse` {daily[], by_model[],
+  totals, period_days, skills{summary, top_skills[]}, tools[]}. Mobile:
+  `data/remote/HermesApiService.kt:322-326`, `data/model/AnalyticsResponses.kt`.
+- `GET api/analytics/models` takes the same query. Response =
+  `ModelsAnalyticsResponse` {models[], totals, period_days}; each model row
+  carries `provider`, `tool_calls`, `last_used_at` (nullable) and
+  `avg_tokens_per_session`. Mobile: `HermesApiService.kt:328-332`,
+  `AnalyticsResponses.kt`.
+- Profile scope: `/api/analytics` is in mobile's `PROFILE_SCOPED_PREFIXES`
+  (`data/remote/ProfileScopeInterceptor.kt:29-70`). The interceptor appends
+  `profile=<active>` when the URL has none and leaves an explicit `profile=`
+  alone. Desktop delta (intentional): the desktop REST layer has NO
+  path-prefix interceptor, and none of the existing REST modules use one. Each
+  typed call takes `profile: Option<&str>` explicitly (same as
+  `get_model_info`, `rest/model.rs`). A pinned profile is sent as
+  `?profile=`, and `None` omits the key.
+- Kotlin → Rust mapping: `Int`/`Long` → `i64`; `Double` → `f64`; non-null with
+  a default → `#[serde(default)]`; `Double? = null` → `Option<f64>`. Field
+  names are already snake_case on the wire, so no `rename` is needed.
+- Traced fact: mobile has no `insights.get` consumer (zero hits under
+  `data/ws/` for `insights`).
+
+### WS `insights.get` (fixture `InsightsGetParams` :16973, `InsightsGetResult` :17004)
+
+- Params: `days?`, `profile?`, `additionalProperties: false`, no required keys.
+- Result: `days`, `sessions`, `messages`, ALL required and `integer`. Desktop
+  decision: they are non-`Option` `i64`, so a payload missing one fails to
+  decode. This matches the contract's required-ness and avoids inventing zeros.
+  Locked by `insights_get_result_required_keys_are_non_optional`.
+- Profile: NOT in mobile `PROFILE_SCOPED_METHODS` (`data/ws/WsMethods.kt:181+`),
+  so the WS layer does NOT inject it. The typed param is explicit and optional,
+  the same rule as `cron.manage`. Locked by a drift assertion that the method
+  stays out of `ws::PROFILE_SCOPED_METHODS`.
+
+### WS `session.usage` request (fixture `SessionUsageParams` :32546)
+
+- Params: `session_id` (required), `profile?`. Explicit optional `profile`,
+  NOT WS-injected (not in mobile `PROFILE_SCOPED_METHODS`). Constant name
+  mobile: `WsMethods.kt:31` `SESSION_USAGE`; RPC name `session.usage`.
+- Result `SessionUsageResult` (:32586) has `additionalProperties: true` and
+  defaults on every member. Its properties are the `Usage` shape (:37780)
+  plus `credits_lines`. Desktop decision: every member is `Option`. Mobile
+  parses this by hand (`data/model/UsageSnapshotResponse.kt`
+  `parseUsageSnapshot`) and merges partial pushes (`mergeWith`), so an omitted
+  key must stay distinct from a real zero. This departs from the fixture's
+  `default: 0`. Locked by `session_usage_result_covers_every_fixture_property`.
+
+### Push `session.usage` (fixture `SessionUsagePayload` :32572, notification at :3682/:41039)
+
+- `SessionUsagePayload`: `required: [usage]`, `additionalProperties: false`,
+  description "`server._start_usage_ticker`". Mid-turn tick;
+  `message.complete` carries the authoritative final usage.
+- Mobile: `data/ws/EventParser.kt:341` → `WsEvent.SessionUsage(payload, sessionId)`.
+  `parseUsageSnapshot` accepts both the nested `{usage:{…}}` envelope and a
+  direct snapshot. The typed payload decodes only the nested fixture shape.
+- `credits_lines` appears on the result shape only (fixture); the push `Usage`
+  schema lacks it. The drift test pins `Usage` == result − `credits_lines`.
+
+### Typed surface as landed
+
+- `rest/analytics.rs`: `AnalyticsResponse` (+ daily/model/totals/skills/tools
+  rows), `ModelsAnalyticsResponse` (+ model/totals rows); `RestClient::
+  get_analytics_usage(days, profile)` and `get_analytics_models(days, profile)`.
+- `params.rs`: `InsightsGetParams`/`InsightsGetResult`,
+  `SessionUsageParams`/`SessionUsageResult`, `SessionUsagePayload`.
+- `methods.rs`: `INSIGHTS_GET`, `SESSION_USAGE` (both in `typed_methods()` and
+  `sample_params`). The push payload is not a method, so it has no descriptor.
+- Tests: `contract_drift.rs` (E4.1 block: presence, exact key tables, required
+  keys, the result⇄fixture round-trip, the push payload), `rest_analytics.rs`
+  (wiremock: `days`/`profile` query contract, bearer, typed 401), and unit
+  golden decodes in `rest/analytics.rs`. All example values only.

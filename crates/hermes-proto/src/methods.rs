@@ -154,13 +154,14 @@ use crate::rest::ModelOptionsResponse;
 
 use crate::params::{
     ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, CronManageParams, CronManageResult,
-    ModelOptionsParams, PluginsManageParams, PluginsManageResult, ProcessKillParams,
-    ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopParams, ProcessStopResult,
-    PromptSubmitParams, PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult,
-    SessionCreateParams, SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult,
-    SessionHistoryResult, SessionIdParams, SessionInterruptParams, SessionInterruptResult,
-    SessionListParams, SessionListResult, SessionResumeParams, SessionResumeResult,
-    SessionStatusResult,
+    InsightsGetParams, InsightsGetResult, ModelOptionsParams, PluginsManageParams,
+    PluginsManageResult, ProcessKillParams, ProcessKillResult, ProcessListParams,
+    ProcessListResult, ProcessStopParams, ProcessStopResult, PromptSubmitParams,
+    PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult, SessionCreateParams,
+    SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult, SessionHistoryResult,
+    SessionIdParams, SessionInterruptParams, SessionInterruptResult, SessionListParams,
+    SessionListResult, SessionResumeParams, SessionResumeResult, SessionStatusResult,
+    SessionUsageParams, SessionUsageResult,
 };
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
@@ -244,6 +245,8 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &CRON_MANAGE,
         &MODEL_OPTIONS,
         &PLUGINS_MANAGE,
+        &INSIGHTS_GET,
+        &SESSION_USAGE,
     ]
 }
 
@@ -286,6 +289,10 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ModelOptionsParams::all_fields_set()).ok()?)
     } else if method == PLUGINS_MANAGE.name {
         Some(serde_json::to_value(PluginsManageParams::all_fields_set()).ok()?)
+    } else if method == INSIGHTS_GET.name {
+        Some(serde_json::to_value(InsightsGetParams::all_fields_set()).ok()?)
+    } else if method == SESSION_USAGE.name {
+        Some(serde_json::to_value(SessionUsageParams::all_fields_set()).ok()?)
     } else {
         None
     }
@@ -320,6 +327,21 @@ pub const MODEL_OPTIONS: RpcMethod<ModelOptionsParams, ModelOptionsResponse> =
 /// profile (allowlist member, T3 rule) — the typed params carry NO profile.
 pub const PLUGINS_MANAGE: RpcMethod<PluginsManageParams, PluginsManageResult> =
     RpcMethod::new("plugins.manage");
+
+// ── Analytics + token usage (E4.1) ───────────────────────────────────────────
+
+/// Session/message counts over the trailing `days` (fixture `insights.get`;
+/// no mobile consumer). `profile` is an explicit optional param, never
+/// WS-injected (not in `PROFILE_SCOPED_METHODS`).
+pub const INSIGHTS_GET: RpcMethod<InsightsGetParams, InsightsGetResult> =
+    RpcMethod::new("insights.get");
+
+/// Cumulative token / context / cost counters for one session (fixture
+/// `session.usage`; mobile `WsMethods.kt:31` `SESSION_USAGE`). The same name is
+/// the mid-turn push event — its payload is [`crate::params::SessionUsagePayload`]
+/// (a notification, so it has no entry here).
+pub const SESSION_USAGE: RpcMethod<SessionUsageParams, SessionUsageResult> =
+    RpcMethod::new("session.usage");
 
 /// Send-only marker for methods whose result is parsed by dedicated parsing
 /// code rather than a typed result struct (mobile: `JsonElement` passthrough).

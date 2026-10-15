@@ -1172,6 +1172,134 @@ impl ContractParams for ModelOptionsParams {
     }
 }
 
+// ── Analytics + token usage (E4.1) ───────────────────────────────────────────
+
+/// `insights.get` params (fixture `InsightsGetParams`, `additionalProperties:
+/// false`, no required keys). `profile` is an EXPLICIT optional member: the
+/// method is not in mobile's `PROFILE_SCOPED_METHODS` (no mobile consumer), so
+/// the WS layer does not inject it — same rule as `cron.manage`.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct InsightsGetParams {
+    /// Trailing window in days; None ⇒ gateway default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub days: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl ContractParams for InsightsGetParams {
+    fn all_fields_set() -> Self {
+        Self {
+            days: Some(0),
+            profile: Some(String::new()),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("days", false), ("profile", false)]
+    }
+}
+
+/// `insights.get` result (fixture `InsightsGetResult`): `days`, `sessions`,
+/// `messages` are ALL schema-required, so they are non-`Option` — a payload
+/// missing one fails to decode rather than reading as a fabricated zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InsightsGetResult {
+    pub days: i64,
+    pub sessions: i64,
+    pub messages: i64,
+}
+
+/// `session.usage` request params (fixture `SessionUsageParams`): `session_id`
+/// required; `profile` an explicit optional member (not in mobile's
+/// `PROFILE_SCOPED_METHODS`, so never WS-injected).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionUsageParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl ContractParams for SessionUsageParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+            profile: Some(String::new()),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", true), ("profile", false)]
+    }
+}
+
+/// One cumulative usage snapshot — the `session.usage` RESULT (fixture
+/// `SessionUsageResult`, `additionalProperties: true`, every member defaulted)
+/// and the `usage` member of the push payload (fixture `Usage`). Every member
+/// is `Option`: mobile merges incremental pushes (`UsageSnapshotResponse.kt`
+/// `mergeWith`), so an omitted key must stay distinct from a real zero.
+/// `credits_lines` is only on the result shape (fixture), tolerated as absent
+/// on the push.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionUsageResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub completion: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calls: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compressions: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_used: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_max: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_estimated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_hit_pct: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_latency_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_tps: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_subagents: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dev_credits_spent_micros: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_lines: Option<Vec<String>>,
+}
+
+/// `session.usage` push payload (fixture `SessionUsagePayload`, `required:
+/// [usage]`, `additionalProperties: false`). Mid-turn tick; `message.complete`
+/// carries the authoritative final usage.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SessionUsagePayload {
+    pub usage: SessionUsageResult,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

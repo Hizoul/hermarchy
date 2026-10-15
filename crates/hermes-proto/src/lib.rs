@@ -21,15 +21,16 @@ pub use contract::{ContractError, ContractIndex, ParamsSchema};
 pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
 pub use methods::{
     CLIENT_CAPABILITIES, CONFIG_GET, CONFIG_SET, CRON_MANAGE, ContractMethodMeta, GATEWAY_PING,
-    HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, MODEL_OPTIONS, PLUGINS_MANAGE, PROCESS_KILL,
-    PROCESS_LIST, PROCESS_STOP, PROMPT_SUBMIT, RpcMethod, SESSION_CREATE, SESSION_EVENTS_SINCE,
-    SESSION_HISTORY, SESSION_INTERRUPT, SESSION_LIST, SESSION_REDIRECT, SESSION_RESUME,
-    SESSION_STATUS, SESSION_STEER,
+    HANDLED_SERVER_REQUESTS, INSIGHTS_GET, LEGACY_RESPOND_METHODS, MODEL_OPTIONS, PLUGINS_MANAGE,
+    PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, PROMPT_SUBMIT, RpcMethod, SESSION_CREATE,
+    SESSION_EVENTS_SINCE, SESSION_HISTORY, SESSION_INTERRUPT, SESSION_LIST, SESSION_REDIRECT,
+    SESSION_RESUME, SESSION_STATUS, SESSION_STEER, SESSION_USAGE,
 };
 pub use params::DESKTOP_SESSION_SOURCE;
 pub use params::{
     CronAction, CronIntOrString, CronJobRow, CronManageParams, CronManageResult, CronToggleValue,
-    ModelOptionsParams, PluginsAction, PluginsManageParams, PluginsManageResult,
+    InsightsGetParams, InsightsGetResult, ModelOptionsParams, PluginsAction, PluginsManageParams,
+    PluginsManageResult, SessionUsageParams, SessionUsagePayload, SessionUsageResult,
 };
 pub use rest::{
     ActiveProfileResponse, AgentPluginInstallBody, AuthMode, AuthProvider, AuxiliaryModelsResponse,

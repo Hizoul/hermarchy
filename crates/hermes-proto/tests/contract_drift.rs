@@ -763,3 +763,225 @@ fn model_surface_pin_only_methods_stay_in_the_contract() {
         );
     }
 }
+
+// ── E4.1: analytics + token usage (insights.get, session.usage) ─────────────
+
+/// Raw fixture schema by component name (`components.schemas.<name>`).
+fn fixture_schema(name: &str) -> serde_json::Value {
+    let root: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture parses");
+    root["components"]["schemas"][name].clone()
+}
+
+/// Sorted `(key, required)` table from a fixture params schema.
+fn fixture_key_table(name: &str) -> Vec<(String, bool)> {
+    let schema = fixture_schema(name);
+    let required: Vec<String> = schema["required"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut table: Vec<(String, bool)> = schema["properties"]
+        .as_object()
+        .expect("fixture schema has properties")
+        .keys()
+        .map(|k| (k.clone(), required.contains(k)))
+        .collect();
+    table.sort();
+    table
+}
+
+#[test]
+fn contract_still_exposes_insights_and_session_usage() {
+    let idx = contract();
+    assert!(
+        idx.is_method("insights.get"),
+        "contract dropped insights.get"
+    );
+    assert!(
+        idx.is_method("session.usage"),
+        "contract dropped session.usage"
+    );
+    // session.usage is ALSO a push notification (mid-turn tick); the drift
+    // test pins both faces of the same name.
+    assert!(
+        idx.notifications().any(|n| n == "session.usage"),
+        "contract dropped the session.usage push notification"
+    );
+}
+
+#[test]
+fn insights_and_session_usage_typed_descriptors_exist() {
+    let names: Vec<&str> = hermes_proto::methods::typed_methods()
+        .into_iter()
+        .map(|m| m.name())
+        .collect();
+    for name in ["insights.get", "session.usage"] {
+        assert!(names.contains(&name), "{name} must be a typed descriptor");
+    }
+}
+
+#[test]
+fn insights_get_params_table_matches_the_fixture_exactly() {
+    // Not profile-injected (no mobile consumer, not in PROFILE_SCOPED_METHODS),
+    // so `profile` is a REAL typed member: the table equals the fixture's
+    // properties with no subtraction.
+    assert!(
+        !hermes_proto::ws::PROFILE_SCOPED_METHODS.contains(&"insights.get"),
+        "insights.get must not be WS-injected (mobile parity: not profile-scoped)"
+    );
+    let expected = fixture_key_table("InsightsGetParams");
+    assert!(
+        expected.iter().all(|(_, required)| !required),
+        "InsightsGetParams grew required keys — re-evaluate the optional-only typed struct"
+    );
+    let mut declared: Vec<(String, bool)> = hermes_proto::methods::typed_methods()
+        .into_iter()
+        .find(|m| m.name() == "insights.get")
+        .expect("insights.get is typed")
+        .params_keys()
+        .iter()
+        .map(|(k, r)| (k.to_string(), *r))
+        .collect();
+    declared.sort();
+    assert_eq!(declared, expected, "insights.get params table drifted");
+}
+
+#[test]
+fn session_usage_params_table_matches_the_fixture_exactly() {
+    assert!(
+        !hermes_proto::ws::PROFILE_SCOPED_METHODS.contains(&"session.usage"),
+        "session.usage must not be WS-injected (mobile parity: not profile-scoped)"
+    );
+    let expected = fixture_key_table("SessionUsageParams");
+    assert_eq!(
+        expected,
+        vec![
+            ("profile".to_owned(), false),
+            ("session_id".to_owned(), true),
+        ],
+        "SessionUsageParams: fixture keys/requiredness changed"
+    );
+    let mut declared: Vec<(String, bool)> = hermes_proto::methods::typed_methods()
+        .into_iter()
+        .find(|m| m.name() == "session.usage")
+        .expect("session.usage is typed")
+        .params_keys()
+        .iter()
+        .map(|(k, r)| (k.to_string(), *r))
+        .collect();
+    declared.sort();
+    assert_eq!(declared, expected, "session.usage params table drifted");
+}
+
+#[test]
+fn insights_get_result_required_keys_are_non_optional() {
+    // Fixture: days/sessions/messages are all required. The typed result must
+    // refuse a payload missing any one of them (no fabricated zero).
+    let schema = fixture_schema("InsightsGetResult");
+    let mut required: Vec<String> = schema["required"]
+        .as_array()
+        .expect("InsightsGetResult.required")
+        .iter()
+        .map(|v| v.as_str().expect("key").to_owned())
+        .collect();
+    required.sort();
+    assert_eq!(required, ["days", "messages", "sessions"]);
+    let full = serde_json::json!({"days": 7, "sessions": 3, "messages": 42});
+    let ok: hermes_proto::params::InsightsGetResult =
+        serde_json::from_value(full.clone()).expect("full result decodes");
+    assert_eq!((ok.days, ok.sessions, ok.messages), (7, 3, 42));
+    for key in &required {
+        let mut partial = full.clone();
+        partial.as_object_mut().expect("object").remove(key);
+        assert!(
+            serde_json::from_value::<hermes_proto::params::InsightsGetResult>(partial).is_err(),
+            "InsightsGetResult decoded without required '{key}'"
+        );
+    }
+}
+
+#[test]
+fn session_usage_result_covers_every_fixture_property() {
+    // Round-trip a fully populated example through the typed struct: every
+    // fixture property must survive (no key silently dropped by the Rust side).
+    let schema = fixture_schema("SessionUsageResult");
+    let props = schema["properties"].as_object().expect("properties");
+    let mut sample = serde_json::Map::new();
+    for (key, spec) in props {
+        let ty = spec["anyOf"]
+            .as_array()
+            .and_then(|a| a.iter().find(|v| v["type"] != "null"))
+            .unwrap_or(spec);
+        let value = match ty["type"].as_str().unwrap_or("") {
+            "integer" => serde_json::json!(1),
+            "number" => serde_json::json!(1.5),
+            "boolean" => serde_json::json!(true),
+            "array" => serde_json::json!(["example line"]),
+            _ => serde_json::json!("example"),
+        };
+        sample.insert(key.clone(), value);
+    }
+    let typed: hermes_proto::params::SessionUsageResult =
+        serde_json::from_value(serde_json::Value::Object(sample.clone())).expect("decodes");
+    let back = serde_json::to_value(&typed).expect("serializes");
+    let mut wire: Vec<&str> = back
+        .as_object()
+        .expect("object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    wire.sort_unstable();
+    let mut fixture: Vec<&str> = props.keys().map(String::as_str).collect();
+    fixture.sort_unstable();
+    assert_eq!(
+        wire, fixture,
+        "SessionUsageResult dropped or invented a fixture key"
+    );
+}
+
+#[test]
+fn session_usage_push_payload_requires_usage_and_mirrors_the_usage_shape() {
+    let payload = fixture_schema("SessionUsagePayload");
+    let required: Vec<&str> = payload["required"]
+        .as_array()
+        .expect("SessionUsagePayload.required")
+        .iter()
+        .filter_map(|v| v.as_str())
+        .collect();
+    assert_eq!(required, ["usage"]);
+    assert!(
+        serde_json::from_value::<hermes_proto::params::SessionUsagePayload>(serde_json::json!({}))
+            .is_err(),
+        "payload without `usage` must not decode"
+    );
+    let ok: hermes_proto::params::SessionUsagePayload = serde_json::from_value(
+        serde_json::json!({"usage": {"model": "example-model", "input": 10, "cost_usd": 0.5}}),
+    )
+    .expect("nested usage decodes");
+    assert_eq!(ok.usage.input, Some(10));
+    assert_eq!(ok.usage.cost_usd, Some(0.5));
+    assert_eq!(ok.usage.output, None, "omitted key stays None, not zero");
+    // The push `Usage` shape is the result shape minus the result-only
+    // `credits_lines` member.
+    let usage_keys: std::collections::BTreeSet<String> = fixture_schema("Usage")["properties"]
+        .as_object()
+        .expect("Usage properties")
+        .keys()
+        .cloned()
+        .collect();
+    let result_keys: std::collections::BTreeSet<String> =
+        fixture_schema("SessionUsageResult")["properties"]
+            .as_object()
+            .expect("result properties")
+            .keys()
+            .filter(|k| k.as_str() != "credits_lines")
+            .cloned()
+            .collect();
+    assert_eq!(
+        usage_keys, result_keys,
+        "Usage vs SessionUsageResult drifted"
+    );
+}
