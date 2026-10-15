@@ -124,14 +124,15 @@ ApplicationWindow {
         switch (root.step) {
         case -1: {
             // The shell registry: config, plugins, then providers.
-            check(settings.sectionIds.length === 6
+            check(settings.sectionIds.length === 7
                   && settings.sectionIds[0] === "config"
                   && settings.sectionIds[1] === "model"
-                  && settings.sectionIds[2] === "skills"
-                  && settings.sectionIds[3] === "plugins"
-                  && settings.sectionIds[4] === "providers"
-                  && settings.sectionIds[5] === "keys",
-                  "section registry carries config, model, skills, plugins, providers, keys in order",
+                  && settings.sectionIds[2] === "toolsets"
+                  && settings.sectionIds[3] === "skills"
+                  && settings.sectionIds[4] === "plugins"
+                  && settings.sectionIds[5] === "providers"
+                  && settings.sectionIds[6] === "keys",
+                  "section registry carries config, model, toolsets, skills, plugins, providers, keys in order",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
