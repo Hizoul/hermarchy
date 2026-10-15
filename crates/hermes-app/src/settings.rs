@@ -74,11 +74,11 @@ mod tests {
 
     #[test]
     fn switching_through_the_registry_changes_the_page() {
-        // Only one section exists today (E3.4 lands just `config`); this
-        // still proves the switch mechanics a second E3.x section row will
-        // exercise for real once it lands (append-only registry growth).
         let mut state = SettingsState::default();
-        assert!(!state.set_active_section("config"));
+        assert!(state.set_active_section("toolsets"));
+        assert_eq!(state.active().id, "toolsets");
+        assert_eq!(state.active().qml_path, "qml/settings/toolsets.qml");
+        assert!(state.set_active_section("config"));
         assert_eq!(state.active().id, "config");
     }
 }

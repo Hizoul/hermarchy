@@ -16,6 +16,7 @@ use crate::keys;
 use crate::model;
 use crate::plugins;
 use crate::providers;
+use crate::toolsets;
 
 /// One named, deterministic, Qt-free check.
 pub struct SmokeCheck {
@@ -32,6 +33,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "model section: exact REST write descriptors + Kotlin-default MoA body",
         run: model::smoke_check,
+    },
+    SmokeCheck {
+        name: "toolsets section: request bodies + blank-skip + poll terminal + list filter",
+        run: toolsets::smoke_check,
     },
     SmokeCheck {
         name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
@@ -74,6 +79,12 @@ mod tests {
         assert_eq!(failures, 0, "{}", lines.join("\n"));
         assert_eq!(lines.len(), CHECKS.len());
         assert!(!CHECKS.is_empty(), "the config row must be registered");
+        assert!(
+            CHECKS
+                .iter()
+                .any(|c| c.name.starts_with("toolsets section")),
+            "the toolsets row must be registered"
+        );
     }
 
     #[test]

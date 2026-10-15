@@ -46,6 +46,9 @@ fn main() {
                 // Card E3.4 settings shell + config section:
                 "qml/settings/SettingsScreen.qml",
                 "qml/settings/config.qml",
+                // Card E3.7 toolsets section (list + detail page):
+                "qml/settings/toolsets.qml",
+                "qml/settings/toolsets_detail.qml",
                 // Card E3.6 model section:
                 "qml/settings/model.qml",
                 // Card E3.10 plugins section:
@@ -71,6 +74,7 @@ fn main() {
         "src/kanban_bridge.rs",
         "src/settings_bridge.rs",
         "src/config_bridge.rs",
+        "src/toolsets_bridge.rs",
         "src/model_bridge.rs",
         "src/plugins_bridge.rs",
         "src/providers_bridge.rs",

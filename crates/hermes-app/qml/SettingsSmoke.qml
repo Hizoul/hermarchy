@@ -43,6 +43,10 @@ ApplicationWindow {
         id: config
     }
 
+    Toolsets {
+        id: toolsets
+    }
+
     Providers {
         id: providers
     }
@@ -70,6 +74,7 @@ ApplicationWindow {
     Component.onCompleted: {
         report.push("settingssmoke: shell registry + config + providers fixtures, in-memory")
         config.startConfigFixture()
+        toolsets.startToolsetsFixture()
         providers.startProvidersFixture()
         envKeys.startKeysFixture()
         modelSettings.startModelFixture()
@@ -89,6 +94,8 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // Ticks to wait for queued engine ops to drain (toolsets leg, case 96).
+    property int settle: 0
     property int lastSeq: 0
 
     Timer {
@@ -98,6 +105,7 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             config.pumpConfig()
+            toolsets.pumpToolsets()
             modelSettings.pumpModelSettings()
             providers.pumpProviders()
             envKeys.pumpKeys()
@@ -109,13 +117,14 @@ ApplicationWindow {
         switch (root.step) {
         case -1: {
             // The shell registry: config, plugins, then providers.
-            check(settings.sectionIds.length === 5
+            check(settings.sectionIds.length === 6
                   && settings.sectionIds[0] === "config"
                   && settings.sectionIds[1] === "model"
-                  && settings.sectionIds[2] === "plugins"
-                  && settings.sectionIds[3] === "providers"
-                  && settings.sectionIds[4] === "keys",
-                  "section registry carries config, model, plugins, providers, keys in order",
+                  && settings.sectionIds[2] === "toolsets"
+                  && settings.sectionIds[3] === "plugins"
+                  && settings.sectionIds[4] === "providers"
+                  && settings.sectionIds[5] === "keys",
+                  "section registry carries the locked order with toolsets",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
@@ -237,6 +246,194 @@ ApplicationWindow {
                   "an invalid raw save surfaces the error", config.toast)
             check(config.yamlText === "not: [valid",
                   "the editor content survives a failed save", config.yamlText)
+            root.step = 90
+            return
+        }
+        case 90: {
+            // ── toolsets section: the shell switches to the registry row ──
+            settings.setActiveSection("toolsets")
+            check(settings.activeSection === "toolsets",
+                  "the toolsets row selects through the registry", settings.activeSection)
+            check(settings.sectionPage.indexOf("qml/settings/toolsets.qml") !== -1,
+                  "the toolsets page resolves through the registry", settings.sectionPage)
+            root.step = 91
+            return
+        }
+        case 91: {
+            // The page instantiated: activate + refresh ran against the fixture.
+            if (toolsets.refreshSeq < 1 || toolsets.listRows.length < 3)
+                return
+            var titles = toolsets.listRows.map(function (r) { return JSON.parse(r).title }).join(",")
+            check(titles === "Web,Browser,Terminal",
+                  "the list renders toolsets in server order with mobile titles", titles)
+            check(toolsets.statusFilter === "all", "the status filter starts at all", toolsets.statusFilter)
+            toolsets.setStatusFilter("disabled")
+            root.step = 92
+            return
+        }
+        case 92: {
+            if (toolsets.listRows.length !== 1)
+                return
+            check(JSON.parse(toolsets.listRows[0]).title === "Browser",
+                  "the disabled filter keeps only the disabled toolset", toolsets.listRows[0])
+            toolsets.setStatusFilter("all")
+            root.step = 93
+            return
+        }
+        case 93: {
+            if (toolsets.listRows.length !== 3)
+                return
+            // Toggle is optimistic + the PUT goes out; the list re-loads.
+            toolsets.toggle("web")
+            root.step = 94
+            return
+        }
+        case 94: {
+            if (toolsets.lastWriteCall !== "PUT api/tools/toolsets/web")
+                return
+            check(toolsets.lastWriteBody === "{\"enabled\":false}",
+                  "the toggle PUTs exactly {enabled}", toolsets.lastWriteBody)
+            check(JSON.parse(toolsets.listRows[0]).enabled === false,
+                  "the toggled row reflects the server answer", toolsets.listRows[0])
+            toolsets.openDetail("web")
+            toolsets.saveEnv("EXA_API_KEY", "   ") // blank: must send nothing
+            root.step = 95
+            return
+        }
+        case 95: {
+            if (toolsets.detailName !== "web" || toolsets.providerRows.length !== 3)
+                return
+            var names = toolsets.providerRows.map(function (r) { return JSON.parse(r).name }).join(",")
+            check(names === "exa,firecrawl,duckduckgo",
+                  "the detail renders the provider matrix in server order", names)
+            check(JSON.parse(toolsets.providerRows[0]).expanded === true,
+                  "the active provider is expanded by default",
+                  toolsets.providerRows[0])
+            check(toolsets.activeSearchBackend === "exa" && toolsets.activeExtractBackend === "firecrawl",
+                  "the active search/extract backends surface as cues",
+                  toolsets.activeSearchBackend + "/" + toolsets.activeExtractBackend)
+            root.settle = 0
+            root.step = 96
+            return
+        }
+        case 96: {
+            // Let the blank save (queued before this) drain through the engine.
+            if (root.settle++ < 10)
+                return
+            check(toolsets.lastWriteCall === "PUT api/tools/toolsets/web",
+                  "a blank env save sends no request", toolsets.lastWriteCall)
+            toolsets.saveEnv("EXA_API_KEY", "exa-smoke-key")
+            root.step = 97
+            return
+        }
+        case 97: {
+            if (toolsets.lastWriteCall !== "PUT api/tools/toolsets/web/env")
+                return
+            check(toolsets.lastWriteBody === "{\"env\":{\"EXA_API_KEY\":\"exa-smoke-key\"}}",
+                  "the env save PUTs one {KEY: value} pair", toolsets.lastWriteBody)
+            if (toolsets.toast !== "Saved EXA_API_KEY")
+                return
+            check(JSON.parse(toolsets.providerRows[0]).env_vars[0].is_set === true,
+                  "the saved key reads as set after the reload",
+                  toolsets.providerRows[0])
+            toolsets.requestDeleteEnv("FIRECRAWL_API_KEY")
+            root.step = 98
+            return
+        }
+        case 98: {
+            if (toolsets.pendingDeleteKey !== "FIRECRAWL_API_KEY")
+                return
+            check(toolsets.lastWriteCall === "PUT api/tools/toolsets/web/env",
+                  "opening the destructive confirm sends nothing", toolsets.lastWriteCall)
+            toolsets.cancelDeleteEnv()
+            root.step = 99
+            return
+        }
+        case 99: {
+            if (toolsets.pendingDeleteKey !== "")
+                return
+            check(toolsets.lastWriteCall === "PUT api/tools/toolsets/web/env",
+                  "cancelling the confirm sends no DELETE", toolsets.lastWriteCall)
+            toolsets.requestDeleteEnv("FIRECRAWL_API_KEY")
+            root.step = 100
+            return
+        }
+        case 100: {
+            if (toolsets.pendingDeleteKey !== "FIRECRAWL_API_KEY")
+                return
+            toolsets.confirmDeleteEnv()
+            root.step = 101
+            return
+        }
+        case 101: {
+            if (toolsets.lastWriteCall !== "DELETE api/env")
+                return
+            check(toolsets.lastWriteBody === "{\"key\":\"FIRECRAWL_API_KEY\"}",
+                  "the confirmed clear DELETEs the exact key", toolsets.lastWriteBody)
+            if (toolsets.toast !== "Cleared FIRECRAWL_API_KEY")
+                return
+            toolsets.revealEnv("EXA_API_KEY")
+            root.step = 102
+            return
+        }
+        case 102: {
+            if (JSON.parse(toolsets.providerRows[0]).env_vars[0].revealed !== "exa-smoke-key")
+                return
+            check(true, "reveal shows the stored value (UI only)")
+            toolsets.hideEnv("EXA_API_KEY")
+            root.step = 103
+            return
+        }
+        case 103: {
+            if (JSON.parse(toolsets.providerRows[0]).env_vars[0].revealed !== null)
+                return
+            check(true, "hide drops the revealed value")
+            toolsets.selectProvider("firecrawl")
+            root.step = 104
+            return
+        }
+        case 104: {
+            if (toolsets.toast.indexOf("Backend set to firecrawl") !== 0)
+                return
+            check(toolsets.toast === "Backend set to firecrawl — needs Nous Portal sign-in to activate",
+                  "a Nous-gated provider surfaces the sign-in cue", toolsets.toast)
+            check(toolsets.lastWriteBody === "{\"provider\":\"firecrawl\"}"
+                  && toolsets.lastWriteCall === "PUT api/tools/toolsets/web/provider",
+                  "the provider select PUTs exactly {provider}", toolsets.lastWriteCall)
+            toolsets.selectProvider("duckduckgo")
+            root.step = 105
+            return
+        }
+        case 105: {
+            if (toolsets.toast !== "Backend set to duckduckgo")
+                return
+            check(JSON.parse(toolsets.providerRows[2]).is_active === true,
+                  "a plain select activates the row", toolsets.providerRows[2])
+            toolsets.runPostSetup("ddgs")
+            root.step = 106
+            return
+        }
+        case 106: {
+            // Spawn, then the 1.2 s status poll until the action is terminal.
+            var ddg = JSON.parse(toolsets.providerRows[2])
+            if (ddg.runner_done_text === "" || ddg.runner_running)
+                return
+            check(toolsets.lastWriteCall === "POST api/tools/toolsets/web/post-setup"
+                  && toolsets.lastWriteBody === "{\"key\":\"ddgs\"}",
+                  "post-setup POSTs the exact path and {key}", toolsets.lastWriteCall)
+            check(ddg.runner_done_text === "Setup finished (exit 0)",
+                  "the runner shows the exit line when the poll is terminal", ddg.runner_done_text)
+            check(ddg.installed === true,
+                  "the terminal reload refreshes the readiness cue", ddg.status_text)
+            toolsets.closeDetail()
+            root.step = 107
+            return
+        }
+        case 107: {
+            if (toolsets.detailName !== "" || toolsets.listRows.length !== 3)
+                return
+            check(toolsets.detailName === "" && toolsets.listRows.length === 3,
+                  "back on the list the three toolsets render again", toolsets.listRows.length)
             root.step = 10
             return
         }
@@ -585,6 +782,7 @@ ApplicationWindow {
         interval: 20000
         running: true
         onTriggered: {
+            root.failures++
             root.report.push("FAIL watchdog timeout — the settings smoke never finished (step " + root.step + ")")
             root.finish()
         }

@@ -36,6 +36,8 @@ mod settings_smoke;
 mod shell;
 mod shortcuts;
 mod theme;
+mod toolsets;
+mod toolsets_bridge;
 
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;
