@@ -47,9 +47,9 @@ Item {
             driver.baselineSeq = shell.composerFocusSeq
             driver.expect(shell.currentScreen === "chat",
                           "landing screen is chat", shell.currentScreen)
-            driver.expect(shell.screenIds.length === 7
-                          && shell.screenLabels.join(",") === "Chat,Sessions,Connect,Logs,Cron,Kanban,Settings",
-                          "screens table surfaced from the registry (E3.4: 7th = Settings)")
+            driver.expect(shell.screenIds.length === 8
+                          && shell.screenLabels.join(",") === "Chat,Sessions,Connect,Logs,Cron,Kanban,Settings,Analytics",
+                          "screens table surfaced from the registry (E3.4: 7th = Settings; E4.3: 8th = Analytics)")
         },
         // ── ? opens the palette with registry order + first row selected ──
         function() {
@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,chat.focus_composer,app.open_palette,app.quit",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,chat.focus_composer,app.open_palette,app.quit",
                 "registry order before filtering")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -93,8 +93,8 @@ Item {
         // ── the palette listing is screen-scoped ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            driver.expect(shell.paletteIds.length === 9,
-                          "connect screen lists 9 commands (E3.4: 7 nav rows)",
+            driver.expect(shell.paletteIds.length === 10,
+                          "connect screen lists 10 commands (E4.3: 8 nav rows)",
                           shell.paletteIds.length)
             driver.expect(shell.paletteIds.indexOf("chat.focus_composer") === -1,
                           "chat-scoped composer action is absent on connect")
@@ -133,10 +133,10 @@ Item {
         // ── selection clamps at both ends; no rows keeps the palette sane ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            for (var i = 0; i < 10; i++)
+            for (var i = 0; i < 12; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 9,
-                          "Down clamps at the last of 10 rows (E3.4 table)",
+            driver.expect(shell.paletteIndex === 10,
+                          "Down clamps at the last of 11 chat rows (E4.3 table)",
                           shell.paletteIndex)
             for (var j = 0; j < 10; j++)
                 shell.handleKey(driver.keyUp, 0, "")
