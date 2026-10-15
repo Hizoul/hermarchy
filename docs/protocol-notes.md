@@ -4595,6 +4595,27 @@ GET `…/{id}/poll/{session_id}` · DELETE `api/providers/oauth/{id}` · DELETE
 - Desktop renders the add form's provider as a free TextField (mobile:
   same free text field) — no provider dropdown in either.
 
+### Implementation deltas (E3.8 landed, 2026-10-15)
+- Start failure and an unknown flow shape both surface as an inline ERROR
+  in the flow panel (mobile drops to IDLE, so its error is never shown).
+- The poll loop lives in the engine task as a `tokio::select!` deadline
+  armed only while POLLING; it is disarmed on approve/fail/cancel/dismiss
+  and on a profile switch.
+- The pkce auth URL is opened only when it is an http(s) URL with no
+  whitespace or control characters; otherwise the flow goes to ERROR.
+  The QML opens it with `Qt.openUrlExternally` (QDesktopServices/xdg-open).
+- The add-credential key is trimmed at both ends and is cleared from the form
+  only after the engine accepts it, so a failed add keeps what was typed.
+  Labels are trimmed; a blank label is omitted from the POST body.
+- Pool entries without an index are listed as not removable. Remove on a
+  negative index is refused with a toast and sends no request.
+- Fixture-only `last_call` records mutating and flow calls only (start,
+  submit, poll, cancel, disconnect, pool add/remove). Catalog and pool
+  refresh GETs are not recorded, so the smoke asserts the last action.
+- Registry: `providers` is appended after `config`. The locked order
+  (config, model, toolsets, skills, plugins, providers, keys) needs the
+  model/toolsets/skills/plugins rows inserted BEFORE `providers`.
+
 ## Plugins section (E3.10 — implementation facts, 2026-10-15)
 
 Landed as: `crates/hermes-app/src/plugins.rs` (Qt-free engine + pure fns +
@@ -4670,3 +4691,66 @@ Collision hotspots (shared with sibling E3 cards in the same working tree):
 (one module line, one qml/bridge entry, one registry row between `skills` and
 `providers`, one smoke row, one `Plugins {}` + one pump line, one ordering
 assertion).
+
+## Toolsets section — as landed (E3.7, 2026-10-15)
+
+Files: `src/toolsets.rs` (Qt-free engine + pure core + smoke row),
+`src/toolsets_bridge.rs` (QObject `Toolsets`, one app-level instance in
+`main.qml` + the settingssmoke driver), `qml/settings/toolsets.qml` (list +
+drill-in Loader), `qml/settings/toolsets_detail.qml` (detail page). Registry:
+`toolsets` row sits after `config` and before `providers` (locked order).
+
+### Desktop deltas (as landed; each one is intentional, none is silent)
+- Rendering transport: one JSON string per row (`listRows`, `providerRows`);
+  provider → env-var is nested, which parallel arrays cannot carry. QML
+  `JSON.parse`s the entries and computes nothing.
+- Readiness cue text + colour kind are computed in Rust from `status`
+  (`provider_readiness`), strings from `strings.xml:968-971`; the legacy
+  heuristic (no `status` → ready iff no env vars or all set) is kept.
+- Completed-action reloads (card rule "every completed action re-loads its
+  view"): toggle success re-lists; select / env save / env clear / post-setup
+  terminal re-load the config. Mobile re-lists nothing after a toggle and
+  patches `isSet` locally instead.
+- Env save `isSet`: taken from the server answer (`is_set[KEY]`; a key in
+  `skipped[]` is never shown as set; toast `Not saved KEY: skipped by the
+  server`). Mobile sets `isSet=true` unconditionally.
+- Env allowlist: enforced SERVER-side (`skipped[]`). The UI only offers the
+  provider's declared `env_vars` keys, so no second client allowlist is
+  invented.
+- Blank env value: no request at all (`env_save_request` → None; mobile
+  `saveEnvVar` guard, `ToolsetDetailViewModel.kt:172`).
+- Destructive gate: Clear opens a confirm (mobile AlertDialog "Remove key?" /
+  "This clears %1$s from the environment.") held as `pending_delete_key` in
+  the engine; the DELETE goes out only on Confirm. Reveal has no gate (mobile
+  parity). Revealed values ride the UI snapshot only and are never logged.
+- Post-setup poll: engine-owned tokio task holding an `Arc<RestClient>`
+  (not a clone of the client), ticks back through the engine inbox. Cadence
+  1200 ms, delay-first; terminal = `running != true`; a failed tick is
+  skipped (mobile parity, no retry cap). `closePostSetup` aborts the watcher
+  only — the server-side action keeps running (same as mobile).
+- Engine serialization: the engine is serial (config precedent). A slow toggle
+  or reveal therefore queues behind it; post-setup never blocks the inbox.
+
+### Fixture + smoke (what --settingssmoke proves for this section)
+- Rust table row `toolsets::smoke_check` (pure): exact JSON bodies for toggle
+  `{"enabled":…}`, provider `{"provider":…}`, env `{"env":{K:v}}`, post-setup
+  `{"key":…}`; blank env → no request; poll terminal rule; readiness ladder;
+  disabled filter. Plus unit tests (filter, title, readiness, Nous toast, env
+  patch, select toast, post-setup copy) and a real fixture-engine test that
+  drives the spawn → 1.2 s poll → terminal reload end-to-end.
+- QML leg (driver steps 90–107, between the config leg and the providers
+  leg): registry selection, list order + filter, toggle PUT body, detail
+  provider matrix + cues, blank-save-sends-nothing, env PUT body, the
+  confirm gate (open sends nothing, cancel sends nothing, confirm DELETEs the
+  exact key), reveal/hide, Nous sign-in toast, select PUT body, post-setup
+  POST body + terminal state, back to the list.
+- Driver fix (shared file): the watchdog now counts as a failure. Before this,
+  a hung leg printed `FAIL watchdog` and still reported `0 failed`.
+
+### Gate evidence (private podman volume, clone of HEAD + this commit)
+- `cargo fmt --check` clean; `cargo clippy -p hermes-app --all-targets -D
+  warnings` clean; `cargo test -p hermes-app` 194 passed; color-literal guard
+  clean; `--selftest` ok; `--settingssmoke` 45 checks, 0 failed;
+  `cargo test -p hermes-proto` unaffected (153 + 30 + 55 + 9, 0 failed).
+- Found and fixed during the gate: both new QML files were missing
+  `import com.m57.rustyhermes 1.0` (Theme / state-view types unresolved).
