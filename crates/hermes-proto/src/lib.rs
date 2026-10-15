@@ -21,14 +21,25 @@ pub use contract::{ContractError, ContractIndex, ParamsSchema};
 pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
 pub use methods::{
     CLIENT_CAPABILITIES, CONFIG_GET, CONFIG_SET, CRON_MANAGE, ContractMethodMeta, GATEWAY_PING,
-    HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP,
-    PROMPT_SUBMIT, RpcMethod, SESSION_CREATE, SESSION_EVENTS_SINCE, SESSION_HISTORY,
+    HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, PLUGINS_MANAGE, PROCESS_KILL, PROCESS_LIST,
+    PROCESS_STOP, PROMPT_SUBMIT, RpcMethod, SESSION_CREATE, SESSION_EVENTS_SINCE, SESSION_HISTORY,
     SESSION_INTERRUPT, SESSION_LIST, SESSION_REDIRECT, SESSION_RESUME, SESSION_STATUS,
     SESSION_STEER,
 };
 pub use params::DESKTOP_SESSION_SOURCE;
 pub use params::{
     CronAction, CronIntOrString, CronJobRow, CronManageParams, CronManageResult, CronToggleValue,
+};
+pub use params::{PluginsAction, PluginsManageParams, PluginsManageResult};
+pub use rest::{
+    AgentPluginInstallBody, DashboardPluginMeta, PluginCatalogCapabilities, PluginCatalogEntry,
+    PluginCatalogRemovedEntry, PluginCatalogResponse, PluginInfo, PluginManifestData,
+    PluginProvidersPutRequest, PluginTabInfo, PluginUpdateRequest, PluginUpdateResult,
+    PluginVisibilityRequest, PluginsHubProviders, PluginsHubResponse, ProviderOption,
+    SaveSkillContentRequest, Skill, SkillContentResponse, SkillHubInstallRequest,
+    SkillHubInstalledEntry, SkillHubPreviewResponse, SkillHubSearchResponse, SkillHubSource,
+    SkillHubSourcesResponse, SkillHubUninstallRequest, SkillScanFinding, SkillScanResponse,
+    ToggleSkillRequest,
 };
 pub use rest::{
     AuthMode, AuthProvider, ChildTaskResult, CreateCronJobRequest, CronBlueprint,

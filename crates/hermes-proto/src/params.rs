@@ -11,6 +11,7 @@
 
 use crate::methods::ContractParams;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// `session.create` params (mobile `SessionPrompt.kt`): the subset mobile
 /// sends. Omitted-but-contract-legal members are unknown to us, so callers
@@ -823,6 +824,311 @@ pub struct CronManageResult {
     pub scoped: Option<String>,
 }
 
+// ── Plugins: `plugins.manage` (E3.3) ────────────────────────────────────────
+
+/// `plugins.manage` action values the mobile surface ACTUALLY exercises over
+/// the WS method, exactly: `list` + `settings`
+/// (`data/ws/PluginManageRepository.kt`) and `remove`
+/// (`data/ws/PluginRemovalRepository.kt:23` — the uninstall path; the REST
+/// plugin surface has NO uninstall). The remaining fixture `PluginsAction`
+/// values (`toggle`, `install`, `update`, `onboarding`) are mobile-REST-only
+/// and stay UNTYPED here (drift test pins the subset relation, not equality —
+/// contract grows are safe; upstream REMOVAL of one of these three breaks).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PluginsAction {
+    #[default]
+    #[serde(rename = "list")]
+    List,
+    #[serde(rename = "settings")]
+    Settings,
+    #[serde(rename = "remove")]
+    Remove,
+}
+
+impl PluginsAction {
+    /// The three typed wire values (declaration order).
+    pub const WIRE_VALUES: &'static [&'static str] = &["list", "settings", "remove"];
+}
+
+/// `plugins.manage` params (fixture `PluginsManageParams`,
+/// `additionalProperties: false`, no required keys — `action` always
+/// encoded by the client, never as a null key). Mobile contract class
+/// `data/ws/contract/PluginsManageParams.kt` types `action: String`; the
+/// desktop narrows it to [`PluginsAction`].
+///
+/// `profile` is EXCLUDED on purpose (`plugins.manage` IS in mobile's
+/// `PROFILE_SCOPED_METHODS`, `WsMethods.kt:228` — "methods_tools.py:
+/// @_scoped_rpc" — and in the desktop allowlist shipped with T3,
+/// `src/ws/channel.rs`): the WS layer injects the active profile exactly
+/// like `session.*`/`projects.*`; a struct field would let callers send it
+/// twice (T3 rule, pinned by the drift test — the fixture's `profile` key
+/// is subtracted, the E1.1 rule; NOT the cron rule).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginsManageParams {
+    /// The verb; omitted members of the action family stay home (mobile:
+    /// "every other field is omitted when null").
+    pub action: PluginsAction,
+    /// `toggle` target key on mobile's settings path — the canonical key
+    /// (`AgentPluginRow.key`) for `settings` (falls back to `name`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identifier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub force: Option<bool>,
+    /// Mobile `ref` member (keyword in Rust): wire key `ref` via the rename.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_capabilities: Option<bool>,
+    /// `settings` values `{setting_key: value}` — non-secret schema keys
+    /// only; arbitrary JSON values (mobile `JsonObject`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub values: Option<serde_json::Map<String, Value>>,
+}
+
+impl ContractParams for PluginsManageParams {
+    fn all_fields_set() -> Self {
+        let mut values = serde_json::Map::new();
+        values.insert("k".to_owned(), Value::Null);
+        Self {
+            action: PluginsAction::List,
+            key: Some(String::new()),
+            name: Some(String::new()),
+            enable: Some(false),
+            identifier: Some(String::new()),
+            repo: Some(String::new()),
+            catalog_name: Some(String::new()),
+            force: Some(false),
+            reference: Some(String::new()),
+            accept_capabilities: Some(false),
+            values: Some(values),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[
+            ("action", false),
+            ("key", false),
+            ("name", false),
+            ("enable", false),
+            ("identifier", false),
+            ("repo", false),
+            ("catalog_name", false),
+            ("force", false),
+            ("ref", false),
+            ("accept_capabilities", false),
+            ("values", false),
+        ]
+    }
+}
+
+/// One `plugins.manage` row — the fixture `AgentPluginRow` (WS shape, NOT
+/// the REST `PluginInfo` in `src/rest/plugins.rs`: `status` vs
+/// `runtime_status`, `key` + settings schema vs dashboard manifest). All
+/// fields tolerant (`name` required upstream but read as an Option like
+/// every E1.1 row struct). `value`/`default` of the fields ride raw JSON.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AgentPluginRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portable: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_desktop_half: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub servers: Option<Vec<PluginServerRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_schema: Option<Vec<PluginSettingField>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_tier: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installed_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned_sha: Option<String>,
+}
+
+/// One MCP-ish server row of an agent plugin (fixture `PluginServerRow`,
+/// mobile `data/ws/PluginManager...` — `data/ws/PluginManageModels.kt`):
+/// `name` + `state` + `sentence` are required upstream; tolerant reader
+/// keeps Option.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginServerRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<PluginServerState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sentence: Option<String>,
+}
+
+/// Server-connection state of a plugin's backend server. Contract lock:
+/// EXACTLY the fixture's nine values (fixture 1.3.2), which is a SUPERSET
+/// of mobile's seven-valued enum (`hermes_not_connected` +
+/// `unsupported_gpu` are newer — mobile cannot decode rows carrying either,
+/// a recorded live mobile bug class; protocol-notes "E3.3").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginServerState {
+    #[serde(rename = "connected")]
+    Connected,
+    #[serde(rename = "app_not_running")]
+    AppNotRunning,
+    #[serde(rename = "hermes_not_connected")]
+    HermesNotConnected,
+    #[serde(rename = "endpoint_unavailable")]
+    EndpointUnavailable,
+    #[serde(rename = "no_interactive_session")]
+    NoInteractiveSession,
+    #[serde(rename = "version_too_old")]
+    VersionTooOld,
+    #[serde(rename = "missing_app")]
+    MissingApp,
+    #[serde(rename = "unsupported_gpu")]
+    UnsupportedGpu,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+impl PluginServerState {
+    /// Every wire value in contract-declaration order (the drift test
+    /// compares this against the fixture's `PluginServerState` enum).
+    pub const WIRE_VALUES: &'static [&'static str] = &[
+        "connected",
+        "app_not_running",
+        "hermes_not_connected",
+        "endpoint_unavailable",
+        "no_interactive_session",
+        "version_too_old",
+        "missing_app",
+        "unsupported_gpu",
+        "unknown",
+    ];
+}
+
+/// One `config_schema` key of a plugin manifest (fixture
+/// `PluginSettingField`, mobile `data/ws/PluginManageModels.kt`
+/// field-for-field): `string|number|boolean|enum|secret|json` types;
+/// `secret` fields carry NO value — `env` names the `.env` variable and
+/// `has_value` whether it is set (SECRET settings route to the `api/env`
+/// cluster, another E3 card; see protocol-notes).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PluginSettingField {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Kotlin property `type` (keyword in Rust) — wire key `type`
+    /// (cron `CronBlueprintField.field_type` precedent).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub field_type: Option<PluginSettingFieldType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_value: Option<bool>,
+}
+
+/// `PluginSettingField.type` values — EXACTLY the fixture enum (fixture ==
+/// mobile here).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PluginSettingFieldType {
+    #[serde(rename = "string")]
+    String,
+    #[serde(rename = "number")]
+    Number,
+    #[serde(rename = "boolean")]
+    Boolean,
+    #[serde(rename = "enum")]
+    Enum,
+    #[serde(rename = "secret")]
+    Secret,
+    #[serde(rename = "json")]
+    Json,
+}
+
+impl PluginSettingFieldType {
+    /// Every wire value (the drift test compares against the fixture).
+    pub const WIRE_VALUES: &'static [&'static str] =
+        &["string", "number", "boolean", "enum", "secret", "json"];
+}
+
+/// `plugins.manage` result (fixture `PluginsManageResult`,
+/// `additionalProperties: false`, NO required keys — `{}` legal, the
+/// tolerant pass-through the card mandates). Reader is exactly the fields
+/// the mobile consumers read (`PluginManageRepository` list/settings +
+/// `PluginRemovalRepository` remove): the fixture's remaining keys
+/// (`user_count`, `bundled_count`, `restart_required`, `gateway_reloaded`,
+/// `activation`, `warnings`, `missing_env`, `python_dependencies`,
+/// `known_issues`, `after_install_path`, `enabled`, `plugin_name`,
+/// `onboarding`) stay untyped here (tolerant-reader rule; extend only when
+/// a plugins-engine card consumes them).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PluginsManageResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<Vec<AgentPluginRow>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ok: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<AgentPluginRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub written: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consent_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<std::collections::HashMap<String, Vec<String>>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_lines: Option<Vec<String>>,
+    /// `remove` answered plus the removed plugin was the live
+    /// memory.provider (fixture description).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cleared_memory_provider: Option<bool>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1201,5 +1507,139 @@ mod tests {
         // Mobile `killed ?: 0` parity helper shape.
         assert_eq!(stop.killed.unwrap_or(0), 3);
         assert_eq!(ProcessStopResult::default().killed.unwrap_or(0), 0);
+    }
+
+    // ── Plugins: plugins.manage (E3.3) ──────────────────────────────────────
+
+    #[test]
+    fn plugins_action_serializes_to_the_typed_wire_values() {
+        for (value, expected) in [
+            (PluginsAction::List, "list"),
+            (PluginsAction::Settings, "settings"),
+            (PluginsAction::Remove, "remove"),
+        ] {
+            assert_eq!(
+                serde_json::to_value(value).unwrap(),
+                serde_json::json!(expected),
+                "plugins action rename drifted from PluginsAction::WIRE_VALUES"
+            );
+        }
+        assert_eq!(PluginsAction::WIRE_VALUES.len(), 3);
+
+        // The typed subset DECODES the fixture's live values exactly.
+        for wire in PluginsAction::WIRE_VALUES {
+            let decoded: PluginsAction = serde_json::from_value(serde_json::json!(wire)).unwrap();
+            assert_eq!(
+                serde_json::to_value(decoded).unwrap(),
+                serde_json::json!(wire)
+            );
+        }
+    }
+
+    #[test]
+    fn plugins_manage_params_wire_shape() {
+        // settings action (mobile saveSettings): key + values + NOTHING else;
+        // NO `profile` key ever — the WS layer injects it (T3 rule).
+        let mut values = serde_json::Map::new();
+        values.insert("interval".into(), serde_json::json!(30));
+        values.insert("mode".into(), serde_json::json!("fast"));
+        let out = serde_json::to_value(PluginsManageParams {
+            action: PluginsAction::Settings,
+            key: Some("kanban".into()),
+            values: Some(values),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            out,
+            serde_json::json!({
+                "action": "settings", "key": "kanban",
+                "values": {"interval": 30, "mode": "fast"}
+            }),
+            "no profile key, no null keys for unset members"
+        );
+        assert!(out.get("profile").is_none());
+
+        // remove action (mobile PluginRemovalRepository).
+        let remove = serde_json::to_value(PluginsManageParams {
+            action: PluginsAction::Remove,
+            name: Some("achievements".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(
+            remove,
+            serde_json::json!({"action": "remove", "name": "achievements"})
+        );
+
+        // Bare list action.
+        assert_eq!(
+            serde_json::to_value(PluginsManageParams::default()).unwrap(),
+            serde_json::json!({"action": "list"})
+        );
+
+        // Decode side: the full FIXTURE member set decodes (unknown keys
+        // tolerated); a NON-typed action value (`install` — fixture-legal,
+        // mobile-REST-only) FAILS the strict enum decode, exactly the
+        // contract-lock rule for params (the drift test pins the subset).
+        let full: PluginsManageParams = serde_json::from_value(serde_json::json!({
+            "action": "settings", "profile": "work", "key": "k", "name": "n",
+            "enable": true, "identifier": "i", "repo": "r", "catalog_name": "c",
+            "force": true, "ref": "v1", "accept_capabilities": false,
+            "values": {}, "unknown_key": "tolerated-params"
+        }))
+        .expect("all fixture members decode");
+        assert_eq!(full.action, PluginsAction::Settings);
+        assert_eq!(full.reference.as_deref(), Some("v1"));
+        assert!(
+            serde_json::from_value::<PluginsManageParams>(serde_json::json!({"action": "install"}))
+                .is_err(),
+            "untyped fixture actions must not silently decode to a default verb"
+        );
+    }
+
+    #[test]
+    fn plugins_manage_result_reads_the_mobile_consumers_fields() {
+        let r: PluginsManageResult = serde_json::from_value(serde_json::json!({
+            "plugins": [{
+                "name": "kanban", "key": "kanban", "status": "enabled", "portable": true,
+                "servers": [{"name": "kanban-mcp", "state": "hermes_not_connected",
+                             "sentence": "waiting"}],
+                "settings_schema": [
+                    {"key": "interval", "type": "number", "label": "Interval",
+                     "description": "", "required": false, "value": 30, "default": 60,
+                     "choices": null, "env": null, "has_value": true},
+                    {"key": "token", "type": "secret", "label": "Token",
+                     "env": "KANBAN_TOKEN", "has_value": true}
+                ],
+                "unknown": "tolerated"
+            }],
+            "ok": false, "consent_required": true,
+            "delta": {"tools": ["kanban.board"]}, "delta_lines": ["tools: +kanban.board"],
+            "cleared_memory_provider": true, "sha": "abc", "written": ["settings"],
+            "user_count": 3, "restart_required": false, "activation": {"v": 1}
+        }))
+        .unwrap();
+        let row = &r.plugins.as_ref().unwrap()[0];
+        assert_eq!(row.key.as_deref(), Some("kanban"));
+        let server = &row.servers.as_ref().unwrap()[0];
+        assert_eq!(
+            server.state,
+            Some(PluginServerState::HermesNotConnected),
+            "fixture-era state decodes (mobile's 7-value enum cannot)"
+        );
+        let fields = row.settings_schema.as_ref().unwrap();
+        assert_eq!(fields[0].field_type, Some(PluginSettingFieldType::Number));
+        assert_eq!(fields[1].field_type, Some(PluginSettingFieldType::Secret));
+        assert_eq!(fields[1].env.as_deref(), Some("KANBAN_TOKEN"));
+        assert_eq!(r.consent_required, Some(true));
+        assert_eq!(r.cleared_memory_provider, Some(true));
+
+        // Empty pass-through result decodes to default (tolerant).
+        assert_eq!(
+            serde_json::from_value::<PluginsManageResult>(serde_json::json!({})).unwrap(),
+            PluginsManageResult::default()
+        );
+        assert!(serde_json::to_value(PluginsManageParams::all_fields_set()).is_ok());
     }
 }

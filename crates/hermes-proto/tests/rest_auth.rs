@@ -1807,3 +1807,499 @@ async fn config_and_env_delete_401_are_typed_auth_expired_never_retried() {
     assert!(matches!(err, RestError::AuthExpired { .. }));
     server.verify().await;
 }
+
+// ── E3.3: REST skills (`api/skills*`) + plugins dashboard surface ───────────
+
+// (No `ActionResponse` import: already bound above by the E3.1 block —
+// parallel cards share this file; duplicate module-level `use` would be E0252.
+// The query-absence helper is E3.3-named for the same collision reason.)
+use hermes_proto::rest::{
+    AgentPluginInstallBody, PluginProvidersPutRequest, SaveSkillContentRequest,
+    SkillHubInstallRequest, SkillHubUninstallRequest, ToggleSkillRequest,
+};
+
+/// E3.3-named variant of the query-param-absence matcher (the E3.1 block
+/// owns `absent_query_param`; one name per file, parallel-worker rule).
+fn absent_query_e33(name: &'static str) -> impl Fn(&Request) -> bool + Send + Sync + Copy {
+    move |request: &Request| !request.url.query_pairs().any(|(k, _)| k == name)
+}
+
+#[tokio::test]
+async fn skills_rest_surface_decodes_and_sends_the_traced_bodies() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills"))
+        .and(header("authorization", "Bearer tok-1"))
+        .and(absent_header("cookie"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"name": "nowcast", "description": "KNMI nowcast", "enabled": true,
+             "source": "hub", "pinned": true, "linked_files": ["ref/a.md"]},
+            {"name": "builtin-helper", "enabled": false}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills/content"))
+        .and(query_param("name", "nowcast"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "nowcast", "content": "# KNMI nowcast\n…"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/skills/content"))
+        .and(body_json(
+            json!({"name": "nowcast", "content": "# KNMI nowcast\n\nnew"}),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/skills/toggle"))
+        .and(body_json(
+            json!({"name": "builtin-helper", "enabled": true}),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let skills = client.get_skills().await.expect("list");
+    assert_eq!(skills.len(), 2);
+    assert_eq!(skills[0].pinned, Some(true));
+    assert_eq!(
+        skills[0].linked_files.as_deref(),
+        Some(["ref/a.md".to_owned()].as_slice())
+    );
+    assert_eq!(skills[1].source, None);
+
+    let content = client.get_skill_content("nowcast").await.expect("content");
+    assert_eq!(content.content, "# KNMI nowcast\n…");
+    client
+        .save_skill_content(SaveSkillContentRequest {
+            name: "nowcast".into(),
+            content: "# KNMI nowcast\n\nnew".into(),
+        })
+        .await
+        .expect("save");
+    client
+        .toggle_skill(ToggleSkillRequest {
+            name: "builtin-helper".into(),
+            enabled: true,
+        })
+        .await
+        .expect("toggle");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn skills_rest_surface_cookie_mode_replays_the_session_cookie() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"name": "s", "enabled": true}
+        ])))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let skills = client.get_skills().await.expect("list");
+    assert_eq!(skills.len(), 1);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn skills_hub_rest_surface_runs_every_endpoint_with_traced_query_shapes() {
+    let server = MockServer::start().await;
+    // Mobile's search passes ONLY `q` (source/limit default null — omitted).
+    Mock::given(method("GET"))
+        .and(path("/api/skills/hub/search"))
+        .and(query_param("q", "weather"))
+        .and(absent_query_e33("source"))
+        .and(absent_query_e33("limit"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "results": [{"name": "weather", "identifier": "org/hub/weather",
+                         "trust_level": "official"}],
+            "source_counts": {"hub": 1},
+            "installed": {"weather": {"scan_verdict": "pass"}}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Source/limit filters ride when set.
+    Mock::given(method("GET"))
+        .and(path("/api/skills/hub/search"))
+        .and(query_param("q", "weather"))
+        .and(query_param("source", "hub"))
+        .and(query_param("limit", "5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"results": []})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills/hub/preview"))
+        .and(query_param("identifier", "org/hub/weather"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "name": "weather", "skill_md": "# Weather", "files": ["SKILL.md"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills/hub/scan"))
+        .and(query_param("identifier", "org/hub/weather"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "identifier": "org/hub/weather", "verdict": "pass", "findings": [],
+            "severity_counts": {}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/skills/hub/install"))
+        .and(body_json(json!({"identifier": "org/hub/weather"})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok": true, "name": "weather"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/skills/hub/uninstall"))
+        .and(body_json(json!({"name": "weather"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills/hub/sources"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "sources": [{"id": "hub", "searchable": true}], "index_available": true,
+            "featured": [{"name": "kanban"}]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Mobile call site: default EMPTY body map.
+    Mock::given(method("POST"))
+        .and(path("/api/skills/hub/update"))
+        .and(body_json(json!({})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok": true, "message": "updated"})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let search = client
+        .search_skills_hub("weather", None, None)
+        .await
+        .expect("search");
+    assert_eq!(
+        search.results[0].identifier.as_deref(),
+        Some("org/hub/weather")
+    );
+    assert_eq!(search.source_counts.as_ref().unwrap()["hub"], 1);
+    assert_eq!(
+        search.installed.as_ref().unwrap()["weather"]
+            .scan_verdict
+            .as_deref(),
+        Some("pass")
+    );
+    let filtered = client
+        .search_skills_hub("weather", Some("hub"), Some(5))
+        .await
+        .expect("filtered search");
+    assert!(filtered.results.is_empty());
+
+    let preview = client
+        .preview_hub_skill("org/hub/weather")
+        .await
+        .expect("preview");
+    assert_eq!(preview.skill_md, "# Weather");
+    let scan = client
+        .scan_hub_skill("org/hub/weather")
+        .await
+        .expect("scan");
+    assert_eq!(scan.verdict.as_deref(), Some("pass"));
+    let installed = client
+        .install_hub_skill(SkillHubInstallRequest {
+            identifier: "org/hub/weather".into(),
+            profile: None,
+        })
+        .await
+        .expect("install");
+    assert_eq!(installed.ok, Some(true));
+    let removed = client
+        .uninstall_hub_skill(SkillHubUninstallRequest {
+            name: "weather".into(),
+            profile: None,
+        })
+        .await
+        .expect("uninstall");
+    assert_eq!(removed.ok, Some(true));
+    let sources = client.get_skill_hub_sources().await.expect("sources");
+    assert_eq!(sources.sources[0].id, "hub");
+    assert!(sources.index_available.unwrap_or(false));
+    let updated = client.update_skills_from_hub().await.expect("hub update");
+    assert_eq!(updated.message.as_deref(), Some("updated"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn skills_calls_401_is_typed_auth_expired_never_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/skills"))
+        .and(header("authorization", "Bearer stale-tok"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "session token expired"
+        })))
+        // expect(EXACTLY 1): a 401 is never retried in-client (T4 policy).
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "stale-tok".into(),
+        },
+    );
+    let err = client.get_skills().await.expect_err("401 must fail");
+    match err {
+        RestError::AuthExpired { ref message } => {
+            assert!(message.contains("session token expired"))
+        }
+        other => panic!("expected AuthExpired, got {other:?}"),
+    }
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn plugins_rest_list_catalog_install_and_rescan_decode() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/dashboard/plugins/hub"))
+        .and(header("authorization", "Bearer tok-1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "plugins": [{
+                "name": "kanban", "description": "Kanban control", "version": "1.0",
+                "source": "user", "runtime_status": "enabled",
+                "has_dashboard_manifest": true,
+                "dashboard_manifest": {"label": "Kanban", "has_api": true},
+                "can_remove": true, "can_update_git": false,
+                "auth_required": false, "user_hidden": false
+            }],
+            "orphan_dashboard_plugins": [{"name": "ghost", "label": "Ghost"}],
+            "providers": {"memory_provider": "", "memory_options": [{"name": "builtin"}],
+                          "context_engine": "compressor"}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/dashboard/plugins/catalog"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "entries": [{"name": "achievements", "repo": "https://github.com/o/a",
+                         "tier": "official", "installed": true}],
+            "removed": [],
+            "generated_at": "2026-10-15T09:00:00"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // URL install shape: identifier + toggles, no catalog_name.
+    Mock::given(method("POST"))
+        .and(path("/api/dashboard/agent-plugins/install"))
+        .and(body_json(json!({
+            "identifier": "https://github.com/org/plugin", "force": true
+        })))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/dashboard/plugins/rescan"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let hub = client.get_plugins().await.expect("plugins list");
+    assert_eq!(hub.plugins[0].name, "kanban");
+    assert_eq!(hub.plugins[0].runtime_status.as_deref(), Some("enabled"));
+    assert_eq!(
+        hub.orphan_dashboard_plugins[0].label.as_deref(),
+        Some("Ghost")
+    );
+    let providers = hub.providers.expect("providers");
+    // The builtin sentinel rides as an EMPTY STRING on the wire (read back).
+    assert_eq!(providers.memory_provider.as_deref(), Some(""));
+
+    let catalog = client.get_plugin_catalog().await.expect("catalog");
+    assert_eq!(catalog.entries[0].name, "achievements");
+    assert!(catalog.entries[0].installed);
+    assert_eq!(catalog.removed.len(), 0);
+
+    client
+        .install_plugin(AgentPluginInstallBody {
+            identifier: Some("https://github.com/org/plugin".into()),
+            force: Some(true),
+            ..Default::default()
+        })
+        .await
+        .expect("install");
+    client.rescan_plugins().await.expect("rescan");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn plugin_path_actions_carry_the_traced_bodies_and_paths() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/dashboard/agent-plugins/kanban/update"))
+        .and(body_json(json!({"accept_capabilities": false})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": false, "consent_required": true,
+            "delta_lines": ["tools: +kanban.board"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/dashboard/agent-plugins/kanban/update"))
+        .and(body_json(json!({"accept_capabilities": true})))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ok": true, "unchanged": false})),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/dashboard/agent-plugins/kanban/enable"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/dashboard/agent-plugins/kanban/disable"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/dashboard/plugins/kanban/visibility"))
+        .and(body_json(json!({"hidden": true})))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let first = client.update_plugin("kanban", false).await.expect("update");
+    assert_eq!(first.consent_required, Some(true));
+    let confirmed = client.update_plugin("kanban", true).await.expect("retry");
+    assert_eq!(confirmed.ok, Some(true));
+    client.enable_plugin("kanban").await.expect("enable");
+    client.disable_plugin("kanban").await.expect("disable");
+    client
+        .set_plugin_visibility("kanban", true)
+        .await
+        .expect("visibility");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn plugin_providers_save_in_cookie_mode_replays_the_session_cookie() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/api/dashboard/plugin-providers"))
+        .and(body_json(
+            json!({"memory_provider": "", "context_engine": "compressor"}),
+        ))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    client
+        .save_plugin_providers(PluginProvidersPutRequest {
+            memory_provider: Some(String::new()),
+            context_engine: Some("compressor".into()),
+        })
+        .await
+        .expect("providers save");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn plugins_calls_401_in_cookie_mode_is_typed_auth_expired_never_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/dashboard/plugins/hub"))
+        .and(header("cookie", "hermes_session_at=expired"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("expired"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("expired"));
+    let err = client.get_plugins().await.expect_err("401 must fail");
+    assert!(matches!(err, RestError::AuthExpired { .. }));
+    server.verify().await;
+}

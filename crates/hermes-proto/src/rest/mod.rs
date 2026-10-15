@@ -29,6 +29,8 @@ pub mod config;
 pub mod cron;
 pub mod endpoint;
 pub mod kanban;
+pub mod plugins;
+pub mod skills;
 
 pub use endpoint::{EndpointError, ServerEndpoint};
 
@@ -50,6 +52,18 @@ pub use kanban::{
     KanbanBoardsResponse, KanbanColumn, KanbanComment, KanbanDetailEvent, KanbanRun, KanbanTask,
     KanbanTaskDetailResponse, KanbanTaskFull, TaskDiagnostic, TaskDiagnosticAction, TaskLinkCounts,
     TaskLinks, TaskProgress, TaskWarnings, UpdateTaskBody, UpdateTaskResponse, WorkerLog,
+};
+pub use plugins::{
+    AgentPluginInstallBody, DashboardPluginMeta, PluginCatalogCapabilities, PluginCatalogEntry,
+    PluginCatalogRemovedEntry, PluginCatalogResponse, PluginInfo, PluginManifestData,
+    PluginProvidersPutRequest, PluginTabInfo, PluginUpdateRequest, PluginUpdateResult,
+    PluginVisibilityRequest, PluginsHubProviders, PluginsHubResponse, ProviderOption,
+};
+pub use skills::{
+    HubSkill, SaveSkillContentRequest, Skill, SkillContentResponse, SkillHubInstallRequest,
+    SkillHubInstalledEntry, SkillHubPreviewResponse, SkillHubSearchResponse, SkillHubSource,
+    SkillHubSourcesResponse, SkillHubUninstallRequest, SkillScanFinding, SkillScanResponse,
+    ToggleSkillRequest,
 };
 
 /// Non-interactive service credential provider; never a sign-in option

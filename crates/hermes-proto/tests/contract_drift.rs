@@ -463,3 +463,208 @@ fn config_surface_has_no_change_notifications() {
         );
     }
 }
+
+// ── E3.3: plugins.manage + skills/plugins pin-only set ──────────────────────
+
+/// E3.3 plugins subset (typed `plugins.manage`).
+const PLUGINS_METHODS: &[&str] = &["plugins.manage"];
+
+/// E3.3 pin-only contract methods: contract-present, mobile consumes NONE
+/// (grep-verified, protocol-notes §"Pin-only contract methods") — presence
+/// tests only, never a typed surface until a card needs one.
+const PIN_ONLY_METHODS: &[&str] = &[
+    "skills.manage",
+    "skills.reload",
+    "tools.configure",
+    "tools.list",
+    "tools.show",
+    "toolsets.list",
+    "config.show",
+    "reload.env",
+];
+
+#[test]
+fn contract_still_exposes_the_plugins_manage_method() {
+    let idx = contract();
+    for name in PLUGINS_METHODS {
+        assert!(
+            idx.is_method(name),
+            "contract dropped plugins-subset method '{name}'"
+        );
+    }
+}
+
+#[test]
+fn contract_still_exposes_the_pin_only_methods() {
+    // All EIGHT pin-only methods must stay in the contract; if one is
+    // REMOVED upstream the surface needs re-evaluation before any typed
+    // port exists (they carry no typed descriptors deliberately).
+    let idx = contract();
+    for name in PIN_ONLY_METHODS {
+        assert!(
+            idx.is_method(name),
+            "contract dropped pin-only method '{name}' (E3.3 pin set needs re-evaluation)"
+        );
+    }
+}
+
+#[test]
+fn plugins_manage_params_table_matches_the_fixture_exactly() {
+    // The E1.1 rule for this method: the declared (key, required) table must
+    // exactly equal the fixture's `PluginsManageParams` properties MINUS the
+    // wire-only-injected `profile` key (plugins.manage IS allowlisted — the
+    // WS layer injects it; typed structs carry no profile field, T3 rule).
+    // The cron rule does NOT apply even though the fixture's `profile` is a
+    // real schema member: on this method mobile's repository never authors
+    // the profile itself (WsProfileParams.decorate does).
+    let idx = contract();
+    let schema = idx
+        .params_schema("plugins.manage")
+        .expect("plugins.manage has a params schema");
+    assert!(
+        schema.has_property("profile"),
+        "the fixture lost the plugins.manage `profile` key — the WS-layer
+         injection contract changed; re-evaluate the typed-param exclusion"
+    );
+    let mut expected: Vec<(String, bool)> = schema
+        .properties
+        .iter()
+        .filter(|key| key.as_str() != "profile")
+        .map(|key| (key.clone(), schema.required.contains(key)))
+        .collect();
+    expected.sort();
+    let mut declared: Vec<(String, bool)> = hermes_proto::methods::typed_methods()
+        .into_iter()
+        .find(|m| m.name() == "plugins.manage")
+        .expect("plugins.manage is a typed method")
+        .params_keys()
+        .iter()
+        .map(|(k, r)| (k.to_string(), *r))
+        .collect();
+    declared.sort();
+    assert_eq!(
+        declared, expected,
+        "plugins.manage: declared params table drifted from the fixture"
+    );
+    assert!(
+        !expected.iter().any(|(_, required)| *required),
+        "plugins.manage: the contract grew required params — \
+         PluginsManageParams assumed all-optional"
+    );
+}
+
+#[test]
+fn plugins_action_typed_values_stay_in_the_fixture() {
+    // PluginsAction carries exactly the actions mobile exercises over the WS
+    // method (list + settings + remove, incl. PluginRemovalRepository) — a
+    // STRICT SUBSET of the fixture enum (toggle/install/update/onboarding
+    // are mobile-REST-only, deliberately untyped). Upstream REMOVAL of one
+    // of the three typed values breaks mobile itself; a fixture ADD is safe
+    // (subset, not equality — unlike CronAction).
+    let root: serde_json::Value =
+        serde_json::from_str(FIXTURE).expect("fixture parses as raw JSON");
+    let enum_values: Vec<String> = root
+        .pointer("/components/schemas/PluginsAction/enum")
+        .and_then(|e| e.as_array())
+        .unwrap_or_else(|| panic!("fixture PluginsAction enum missing (renamed/moved upstream)"))
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .expect("PluginsAction values are strings")
+                .to_owned()
+        })
+        .collect();
+    for typed in hermes_proto::params::PluginsAction::WIRE_VALUES {
+        assert!(
+            enum_values
+                .iter()
+                .any(|fixture_value| fixture_value == typed),
+            "PluginsAction '{typed}' is no longer fixture-legal (upstream removed/renamed it)"
+        );
+    }
+    // And the untyped-by-decision values must still exist on the wire for
+    // the REST-parity reasoning to hold (documented in protocol-notes).
+    for fixture_only in ["toggle", "install", "update", "onboarding"] {
+        assert!(
+            enum_values
+                .iter()
+                .any(|fixture_value| fixture_value == fixture_only),
+            "PluginsAction '{fixture_only}' vanished — the fixture enum's \
+             mobile-REST-only action set changed; revisit the untyped decision"
+        );
+    }
+}
+
+#[test]
+fn plugin_server_state_values_match_the_fixture_exactly() {
+    // Contract lock with EXACT equality (superset of mobile's 7-value enum —
+    // the two newer values are exactly why the desktop must not port
+    // mobile's enum: rows decoding a newer state would fail wholesale).
+    let root: serde_json::Value =
+        serde_json::from_str(FIXTURE).expect("fixture parses as raw JSON");
+    let enum_values = root
+        .pointer("/components/schemas/PluginServerState/enum")
+        .and_then(|e| e.as_array())
+        .unwrap_or_else(|| panic!("fixture PluginServerState enum missing"))
+        .iter()
+        .map(|v| v.as_str().expect("PluginServerState values are strings"))
+        .collect::<Vec<&str>>();
+    assert_eq!(
+        hermes_proto::params::PluginServerState::WIRE_VALUES,
+        enum_values.as_slice(),
+        "PluginServerState drifted from the fixture"
+    );
+}
+
+#[test]
+fn plugin_setting_field_type_values_match_the_fixture_exactly() {
+    let root: serde_json::Value =
+        serde_json::from_str(FIXTURE).expect("fixture parses as raw JSON");
+    let enum_values = root
+        .pointer("/components/schemas/PluginSettingFieldType/enum")
+        .and_then(|e| e.as_array())
+        .unwrap_or_else(|| panic!("fixture PluginSettingFieldType enum missing"))
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .expect("PluginSettingFieldType values are strings")
+        })
+        .collect::<Vec<&str>>();
+    assert_eq!(
+        hermes_proto::params::PluginSettingFieldType::WIRE_VALUES,
+        enum_values.as_slice(),
+        "PluginSettingFieldType drifted from the fixture"
+    );
+}
+
+#[test]
+fn plugins_manage_is_profile_injected_with_no_typed_profile_field() {
+    // plugins.manage IS in mobile's allowlist (WsMethods.kt:228) → the WS
+    // layer injects; the typed params must NOT carry a profile field.
+    assert!(
+        hermes_proto::ws::PROFILE_SCOPED_METHODS.contains(&"plugins.manage"),
+        "plugins.manage must stay profile-scoped (mobile WsMethods.kt allowlist)"
+    );
+    let raw = hermes_proto::methods::sample_params("plugins.manage")
+        .expect("plugins.manage params sample");
+    assert!(
+        raw.get("profile").is_none(),
+        "PluginsManageParams must not serialize a profile key (WS layer injects)"
+    );
+}
+
+#[test]
+fn no_skills_or_plugins_change_push_notifications_exist() {
+    // NO change-push events exist for skills/plugins (fixture
+    // `x-notifications` traced; the screens refresh manually + re-list after
+    // each action). If upstream ADDS one, the manual-refresh decision gets
+    // re-evaluated BEFORE it is consumed — never silently.
+    let idx = contract();
+    for invented in ["skills.changed", "plugins.changed"] {
+        assert!(
+            !idx.notifications().any(|n| n == invented),
+            "the contract grew a '{invented}' notification — protocol-notes \
+             recorded none; re-evaluate the manual-refresh re-list decision"
+        );
+    }
+}

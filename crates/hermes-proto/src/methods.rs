@@ -152,12 +152,12 @@ impl<P: ContractParams, R> ContractMethodMeta for RpcMethod<P, R> {
 
 use crate::params::{
     ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, CronManageParams, CronManageResult,
-    ProcessKillParams, ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopParams,
-    ProcessStopResult, PromptSubmitParams, PromptSubmitResult, SessionCorrectionParams,
-    SessionCorrectionResult, SessionCreateParams, SessionCreateResult, SessionEventsSinceParams,
-    SessionEventsSinceResult, SessionHistoryResult, SessionIdParams, SessionInterruptParams,
-    SessionInterruptResult, SessionListParams, SessionListResult, SessionResumeParams,
-    SessionResumeResult, SessionStatusResult,
+    PluginsManageParams, PluginsManageResult, ProcessKillParams, ProcessKillResult,
+    ProcessListParams, ProcessListResult, ProcessStopParams, ProcessStopResult, PromptSubmitParams,
+    PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult, SessionCreateParams,
+    SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult, SessionHistoryResult,
+    SessionIdParams, SessionInterruptParams, SessionInterruptResult, SessionListParams,
+    SessionListResult, SessionResumeParams, SessionResumeResult, SessionStatusResult,
 };
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
@@ -239,6 +239,7 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &PROCESS_KILL,
         &PROCESS_STOP,
         &CRON_MANAGE,
+        &PLUGINS_MANAGE,
     ]
 }
 
@@ -277,6 +278,8 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ProcessStopParams::all_fields_set()).ok()?)
     } else if method == CRON_MANAGE.name {
         Some(serde_json::to_value(CronManageParams::all_fields_set()).ok()?)
+    } else if method == PLUGINS_MANAGE.name {
+        Some(serde_json::to_value(PluginsManageParams::all_fields_set()).ok()?)
     } else {
         None
     }
@@ -290,6 +293,16 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
 /// WS layer must NOT inject it (see the params doc).
 pub const CRON_MANAGE: RpcMethod<CronManageParams, CronManageResult> =
     RpcMethod::new("cron.manage");
+
+// ── Plugins (E3.3) ───────────────────────────────────────────────────────────
+
+/// The plugins hub's canonical manage surface: list / settings / remove
+/// (fixture `plugins.manage`; mobile `data/ws/PluginManageRepository.kt` +
+/// `PluginRemovalRepository.kt` — remove because the REST plugins table has
+/// NO uninstall endpoint). Profile-scoped: the WS layer injects the active
+/// profile (allowlist member, T3 rule) — the typed params carry NO profile.
+pub const PLUGINS_MANAGE: RpcMethod<PluginsManageParams, PluginsManageResult> =
+    RpcMethod::new("plugins.manage");
 
 /// Send-only marker for methods whose result is parsed by dedicated parsing
 /// code rather than a typed result struct (mobile: `JsonElement` passthrough).

@@ -3127,3 +3127,276 @@ host trace = `hermes-agent 79b45d1647`, newer than the fixture snapshot's
   UNCONSUMED by mobile (grep: no WsMethods constant, no caller) → PIN-ONLY:
   presence tests + this decision comment; NOT typed. `reload.mcp` sits in
   the fixture too and is deliberately outside this card's pin list.
+
+## Skills + plugins typed surface (E3.3 — decisions before code, 2026-10-15)
+
+Traced mobile sources (read-only): `data/remote/HermesApiService.kt`
+(`:174-367` skills block, `:680-717` plugins block, `:957` hub update,
+`:821` env), `data/model/{Skill,ToggleSkillRequest,SaveSkillContentRequest,PluginInfo,ActionResponse}.kt`
+(most plugin batch models live in `PluginInfo.kt`), `ui/skills/SkillsViewModel.kt`,
+`ui/plugins/PluginsViewModel.kt`, `data/ws/contract/PluginsManageParams.kt`,
+`data/ws/{PluginManageModels,PluginManageRepository,PluginRemovalRepository}.kt`,
+`data/ws/WsMethods.kt` (allowlist), and the vendored fixture
+(`crates/hermes-proto/tests/fixtures/openrpc.json`, `plugins.manage` +
+`PluginsManageParams` + `PluginsManageResult` + `PluginsAction`, and the
+pin-only presence names). One bullet per fact.
+
+### REST skills (`api/skills*` — mobile `HermesApiService.kt:334-367`, `:174-179`, `:957`; table verbatim)
+
+| Method | Path | Query / body | Response |
+|---|---|---|---|
+| GET | `api/skills` | — | bare `List<Skill>` |
+| PUT | `api/skills/toggle` | `ToggleSkillRequest {name, enabled}` | no content (`Response<Unit>`) |
+| GET | `api/skills/content` | query `name` (REQUIRED, `@Query("name")`) | `SkillContentResponse {name, content}` |
+| PUT | `api/skills/content` | `SaveSkillContentRequest {name, content}` | no content |
+| GET | `api/skills/hub/search` | query `q` (always), `source?`, `limit?` (Int? — mobile UI sends ONLY `q`) | `SkillHubSearchResponse` |
+| GET | `api/skills/hub/preview` | query `identifier` | `SkillHubPreviewResponse` |
+| GET | `api/skills/hub/scan` | query `identifier` | `SkillScanResponse` |
+| POST | `api/skills/hub/install` | `SkillHubInstallRequest {identifier, profile?}` | `ActionResponse` |
+| POST | `api/skills/hub/uninstall` | `SkillHubUninstallRequest {name, profile?}` | `ActionResponse` |
+| GET | `api/skills/hub/sources` | — | `SkillHubSourcesResponse` |
+| POST | `api/skills/hub/update` | body `{}` (mobile `@Body body: Map<String, String> = emptyMap()`) | `ActionResponse` |
+
+- Mobile `SkillsViewModel` call sites: `getSkills` (`loadSkills`),
+  `toggleSkill` (optimistic flip + revert, `ToggleSkillRequest(skill.name,
+  targetEnabled)`), `getSkillContent(skillName)`/`saveSkillContent` (editor),
+  hub `searchSkillsHub(q = query)` (blank query never sends — VM clears locally,
+  `:174-175`), `scanHubSkill(identifier)` (`:262`), `previewHubSkill(identifier)`,
+  `installHubSkill(SkillHubInstallRequest(identifier))`,
+  `uninstallHubSkill(SkillHubUninstallRequest(name))` (profile argument NEVER
+  populated on mobile — the struct members stay for the gateways that read
+  them), `getSkillHubSources()`, `updateSkillsFromHub()` (`:569-574` — empty
+  body). `limit` (`Int?`) is the only non-string query key.
+- `Skill` (mobile `data/model/Skill.kt` field-for-field): `name` + `enabled`
+  required; `description?`, `category?`, `content?`, `source?` (string —
+  "built-in/hub/optional" values are documentation, never a typed enum on the
+  wire), `pinned?: Boolean`, `linked_files?: [string]`.
+- `SkillContentResponse {name, content}` — both required (the editor feed).
+- `SkillHubSearchResponse`: `results: [HubSkill]` (required), `source_counts?`
+  (Map<String,Int>), `timed_out?: [string]` (list of source ids that hit the
+  timeout), `installed?: Map<String, SkillHubInstalledEntry>`.
+- `HubSkill`: `name` required; `description?`, `source?`, `category?`,
+  `identifier?`, `trust_level?`, `repo?`, `tags?: [string]`.
+- `SkillHubInstalledEntry`: `name?`, `trust_level?`, `scan_verdict?` (all
+  optional — the key is the indexed skill name).
+- `SkillScanResponse` (`GET api/skills/hub/scan`, mobile `Skill.kt` bottom
+  block): `identifier` required; `name?`, `source?`, `trust_level?`,
+  `verdict?`, `summary?`, `policy?`, `policy_reason?`,
+  `findings: [SkillScanFinding]` (default `[]`), `severity_counts`
+  (Map<String,Int>, default `{}`). `SkillScanFinding {severity, category}`
+  required; `file?`, `line?: Int` optional. The security-scanner UI uses
+  these to gate the install (mobile `SkillScanPresentation.kt`).
+- `SkillHubPreviewResponse {name, skill_md}` required; `description` (def
+  ""), `identifier` (def ""), `files?: [string]` (def `[]`).
+- `SkillHubSource {id}` required; `label?`, `rate_limited?: Bool`,
+  `available?: Bool`, `searchable?: Bool`. `SkillHubSourcesResponse`:
+  `sources: [SkillHubSource]` (def `[]`), `index_available?: Bool`,
+  `featured: [HubSkill]` (def `[]`), `installed?: Map<String,
+  SkillHubInstalledEntry>`.
+- `ActionResponse` (shared action ack across the gateway REST surface,
+  mobile `data/model/ActionResponse.kt`): `archive?`, `name?`, `ok?: Bool`,
+  `pid?: Int`, `error?`, `message?`, `uploaded_bytes?: Long`,
+  `update_command?` — ALL optional (the gateway returns heterogeneous
+  shapes; callers read `ok`/`error`/`message` mostly).
+- NO change-push events exist for skills (fixture `x-notifications` traced)
+  — the mobile screen refreshes manually + re-lists after each action;
+  desktop keeps that shape. Do not invent `skills.changed`.
+
+### REST plugins (`api/dashboard/plugins*`, `api/dashboard/agent-plugins*`, `api/dashboard/plugin-providers` — mobile `HermesApiService.kt:680-717`; table verbatim)
+
+| Method | Path | Query / body | Response |
+|---|---|---|---|
+| GET | `api/dashboard/plugins/hub` | — | `PluginsHubResponse` (NOTE: `hub` IS the installed-plugins list on mobile) |
+| GET | `api/dashboard/plugins/catalog` | — | `PluginCatalogResponse` |
+| POST | `api/dashboard/agent-plugins/install` | `AgentPluginInstallBody` | no content |
+| POST | `api/dashboard/agent-plugins/{name}/update` | `PluginUpdateRequest {accept_capabilities: Bool}` (required bool, always sent) | `PluginUpdateResult` |
+| POST | `api/dashboard/agent-plugins/{name}/enable` | — | no content |
+| POST | `api/dashboard/agent-plugins/{name}/disable` | — | no content |
+| GET | `api/dashboard/plugins/rescan` | — | no content |
+| POST | `api/dashboard/plugins/{name}/visibility` | body `{"hidden": bool}` (mobile `mapOf("hidden" to target)`) | no content |
+| PUT | `api/dashboard/plugin-providers` | `PluginProvidersPutRequest {memory_provider?, context_engine?}` | no content |
+
+- Path param `name` is `encoded = true` on mobile (Retrofit skips escaping;
+  names ride the path verbatim) — the desktop interleaves the name literally
+  the same way; `ServerEndpoint::resolve`'s blank/`..` segment veto still
+  applies. Update/enable/disable/visibility carry NO query params.
+- `PluginsHubResponse`: `plugins: [PluginInfo]` (required),
+  `orphan_dashboard_plugins?: [DashboardPluginMeta]` (def `[]`),
+  `providers?: PluginsHubProviders` (null when the dashboard has no
+  provider config). Mobile maps orphans into synthetic `PluginInfo` rows
+  (`name ?: "unknown"`, `description = ?: label`, status null) in the VM —
+  desktop keeps meta as its own struct, no synthetic rows.
+- `PluginInfo` (raw fields ONLY — mobile's derived `enabled`/`installed`/
+  `removable` stay engine-card territory): `name` required; `description?`,
+  `version?`, `source?`, `runtime_status?`, `has_dashboard_manifest?`
+  (Bool, def false), `dashboard_manifest?: PluginManifestData`,
+  `can_remove?` (Bool, def false), `can_update_git?` (Bool, def false),
+  `auth_required?` (Bool, def false), `auth_command?`, `user_hidden?`
+  (Bool, def false). DERIVATIONS recorded for the plugin engine card:
+  `enabled = status == "enabled" (ignoreCase)`;
+  `installed = status in {"enabled","disabled"} (ignoreCase)`;
+  `removable = can_remove && (source == "user" || source == "git")`.
+- `PluginManifestData`: `name?`, `label?`, `description?`, `icon?`,
+  `version?`, `tab?: PluginTabInfo`, `slots?: [string]`, `entry?`, `css?`,
+  `has_api` (Bool, def false), `source?`. `PluginTabInfo {path?, position?,
+  override?, hidden (Bool, def false)}`.
+- `DashboardPluginMeta {name?, label?, description?, tab?: PluginTabInfo}`.
+- `PluginsHubProviders`: `memory_provider?`,
+  `memory_options: [ProviderOption]` (def `[]`), `context_engine?`,
+  `context_options: [ProviderOption]` (def `[]`);
+  `ProviderOption {name, description?}`.
+- `PluginCatalogEntry`: `name` required; `catalog_name?`, `repo?`, `sha?`,
+  `sha_short?`, `description?`, `maintainer?`, `tier?`, `category?`,
+  `requires_hermes?`, `subdir?`, `docs_url?`,
+  `platforms: [string]` (def `[]`), `capabilities?: PluginCatalogCapabilities`,
+  `capability_summary?`, `installed` (Bool, def false), `installed_sha?`,
+  `update_available` (Bool, def false), `runtime_status?`. Derived views
+  (recorded, engine card): `displayName = catalog_name(blank→name)`,
+  `isOfficial = tier == "official" (ignoreCase)`.
+- `PluginCatalogCapabilities`: `provides_tools: [string]` etc. (def `[]`),
+  `provides_hooks`, `provides_middleware`, `requires_env`.
+- `PluginCatalogRemovedEntry`: `name?`, `repo?`, `reason?`, `date?`.
+  `PluginCatalogResponse {entries: [] def, removed: [] def,
+  generated_at?}`.
+- `AgentPluginInstallBody`: `identifier` (def ""), `force` (def false),
+  `enable` (def true), `catalog_name?`, `ref?`. Two mobile call shapes:
+  URL install sends `identifier = <url>` + force/enable toggles (NO
+  catalog_name); catalog install sends `identifier = entry.repo ?: ""`,
+  `catalog_name = entry.name` (the ENTRY name is the catalog key),
+  `force`, `enable = true` (`installCatalogPlugin`). kotlinx
+  `encodeDefaults = false`: unset optionals ride no keys.
+- `PluginUpdateRequest {accept_capabilities: Bool}` — REQUIRED client-side
+  (non-null always encoded); first update attempt sends `false`, the
+  confirmed retry sends `true` (#1282: HTTP success is not update success —
+  `consent_required` gates the retry). `PluginUpdateResult`: `ok`
+  (def false), `unchanged` (def false), `consent_required` (def false),
+  `delta?: Map<String,[string]>`, `delta_lines?: [string]`, `error?`.
+  Derived view recorded for the engine card: `capabilityDelta =
+  delta_lines (non-empty) ?: delta.map { "$it: ${added.joinToString() }" }`.
+- `PluginProvidersPutRequest {memory_provider?: String, context_engine?:
+  String}` — the PLUGINS VIEW save (`PluginsUiState` carries the builtin
+  sentinel `memoryProvider = ""`, which the request carries VERBATIM — an
+  empty string, never null, meaning "use config defaults"). Both keys are
+  string|null; each rides the wire when non-null.
+- Mobile refresh shape after every completed plugin action:
+  `loadPlugins(forceRefresh = true)` + `loadCatalog(isRefresh = true)`
+  after catalog installs — REST manual re-list, NO change-push events exist
+  for plugins either (do not invent `plugins.changed`).
+
+### WS `plugins.manage` (typed; mobile consumes it via `PluginManageRepository` + `PluginRemovalRepository`)
+
+- Mobile actions ACTUALLY exercised over the method (three, exactly):
+  `list` (`PluginManageRepository.listPlugins`), `settings`
+  (`PluginManageRepository.saveSettings(canonicalKey, values, profile)`),
+  and `remove` (`PluginRemovalRepository.remove(name)` — same WS surface,
+  the uninstall path; REST has NO uninstall-plugins endpoint). The
+  remaining fixture actions (`toggle`, `install`, `update`, `onboarding`)
+  are exercised on mobile exclusively over REST — NOT typed (fixture-only
+  for desktop; the plugins engine card decides if it needs them).
+- Params (fixture `PluginsManageParams`, `additionalProperties: false`,
+  NO required keys): `action` ($ref `PluginsAction`, default `"list"`),
+  `profile`, `key?`, `name?`, `enable?` (bool), `identifier?`, `repo?`,
+  `catalog_name?`, `force?` (bool), `ref?`, `accept_capabilities?` (bool),
+  `values?` (arbitrary object `{setting_key: value}`, non-secret schema
+  keys only). DESKTOP RULE (card): the typed struct excludes `profile` —
+  `plugins.manage` IS in mobile's `PROFILE_SCOPED_METHODS`
+  (`WsMethods.kt:228` — "methods_tools.py: @_scoped_rpc") and in the
+  desktop allowlist shipped with T3 (`src/ws/channel.rs`), so the WS layer
+  injects the active profile and callers can never send it (T3 rule; the
+  exact-params drift gate subtracts the fixture's `profile` key).
+- Result (fixture `PluginsManageResult`, `additionalProperties: false`,
+  NO required keys — decode tolerantly, `{}` legal): the fields the
+  mobile consumers read — `plugins` (`[AgentPluginRow]`), `ok`,
+  `unchanged`, `name`, `plugin` (AgentPluginRow), `error`, `written:
+  [string]`, `sha`, `consent_required`, `delta` (Map<String,[string]>),
+  `delta_lines`, `cleared_memory_provider` — plus the fixture's
+  pass-through extras (`user_count`, `bundled_count`, `restart_required`,
+  `gateway_reloaded`, `activation`, `warnings`, `missing_env`,
+  `python_dependencies`, `known_issues`, `after_install_path`, `enabled`,
+  `onboarding`, `plugin_name`) which stay intentionally untyped here
+  (tolerant-reader rule).
+- `AgentPluginRow` (WS `list` row, mobile `data/ws/PluginManageModels.kt`;
+  typed for the settings/save shapes): `name` required;
+  `key?`, `version` (def ""), `description` (def ""), `source` (def ""),
+  `status` (def ""), `portable` (Bool, def false), `install_dir` (def ""),
+  `has_desktop_half` (Bool, def false), `servers?: [PluginServerRow]`,
+  `settings_schema?: [PluginSettingField]`, `catalog_name?`,
+  `catalog_tier?`, `installed_sha?`, `catalog_sha?`, `catalog_version?`,
+  `update_available?` (Bool|null), `pinned_sha?`. NOTE: the WS row is a
+  DIFFERENT shape from the REST `PluginInfo` (status vs runtime_status,
+  key vs manifest data) — intentional per surface.
+- `PluginServerRow {name, state (PluginServerState), sentence (def "")}`.
+  **DRIFT, fixture > mobile**: mobile's `PluginServerState` enum has SEVEN
+  values; the vendored 1.3.2 fixture has NINE —
+  `connected`, `app_not_running`, `hermes_not_connected`,
+  `endpoint_unavailable`, `no_interactive_session`, `version_too_old`,
+  `missing_app`, `unsupported_gpu`, `unknown`. Mobile's strict enum cannot
+  decode a row carrying either newer state (kotlinx throws → the row, and
+  with it the whole `list` decode, fails) — a live mobile bug class. The
+  desktop types the FIXTURE's nine (contract lock, `CronAction` precedent)
+  and the drift test pins exact equality against the fixture's enum.
+- `PluginSettingField {key, type (PluginSettingFieldType), label,
+  description (def ""), required (Bool, def false), value?, default?,
+  choices?: [string], env?, has_value?: Bool}`; `PluginSettingFieldType`
+  values (fixture == mobile): `string`, `number`, `boolean`, `enum`,
+  `secret`, `json`. Fixture notes: `secret` fields carry no value — `env`
+  names the `.env` variable and `has_value` whether it is set; `value`/
+  `default` stay raw JSON (mobile `JsonElement?`). Result-side structs
+  stay all-Option tolerant readers (E1.1 rule — fixture-required columns
+  still `Option`, absent ⇒ `None`).
+- The plugin-detail settings flow (mobile `PluginsViewModel.openPluginDetail`
+  → `savePluginSettings`): `action: "list"` decodes the rows, matches
+  `row.key == plugin.name || row.name == plugin.name` for settings_schema;
+  SECRET-typed fields never save into `values` — they route to
+  `PUT api/env` (`EnvVarUpdate {key, value, profile?}`) instead — the
+  `api/env*` cluster is another E3 card's surface (delta recorded here, not
+  ported); `values` collects only the typed fields it can coerce
+  (string/number/boolean/enum/json) and the empty map sends NO `settings`
+  action at all.
+- `value?`/`default?` on the field stay raw JSON (mobile `JsonElement?`).
+
+### Pin-only contract methods (contract-present, mobile consumes NONE — grep-verified)
+
+- `skills.manage`, `skills.reload`, `tools.configure`, `tools.list`,
+  `tools.show`, `toolsets.list`, `config.show`, `reload.env` — all eight
+  are in the fixture's `methods[]` but appear NOWHERE in mobile
+  `app/src/main/java/` (grep) and are NOT in the profile allowlist. Drift:
+  presence-only tests (they must stay in the contract); NO typed surface;
+  extend only when a future card consumes one.
+
+### Out of scope (recorded deltas, do not port)
+
+- `api/plugins/hermes-achievements/*` (mobile `HermesApiService.kt:531-543`)
+  — the achievements plugin's own REST cluster.
+- `api/memory/providers/*` (mobile `MemoryProviderDetailScreen.kt` +
+  ViewModel) — memory-provider detail REST.
+- `api/env*` (mobile `HermesApiService.kt:820-834`, `EnvVarConfig.kt`) —
+  the env-keys editor cluster of E3; only `PUT api/env` is ADJACENT (the
+  plugin SECRET settings path routes there on mobile — see above).
+- Kanban plugin REST — landed with E2.
+
+### Desktop decisions locked for E3.3
+
+- REST typed surface: `src/rest/skills.rs` + `src/rest/plugins.rs` impl
+  blocks on the T4 `RestClient` (`request_json`/`request_unit`, same query
+  pair encoding as cron/kanban; `Response<Unit>` → unit calls accepting any
+  2xx; 401 → typed `AuthExpired`, no retry); search/preview/scan ride
+  `&[(&str, Option<String>)]` query pairs (`source`/`limit` omitted when
+  None, `q`/`identifier` always sent — mobile Retrofit null-query parity).
+- WS: `PLUGINS_MANAGE` descriptor in `src/methods.rs` +
+  `PluginsAction` (`List|Settings|Remove`) + `PluginsManageParams`/
+  `PluginsManageResult`/`AgentPluginRow` et al in `src/params.rs`,
+  appended to `typed_methods()`/`sample_params()`; profile EXCLUDED from
+  the typed struct (T3 injected-params rule) — the exact-params drift gate
+  for this method subtracts the fixture's `profile` key (the E1.1 rule,
+  not the cron rule).
+- Drift additions (`tests/contract_drift.rs`): the skills/plugins REST is
+  NOT contract-shaped (no fixture rows); the WS side gains
+  `plugins.manage` presence + exact params table (minus the injected
+  `profile` key), `PluginsAction` staleness against the fixture's
+  `PluginsAction` enum for exactly the typed subset (list/settings/remove
+  must remain fixture-legal; `toggle/install/update/onboarding` stay
+  untyped by decision, recorded above), the profile-scope pin (allowlist
+  MUST contain plugins.manage), pin-only presence table, and the no-claims
+  check that no skills/plugins change-push notification exists in the
+  fixture (`cron.changed`-style pins must not be invented).
