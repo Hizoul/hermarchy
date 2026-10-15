@@ -2957,3 +2957,62 @@ teardown.
   exactly-once on kanban (debounced reload); engine-level E2E first,
   fixture smokes carry the QML wiring (cronsmoke 40 / kanbansmoke 58);
   see the review handoff for the honest gaps.
+
+## E3 decomposition (D3) — locked decisions + traced facts (2026-10-15)
+
+Traced for the D3 slice from the fixture
+(`crates/hermes-proto/tests/fixtures/openrpc.json`, gateway 1.3.2), mobile
+`data/remote/HermesApiService.kt` + `data/ws/WsMethods.kt` and the
+`ui/{config,keys,model,toolsets,skills,plugins,providers}` view models
+(read-only). One bullet per fact.
+
+- **No change-push events exist for the config surfaces**: the fixture's
+  `x-notifications` carry NO `config.changed` / `skills.changed` /
+  `plugins.changed` / `toolsets.changed` / `env.changed` / `model.changed`
+  (the only `*.changed` broadcasts are cron, sessions, platforms, pairing,
+  projects, skin, pet). E3 sections are REST manual-refresh with
+  post-action re-list; no WS event arms anywhere in E3.
+- **Contract-present but mobile-unconsumed methods (pin-only)**: WS
+  `config.show`, `reload.env`, `skills.manage`, `skills.reload`,
+  `tools.configure`, `tools.list`, `tools.show`, `toolsets.list`,
+  `model.save_key`, `model.disconnect`, `profiles.configure`,
+  `profiles.list` — no call sites in the mobile config UIs (grep-traced);
+  typed only when a desktop card deliberately consumes one (then record
+  the delta here). WS `config.get`/`config.set` are already typed (T3)
+  and used by the chat-side model switch, not by the config screens.
+- **WS methods the mobile config UIs actually consume**: `plugins.manage`
+  (plugins settings/inspection, `PluginManageRepository` ←
+  `PluginsViewModel:106`) and `model.options` (profile-scoped,
+  `ModelOptionsRepository`; REST `GET api/model/options` serves the
+  kanban/profile pickers). Both get typed descriptors in E3.
+- **E3 desktop shell = ONE settings rail seat** (SCREENS 6 → 7: `settings`,
+  Ctrl+7, appended after kanban) + a Rust-owned section registry
+  `crates/hermes-app/src/settings_sections.rs`, locked order: config,
+  model, toolsets, skills, plugins, providers, keys. One section card per
+  surface (own engine+bridge+QML; own per-profile RestClient); ONE
+  `--settingssmoke` leg (registered by E3.4) whose per-section checks
+  append into `src/settings_smoke.rs` — later cards never grow a screen
+  table, add a smoke argv, or edit `container/run.sh` again.
+- **REST shapes checked off mobile `HermesApiService.kt`**: `DELETE api/env`
+  carries a JSON body (`@HTTP(method="DELETE", hasBody=true)`,
+  `:830-833`); `POST api/gateway/restart` REQUIRES JSON `{}` (bodyless
+  422s, `:835`); the raw config payload is YAML (`RawConfigResponse.yaml`,
+  `UpdateRawConfigRequest.yaml_text`) — never TOML; `GET api/model/info`
+  is PUBLIC (no auth, verified on the live gateway by mobile); OAuth
+  `expires_at`/`last_refresh` are ISO string OR numeric epoch (mobile
+  LenientStringSerializer — tolerate both); `POST
+  api/credentials/pool` serializes the key as `api_key` (SerialName on
+  `CredentialPoolAddRequest`); the installed-plugins list endpoint is
+  `GET api/dashboard/plugins/hub` (getPlugins — the hub path doubles as
+  the installed list); the plugin providers write is `PUT
+  api/dashboard/plugin-providers`; toolset post-setup progress tails
+  `GET api/actions/{name}/status`; `GET api/config` double-signature
+  (getSavedConfig with optional `?profile=` + getConfig) = one typed
+  method with an optional profile query.
+- **Mobile screens NOT ported into E3 (recorded deltas)**:
+  `ui/system` beyond the credentials-pool part (its config-migrate
+  `POST api/ops/config-migrate`, achievements etc. stay with a possible
+  later epilogue), `ui/profiles` (worker-profile soul/description/rename/
+  delete — the model card takes only getProfiles/getActiveProfile/
+  PUT api/profiles/{name}/model), `ui/plugins` memory-provider detail
+  (`api/memory/providers/*`), and the mcp screen's getSavedConfig usage.
