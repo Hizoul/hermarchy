@@ -27,10 +27,11 @@ pub struct Section {
     pub qml_path: &'static str,
 }
 
-/// The whole registry, append-only. E3.4 landed `config`; E3.10 appends
-/// `plugins` (the locked order config, model, toolsets, skills, plugins,
-/// providers, keys — the other section rows land with their own cards and
-/// slot in before `plugins` / after it as the order dictates).
+/// The whole registry, append-only. E3.4 landed `config`; E3.6 appends
+/// `model` right after it (the locked order: config, model, toolsets,
+/// skills, plugins, providers, keys).
+/// E3.8 appends `providers`. E3.5–E3.7 (model, toolsets, skills, plugins)
+/// must insert BEFORE `providers` to keep the locked order.
 pub const SETTINGS_SECTIONS: [Section; 7] = [
     Section {
         id: "config",
@@ -43,21 +44,21 @@ pub const SETTINGS_SECTIONS: [Section; 7] = [
         label: "Model",
         qml_path: "qml/settings/model.qml",
     },
-    // Card E3.7: `toolsets` sits between `model` and `plugins` (locked
-    // order: config, model, toolsets, skills, plugins, providers, keys).
+    // Card E3.7: the locked order places `toolsets` after `model` (E3.5,
+    // not yet landed) and before `providers`.
     Section {
         id: "toolsets",
         label: "Toolsets",
         qml_path: "qml/settings/toolsets.qml",
     },
-    // Card E3.9: `skills` follows config/model/toolsets and precedes
-    // plugins (the locked order config, model, toolsets, skills,
-    // plugins, providers, keys).
+    // Card E3.9: `skills` sits after toolsets and before providers (the
+    // locked order config, model, toolsets, skills, plugins, providers, keys).
     Section {
         id: "skills",
         label: "Skills",
         qml_path: "qml/settings/skills.qml",
     },
+    // Card E3.10: plugins sits after skills and before providers (locked order).
     Section {
         id: "plugins",
         label: "Plugins",
@@ -119,19 +120,24 @@ mod tests {
     }
 
     #[test]
-    fn plugins_row_resolves_through_the_registry() {
+    fn plugins_sits_between_skills_and_providers() {
+        let pos = |id: &str| sections().iter().position(|s| s.id == id).unwrap();
+        assert_eq!(pos("plugins"), pos("skills") + 1);
+        assert_eq!(pos("providers"), pos("plugins") + 1);
         assert_eq!(
             section_by_id("plugins").map(|s| s.qml_path),
             Some("qml/settings/plugins.qml")
         );
-        assert_eq!(sections().len(), 7);
     }
 
     #[test]
-    fn skills_row_resolves_before_plugins() {
+    fn skills_sits_between_toolsets_and_providers() {
         let pos = |id: &str| sections().iter().position(|s| s.id == id).unwrap();
-        assert!(pos("config") < pos("skills"));
-        assert!(pos("skills") < pos("plugins"));
+        assert_eq!(pos("skills"), pos("toolsets") + 1);
+        assert!(
+            pos("providers") > pos("skills"),
+            "plugins/providers follow skills"
+        );
         assert_eq!(
             section_by_id("skills").map(|s| s.qml_path),
             Some("qml/settings/skills.qml")

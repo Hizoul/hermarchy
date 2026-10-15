@@ -72,11 +72,10 @@ ApplicationWindow {
         id: config
     }
 
-    // Card E3.7 toolsets bridge: ONE instance for the whole app (chat
-    // parity); the settings/toolsets.qml page (list + drill-in detail)
-    // binds to it.
-    Toolsets {
-        id: toolsets
+    // Card E3.10 plugins section bridge: ONE instance for the whole app
+    // (chat parity); the settings/plugins.qml page binds to it.
+    Plugins {
+        id: plugins
     }
 
     // Card E3.6 model section bridge: ONE instance for the whole app (chat
@@ -86,22 +85,17 @@ ApplicationWindow {
         id: modelSettings
     }
 
-    // Card E3.10 plugins section bridge: ONE instance for the whole app
-    // (chat parity); the settings/plugins.qml page binds to it.
-    Plugins {
-        id: plugins
-    }
-
     // Card E3.8 providers bridge: ONE instance for the whole app (chat
     // parity); the settings/providers.qml page binds to it.
     Providers {
         id: providers
     }
 
-    // Card E3.9 skills bridge: ONE instance for the whole app (config
-    // parity); the settings/skills.qml page binds to it.
-    Skills {
-        id: skills
+    // Card E3.7 toolsets bridge: ONE instance for the whole app (chat
+    // parity); the settings/toolsets.qml page (list + drill-in detail)
+    // binds to it.
+    Toolsets {
+        id: toolsets
     }
 
     // Card E3.5 keys bridge: ONE instance for the whole app (chat parity);
@@ -109,6 +103,12 @@ ApplicationWindow {
     // collides with QtQuick's Keys attached property).
     EnvKeys {
         id: envKeys
+    }
+
+    // Card E3.9 skills bridge: ONE instance for the whole app (config
+    // parity); the settings/skills.qml page binds to it.
+    Skills {
+        id: skills
     }
 
     // Engine results arrive on an mpsc channel; the pump applies them to the
@@ -126,12 +126,12 @@ ApplicationWindow {
             cron.pumpCron()
             kanban.pumpKanban()
             config.pumpConfig()
-            toolsets.pumpToolsets()
-            modelSettings.pumpModelSettings()
             plugins.pumpPlugins()
+            modelSettings.pumpModelSettings()
             providers.pumpProviders()
-            skills.pumpSkills()
+            toolsets.pumpToolsets()
             envKeys.pumpKeys()
+            skills.pumpSkills()
         }
     }
 

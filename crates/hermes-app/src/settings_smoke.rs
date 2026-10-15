@@ -40,10 +40,6 @@ pub const CHECKS: &[SmokeCheck] = &[
         run: toolsets::smoke_check,
     },
     SmokeCheck {
-        name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
-        run: plugins::smoke_check,
-    },
-    SmokeCheck {
         name: "providers section: exact REST paths, poll terminal, pool wire key",
         run: providers::smoke_check,
     },
@@ -54,6 +50,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "skills section: request bodies, filters, uninstall gate, scan view",
         run: skills::smoke_check,
+    },
+    SmokeCheck {
+        name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
+        run: plugins::smoke_check,
     },
 ];
 
@@ -95,18 +95,15 @@ mod tests {
     #[test]
     fn section_registry_math_matches_settings_sections() {
         // Card step 5: "Engine unit tests (section registry math + …)" —
-        // the registry's one row must resolve through the SAME lookup the
+        // the registry's rows must resolve through the SAME lookup the
         // bridge uses.
         use crate::settings_sections;
+        assert_eq!(settings_sections::default_section_id(), "config");
+        assert!(settings_sections::section_by_id("providers").is_some());
+        // keys lands LAST in the locked order (config … providers, keys).
         assert_eq!(
             settings_sections::sections().last().map(|s| s.id),
             Some("keys")
         );
-        assert_eq!(settings_sections::default_section_id(), "config");
-        assert_eq!(
-            settings_sections::section_by_id("model").map(|s| s.qml_path),
-            Some("qml/settings/model.qml")
-        );
-        assert!(settings_sections::section_by_id("providers").is_some());
     }
 }

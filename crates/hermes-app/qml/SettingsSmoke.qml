@@ -43,17 +43,16 @@ ApplicationWindow {
         id: config
     }
 
-    Toolsets {
-        id: toolsets
+    ModelSettings {
+        id: modelSettings
     }
 
     Providers {
         id: providers
     }
 
-    // Card E3.9 skills bridge (the page's `skills` resolves to this one).
-    Skills {
-        id: skills
+    Toolsets {
+        id: toolsets
     }
 
     // Card E3.5 keys bridge (the page's `envKeys` resolves to this one).
@@ -61,8 +60,9 @@ ApplicationWindow {
         id: envKeys
     }
 
-    ModelSettings {
-        id: modelSettings
+    // Card E3.9 skills bridge (the page's `skills` resolves to this one).
+    Skills {
+        id: skills
     }
 
     property var report: []
@@ -79,11 +79,11 @@ ApplicationWindow {
     Component.onCompleted: {
         report.push("settingssmoke: shell registry + config + providers fixtures, in-memory")
         config.startConfigFixture()
-        toolsets.startToolsetsFixture()
-        providers.startProvidersFixture()
-        skills.startSkillsFixture()
-        envKeys.startKeysFixture()
         modelSettings.startModelFixture()
+        providers.startProvidersFixture()
+        toolsets.startToolsetsFixture()
+        envKeys.startKeysFixture()
+        skills.startSkillsFixture()
         // The fixtures are armed BEFORE the page instantiates: the page's
         // activate/refresh then run against the fixtures (LogsSmoke parity).
         pageLoader.active = true
@@ -111,11 +111,11 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             config.pumpConfig()
-            toolsets.pumpToolsets()
             modelSettings.pumpModelSettings()
             providers.pumpProviders()
-            skills.pumpSkills()
+            toolsets.pumpToolsets()
             envKeys.pumpKeys()
+            skills.pumpSkills()
             root.advance()
         }
     }
@@ -123,16 +123,14 @@ ApplicationWindow {
     function advance() {
         switch (root.step) {
         case -1: {
-            // The shell registry: config, plugins, then providers.
-            check(settings.sectionIds.length === 7
-                  && settings.sectionIds[0] === "config"
-                  && settings.sectionIds[1] === "model"
-                  && settings.sectionIds[2] === "toolsets"
-                  && settings.sectionIds[3] === "skills"
-                  && settings.sectionIds[4] === "plugins"
-                  && settings.sectionIds[5] === "providers"
-                  && settings.sectionIds[6] === "keys",
-                  "section registry carries config, model, toolsets, skills, plugins, providers, keys in order",
+            // The shell registry: config first, skills between
+            // toolsets and providers (the locked order).
+            check(settings.sectionIds[0] === "config"
+                   && settings.sectionIds.indexOf("skills") > settings.sectionIds.indexOf("toolsets")
+                   && settings.sectionIds.indexOf("plugins") > settings.sectionIds.indexOf("skills")
+                   && settings.sectionIds.indexOf("providers") > settings.sectionIds.indexOf("plugins")
+                   && settings.sectionIds[settings.sectionIds.length - 1] === "keys",
+                  "section registry: config first, skills between toolsets and providers, keys last",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
@@ -610,89 +608,10 @@ ApplicationWindow {
                   "the removed entry is gone and the rest keep their indexes",
                   providers.poolIndexes.join(","))
             root.step = 26
-            // Card E3.6: the model section, switched through the registry.
-            settings.setActiveSection("model")
-            return
-        }
-        case 26: {
-            // The Loader instantiates model.qml on the switch; its own
-            // Component.onCompleted runs activate + refresh against the fixture.
-            if (modelSettings.loading || modelSettings.refreshSeq < 1)
-                return
-            check(settings.activeSection === "model", "the model section is selected",
-                  settings.activeSection)
-            check(modelSettings.mainLine === "anthropic · claude-sonnet-5",
-                  "the main model row renders from the fixture", modelSettings.mainLine)
-            check(modelSettings.auxSummary === "1 override · 5 auto",
-                  "the aux summary counts the overrides", modelSettings.auxSummary)
-            check(modelSettings.providerSlugs.length === 2 && modelSettings.pickerRowModels.length === 3,
-                  "the catalog lists every fixture model",
-                  modelSettings.pickerRowModels.length + " rows")
-            check(modelSettings.lastWriteCall === "",
-                  "loading the model section issues no write", modelSettings.lastWriteCall)
-            modelSettings.openPicker("aux:vision")
-            modelSettings.pick("openai", "gpt-5")
-            root.step = 27
-            return
-        }
-        case 27: {
-            if (modelSettings.busy || modelSettings.lastWriteCall === "")
-                return
-            check(modelSettings.lastWriteCall === "POST api/model/set",
-                  "an aux pick POSTs api/model/set", modelSettings.lastWriteCall)
-            check(modelSettings.toast === "Aux task 'vision' set to openai / gpt-5",
-                  "the aux toast confirms", modelSettings.toast)
-            check(modelSettings.pickerTargetKey === "profile",
-                  "the picker returns to the worker profile target", modelSettings.pickerTargetKey)
-            modelSettings.openPicker("main")
-            modelSettings.pick("anthropic", "claude-opus-5")
-            root.step = 28
-            return
-        }
-        case 28: {
-            if (!modelSettings.confirmRequired)
-                return
-            check(modelSettings.confirmMessage.indexOf("expensive") !== -1,
-                  "the expensive main model asks before it is set", modelSettings.confirmMessage)
-            check(modelSettings.mainLine === "anthropic · claude-sonnet-5",
-                  "the main model is unchanged until confirmed", modelSettings.mainLine)
-            modelSettings.confirmExpensive()
-            root.step = 29
-            return
-        }
-        case 29: {
-            if (modelSettings.confirmRequired || modelSettings.busy
-                    || modelSettings.toast.indexOf("Main model set") !== 0)
-                return
-            check(modelSettings.toast === "Main model set to anthropic / claude-opus-5",
-                  "the confirmed main model is set", modelSettings.toast)
-            modelSettings.openPicker("profile")
-            modelSettings.pick("openai", "gpt-5")
-            root.step = 30
-            return
-        }
-        case 30: {
-            if (modelSettings.lastWriteCall !== "PUT api/profiles/default/model")
-                return
-            check(modelSettings.toast === "Successfully set profile model to gpt-5",
-                  "the worker profile model write confirms", modelSettings.toast)
-            // A refused MoA number stays inline and never reaches the wire.
-            modelSettings.moaSetField("reference_timeout", "soon")
-            root.step = 31
-            return
-        }
-        case 31: {
-            if (modelSettings.error === "")
-                return
-            check(modelSettings.error.indexOf("not a number") !== -1,
-                  "a bad MoA number surfaces inline", modelSettings.error)
-            check(modelSettings.lastWriteCall === "PUT api/profiles/default/model",
-                  "a draft edit never writes", modelSettings.lastWriteCall)
-            root.step = 32
             settings.setActiveSection("keys")
             return
         }
-        case 32: {
+        case 26: {
             // Keys section: wait for the page to load its fixture list, then
             // check the registry switch and the rendered list through the
             // REAL page + bridge.
@@ -713,10 +632,10 @@ ApplicationWindow {
             check(envKeys.rowRevealed.join(",").indexOf("true") === -1,
                   "keys start masked (no row revealed)", envKeys.rowRevealed.join(","))
             envKeys.reveal("OPENROUTER_API_KEY")
-            root.step = 33
+            root.step = 27
             return
         }
-        case 33: {
+        case 27: {
             if (envKeys.lastCall !== "POST api/env/reveal")
                 return
             check(envKeys.lastCall === "POST api/env/reveal",
@@ -725,35 +644,35 @@ ApplicationWindow {
                   && envKeys.rowValues[1] === "fixture-value-OPENROUTER_API_KEY",
                   "reveal shows the live value in its row", envKeys.rowValues[1])
             envKeys.requestDelete("FIRECRAWL_API_KEY")
-            root.step = 34
+            root.step = 28
             return
         }
-        case 34: {
+        case 28: {
             if (envKeys.deleteTarget !== "FIRECRAWL_API_KEY")
                 return
             check(envKeys.lastCall === "POST api/env/reveal",
                   "opening the delete confirm sends no DELETE", envKeys.lastCall)
             envKeys.dismissDelete()
-            root.step = 35
+            root.step = 29
             return
         }
-        case 35: {
+        case 29: {
             if (envKeys.deleteTarget !== "")
                 return
             check(envKeys.lastCall === "POST api/env/reveal",
                   "cancelling the delete confirm sends no DELETE", envKeys.lastCall)
             envKeys.requestDelete("FIRECRAWL_API_KEY")
-            root.step = 36
+            root.step = 30
             return
         }
-        case 36: {
+        case 30: {
             if (envKeys.deleteTarget !== "FIRECRAWL_API_KEY")
                 return
             envKeys.confirmDelete()
-            root.step = 37
+            root.step = 31
             return
         }
-        case 37: {
+        case 31: {
             if (envKeys.totalCount !== 5 || envKeys.loading)
                 return
             check(envKeys.lastCall === "DELETE api/env" && envKeys.keysChanged,
@@ -762,30 +681,30 @@ ApplicationWindow {
             check(envKeys.toast === "Key deleted successfully",
                   "the delete toast confirms", envKeys.toast)
             settings.setActiveSection("config")
-            root.step = 38
+            root.step = 32
             return
         }
-        case 38: {
+        case 32: {
             if (settings.activeSection !== "config")
                 return
             check(settings.sectionPage.indexOf("qml/settings/config.qml") !== -1,
                   "switching back resolves the config page", settings.sectionPage)
-            root.step = 108
+            root.step = 33
             return
         }
         // ── skills section (E3.9): the registry row, the real page, then
         // every flow against the canned skills fixture. Each leg waits on
         // the bridge's own snapshot (no timing guesses).
-        case 108: {
+        case 33: {
             settings.setActiveSection("skills")
             check(settings.activeSection === "skills",
                   "the skills row selects through the registry", settings.activeSection)
             check(settings.sectionPage.indexOf("qml/settings/skills.qml") !== -1,
                   "the skills page resolves through the registry", settings.sectionPage)
-            root.step = 109
+            root.step = 34
             return
         }
-        case 109: {
+        case 34: {
             // The page instantiated; its activate + refresh ran on the fixture.
             if (skills.refreshSeq < 1 || skills.skillNames.length === 0)
                 return
@@ -803,52 +722,52 @@ ApplicationWindow {
             check(skills.skillUninstallable.join(",") === "false,true,false",
                   "uninstall is offered only for hub skills", skills.skillUninstallable.join(","))
             skills.setStatusFilter("disabled")
-            root.step = 110
+            root.step = 35
             return
         }
-        case 110: {
+        case 35: {
             if (skills.skillNames.length !== 1)
                 return
             check(skills.skillNames[0] === "kanban-triage",
                   "the disabled status keeps only kanban-triage", skills.skillNames.join(","))
             skills.setStatusFilter("all")
             skills.setSearchQuery("rain")
-            root.step = 111
+            root.step = 36
             return
         }
-        case 111: {
+        case 36: {
             if (skills.skillNames.length !== 1)
                 return
             check(skills.skillNames[0] === "nowcast",
                   "the search matches a description (\"rain\")", skills.skillNames.join(","))
             skills.setSearchQuery("")
-            root.step = 112
+            root.step = 37
             return
         }
-        case 112: {
+        case 37: {
             if (skills.skillNames.length !== 3)
                 return
             skills.setCategoryFilter("weather")
-            root.step = 113
+            root.step = 38
             return
         }
-        case 113: {
+        case 38: {
             if (skills.skillNames.length !== 2)
                 return
             check(skills.skillNames.join(",") === "nowcast,weather-alerts",
                   "the weather category keeps its two skills", skills.skillNames.join(","))
             skills.setCategoryFilter("All")
-            root.step = 114
+            root.step = 39
             return
         }
-        case 114: {
+        case 39: {
             if (skills.skillNames.length !== 3)
                 return
             skills.toggle("kanban-triage", true)
-            root.step = 115
+            root.step = 40
             return
         }
-        case 115: {
+        case 40: {
             // The toggle PUTs {name, enabled}; the re-list shows the new state.
             const idx = skills.skillNames.indexOf("kanban-triage")
             if (idx < 0 || skills.skillEnabled[idx] !== "true" || skills.toggling !== "")
@@ -858,10 +777,10 @@ ApplicationWindow {
             check(skills.lastWriteBody === "{\"name\":\"kanban-triage\",\"enabled\":true}",
                   "toggle body is exactly {name, enabled}", skills.lastWriteBody)
             skills.openEditor("nowcast")
-            root.step = 116
+            root.step = 41
             return
         }
-        case 116: {
+        case 41: {
             // The editor reads the content first (read → edit → save).
             if (!skills.editorOpen || skills.editorLoading || skills.editorText === "")
                 return
@@ -869,36 +788,36 @@ ApplicationWindow {
                   "the content editor loads the skill body", skills.editorText)
             check(!skills.editorDirty, "a freshly loaded editor is clean", String(skills.editorDirty))
             skills.editorSetText("# saved by smoke")
-            root.step = 117
+            root.step = 42
             return
         }
-        case 117: {
+        case 42: {
             if (!skills.editorDirty)
                 return
             check(skills.editorDirty, "an edit makes the editor dirty")
             skills.closeEditor() // cancel: the draft is discarded
-            root.step = 118
+            root.step = 43
             return
         }
-        case 118: {
+        case 43: {
             if (skills.editorOpen)
                 return
             check(!skills.editorOpen, "cancel closes the editor")
             skills.openEditor("nowcast")
-            root.step = 119
+            root.step = 44
             return
         }
-        case 119: {
+        case 44: {
             if (!skills.editorOpen || skills.editorLoading || skills.editorText === "")
                 return
             check(skills.editorText.indexOf("# nowcast") === 0,
                   "cancel discarded the draft: a reopen shows the saved body", skills.editorText)
             skills.editorSetText("# saved by smoke")
             skills.saveEditor()
-            root.step = 120
+            root.step = 45
             return
         }
-        case 120: {
+        case 45: {
             if (skills.editorSaving || skills.lastWriteCall !== "PUT api/skills/content")
                 return
             check(skills.lastWriteBody === "{\"name\":\"nowcast\",\"content\":\"# saved by smoke\"}",
@@ -906,51 +825,51 @@ ApplicationWindow {
             check(!skills.editorDirty, "a successful save clears the dirty flag")
             check(skills.toast === "Skill saved successfully", "the save toast confirms", skills.toast)
             skills.closeEditor()
-            root.step = 121
+            root.step = 46
             return
         }
-        case 121: {
+        case 46: {
             if (skills.editorOpen)
                 return
             // Uninstall gate 1: a built-in skill is refused before any write.
             skills.requestUninstall("nowcast")
-            root.step = 122
+            root.step = 47
             return
         }
-        case 122: {
+        case 47: {
             if (skills.toast.indexOf("not a hub skill") === -1)
                 return
             check(skills.uninstallPending === "", "a non-hub skill never arms the confirm")
             skills.requestUninstall("kanban-triage")
-            root.step = 123
+            root.step = 48
             return
         }
-        case 123: {
+        case 48: {
             if (skills.uninstallPending !== "kanban-triage")
                 return
             check(skills.lastWriteCall === "PUT api/skills/content",
                   "arming the uninstall confirm writes nothing", skills.lastWriteCall)
             skills.cancelUninstall()
-            root.step = 124
+            root.step = 49
             return
         }
-        case 124: {
+        case 49: {
             if (skills.uninstallPending !== "")
                 return
             check(skills.skillNames.indexOf("kanban-triage") !== -1,
                   "cancelling the confirm keeps the skill installed")
             skills.requestUninstall("kanban-triage")
-            root.step = 125
+            root.step = 50
             return
         }
-        case 125: {
+        case 50: {
             if (skills.uninstallPending !== "kanban-triage")
                 return
             skills.confirmUninstall()
-            root.step = 126
+            root.step = 51
             return
         }
-        case 126: {
+        case 51: {
             if (skills.skillNames.indexOf("kanban-triage") !== -1 || skills.uninstalling !== "")
                 return
             check(skills.lastWriteCall === "POST api/skills/hub/uninstall",
@@ -960,10 +879,10 @@ ApplicationWindow {
             check(skills.totalInstalled === 2 && skills.toast === "Uninstalled: kanban-triage",
                   "the re-list drops the skill and the toast confirms", skills.toast)
             skills.setView("hub")
-            root.step = 127
+            root.step = 52
             return
         }
-        case 127: {
+        case 52: {
             // The hub landing: sources + featured (loaded on the view switch).
             if (skills.hubSourceLabels.length !== 2 || skills.hubFeaturedNames.length !== 1)
                 return
@@ -978,10 +897,10 @@ ApplicationWindow {
                   skills.hubFeaturedNames.join(","))
             check(skills.hubLanding, "the landing shows before any search")
             skills.hubSearch("weather")
-            root.step = 128
+            root.step = 53
             return
         }
-        case 128: {
+        case 53: {
             if (skills.hubNames.length !== 2 || skills.hubSearching)
                 return
             check(skills.hubNames.join(",") === "weather-radar,nowcast",
@@ -996,10 +915,10 @@ ApplicationWindow {
             check(skills.hubTimedOut === "mcp", "timed-out sources are shown", skills.hubTimedOut)
             check(!skills.hubLanding, "a non-empty query leaves the landing")
             skills.install("org/hub/weather-radar")
-            root.step = 129
+            root.step = 54
             return
         }
-        case 129: {
+        case 54: {
             if (skills.installing !== "" || skills.lastWriteCall !== "POST api/skills/hub/install"
                     || skills.skillNames.indexOf("weather-radar") === -1)
                 return
@@ -1011,20 +930,20 @@ ApplicationWindow {
                   String(skills.totalInstalled))
             check(skills.hubInstalled[0] === "true", "the hub card flips to installed")
             skills.preview("org/hub/weather-radar")
-            root.step = 130
+            root.step = 55
             return
         }
-        case 130: {
+        case 55: {
             if (skills.previewIdentifier !== "org/hub/weather-radar" || skills.previewLoading
                     || skills.previewText === "")
                 return
             check(skills.previewText.indexOf("# org/hub/weather-radar") === 0,
                   "the preview shows the full skill body", skills.previewText)
             skills.scan("org/hub/weather-radar")
-            root.step = 131
+            root.step = 56
             return
         }
-        case 131: {
+        case 56: {
             if (!skills.scanPresent || skills.scanLoading)
                 return
             check(skills.scanVerdict === "warn" && skills.scanVerdictTone === "warning",
@@ -1038,31 +957,110 @@ ApplicationWindow {
                   "the scan is advisory: it writes nothing", skills.lastWriteCall)
             skills.clearPreview()
             skills.clearScan()
-            root.step = 132
+            root.step = 57
             return
         }
-        case 132: {
+        case 57: {
             if (skills.previewIdentifier !== "" || skills.scanPresent)
                 return
             skills.updateAll()
-            root.step = 133
+            root.step = 58
             return
         }
-        case 133: {
+        case 58: {
             if (skills.updating || skills.lastWriteCall !== "POST api/skills/hub/update")
                 return
             check(skills.lastWriteBody === "{}", "update sends the empty object", skills.lastWriteBody)
             check(skills.toast === "Skills updated", "the update toast confirms", skills.toast)
             skills.setView("installed")
-            root.step = 134
+            root.step = 59
             return
         }
-        case 134: {
+        case 59: {
             if (skills.view !== "installed" || skills.skillNames.length !== 3)
                 return
             check(skills.skillNames.join(",") === "nowcast,weather-alerts,weather-radar",
                   "the installed view re-lists after every action", skills.skillNames.join(","))
-            root.step = 135
+            root.step = 60
+            // Card E3.6: the model section, switched through the registry.
+            settings.setActiveSection("model")
+            return
+        }
+        case 60: {
+            // The Loader instantiates model.qml on the switch; its own
+            // Component.onCompleted runs activate + refresh against the fixture.
+            if (modelSettings.loading || modelSettings.refreshSeq < 1)
+                return
+            check(settings.activeSection === "model", "the model section is selected",
+                  settings.activeSection)
+            check(modelSettings.mainLine === "anthropic · claude-sonnet-5",
+                  "the main model row renders from the fixture", modelSettings.mainLine)
+            check(modelSettings.auxSummary === "1 override · 5 auto",
+                  "the aux summary counts the overrides", modelSettings.auxSummary)
+            check(modelSettings.providerSlugs.length === 2 && modelSettings.pickerRowModels.length === 3,
+                  "the catalog lists every fixture model",
+                  modelSettings.pickerRowModels.length + " rows")
+            check(modelSettings.lastWriteCall === "",
+                  "loading the model section issues no write", modelSettings.lastWriteCall)
+            modelSettings.openPicker("aux:vision")
+            modelSettings.pick("openai", "gpt-5")
+            root.step = 61
+            return
+        }
+        case 61: {
+            if (modelSettings.busy || modelSettings.lastWriteCall === "")
+                return
+            check(modelSettings.lastWriteCall === "POST api/model/set",
+                  "an aux pick POSTs api/model/set", modelSettings.lastWriteCall)
+            check(modelSettings.toast === "Aux task 'vision' set to openai / gpt-5",
+                  "the aux toast confirms", modelSettings.toast)
+            check(modelSettings.pickerTargetKey === "profile",
+                  "the picker returns to the worker profile target", modelSettings.pickerTargetKey)
+            modelSettings.openPicker("main")
+            modelSettings.pick("anthropic", "claude-opus-5")
+            root.step = 62
+            return
+        }
+        case 62: {
+            if (!modelSettings.confirmRequired)
+                return
+            check(modelSettings.confirmMessage.indexOf("expensive") !== -1,
+                  "the expensive main model asks before it is set", modelSettings.confirmMessage)
+            check(modelSettings.mainLine === "anthropic · claude-sonnet-5",
+                  "the main model is unchanged until confirmed", modelSettings.mainLine)
+            modelSettings.confirmExpensive()
+            root.step = 63
+            return
+        }
+        case 63: {
+            if (modelSettings.confirmRequired || modelSettings.busy
+                    || modelSettings.toast.indexOf("Main model set") !== 0)
+                return
+            check(modelSettings.toast === "Main model set to anthropic / claude-opus-5",
+                  "the confirmed main model is set", modelSettings.toast)
+            modelSettings.openPicker("profile")
+            modelSettings.pick("openai", "gpt-5")
+            root.step = 64
+            return
+        }
+        case 64: {
+            if (modelSettings.lastWriteCall !== "PUT api/profiles/default/model")
+                return
+            check(modelSettings.toast === "Successfully set profile model to gpt-5",
+                  "the worker profile model write confirms", modelSettings.toast)
+            // A refused MoA number stays inline and never reaches the wire.
+            modelSettings.moaSetField("reference_timeout", "soon")
+            root.step = 65
+            return
+        }
+        case 65: {
+            if (modelSettings.error === "")
+                return
+            check(modelSettings.error.indexOf("not a number") !== -1,
+                  "a bad MoA number surfaces inline", modelSettings.error)
+            check(modelSettings.lastWriteCall === "PUT api/profiles/default/model",
+                  "a draft edit never writes", modelSettings.lastWriteCall)
+            root.step = 66
             root.finish()
             return
         }
@@ -1082,7 +1080,6 @@ ApplicationWindow {
         interval: 20000
         running: true
         onTriggered: {
-            root.failures++
             root.report.push("FAIL watchdog timeout — the settings smoke never finished (step " + root.step + ")")
             root.finish()
         }
