@@ -29,6 +29,7 @@ pub mod config;
 pub mod cron;
 pub mod endpoint;
 pub mod kanban;
+pub mod model;
 pub mod plugins;
 pub mod skills;
 
@@ -52,6 +53,18 @@ pub use kanban::{
     KanbanBoardsResponse, KanbanColumn, KanbanComment, KanbanDetailEvent, KanbanRun, KanbanTask,
     KanbanTaskDetailResponse, KanbanTaskFull, TaskDiagnostic, TaskDiagnosticAction, TaskLinkCounts,
     TaskLinks, TaskProgress, TaskWarnings, UpdateTaskBody, UpdateTaskResponse, WorkerLog,
+};
+pub use model::{
+    ActiveProfileResponse, AuxiliaryModelsResponse, AuxiliaryTaskAssignment, MainModelAssignment,
+    MoaConfigPreset, MoaConfigResponse, MoaModelSlot, ModelAssignmentRequest,
+    ModelAssignmentResponse, ModelCapabilities, ModelInfoResponse, ModelOptionsResponse,
+    ModelProvider, OAuthCancelResponse, OAuthPollResponse, OAuthProvider, OAuthProviderStatus,
+    OAuthProvidersResponse, OAuthStartResponse, OAuthSubmitRequest, OAuthSubmitResponse,
+    ProfileInfo, ProfilesResponse, SetActiveProfileRequest, Toolset, ToolsetConfigResponse,
+    ToolsetEnvUpdateRequest, ToolsetEnvUpdateResponse, ToolsetEnvVar, ToolsetPostSetupRequest,
+    ToolsetPostSetupResponse, ToolsetProvider, ToolsetProviderSelectRequest,
+    ToolsetProviderSelectResponse, ToolsetToggleRequest, UpdateProfileModelRequest,
+    with_model_info_capabilities,
 };
 pub use plugins::{
     AgentPluginInstallBody, DashboardPluginMeta, PluginCatalogCapabilities, PluginCatalogEntry,

@@ -1129,6 +1129,49 @@ pub struct PluginsManageResult {
     pub cleared_memory_provider: Option<bool>,
 }
 
+// ── Model options (E3.2) ─────────────────────────────────────────────────────
+
+/// `model.options` params (fixture `ModelOptionsParams`): `additionalProperties:
+/// false`, NO required keys — mobile `ModelOptionsParams` (`ConfigModel.kt:31-36`)
+/// keeps every member `Boolean?`/`String?` so an EXPLICIT false still rides
+/// while an unset flag is omitted; Rust `Option<bool>` + skip-none encodes
+/// identically. `profile` is a wire-only injected member (mobile allowlist
+/// `WsMethods.kt:187`, "model.options: @_profile_scoped") — deliberately NOT a
+/// struct field (T3 rule; drift test subtracts it like the E1.1 session gates).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ModelOptionsParams {
+    /// Mobile never fills it (profile-configured inventory — issue #1164);
+    /// carried typed for future session-scoped callers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_only: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unconfigured: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<bool>,
+}
+
+impl ContractParams for ModelOptionsParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: Some(String::new()),
+            explicit_only: Some(false),
+            include_unconfigured: Some(false),
+            refresh: Some(false),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[
+            ("session_id", false),
+            ("explicit_only", false),
+            ("include_unconfigured", false),
+            ("refresh", false),
+        ]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

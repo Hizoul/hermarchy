@@ -21,35 +21,39 @@ pub use contract::{ContractError, ContractIndex, ParamsSchema};
 pub use jsonrpc2::{Incoming, Request, RpcError, RpcId};
 pub use methods::{
     CLIENT_CAPABILITIES, CONFIG_GET, CONFIG_SET, CRON_MANAGE, ContractMethodMeta, GATEWAY_PING,
-    HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, PLUGINS_MANAGE, PROCESS_KILL, PROCESS_LIST,
-    PROCESS_STOP, PROMPT_SUBMIT, RpcMethod, SESSION_CREATE, SESSION_EVENTS_SINCE, SESSION_HISTORY,
-    SESSION_INTERRUPT, SESSION_LIST, SESSION_REDIRECT, SESSION_RESUME, SESSION_STATUS,
-    SESSION_STEER,
+    HANDLED_SERVER_REQUESTS, LEGACY_RESPOND_METHODS, MODEL_OPTIONS, PLUGINS_MANAGE, PROCESS_KILL,
+    PROCESS_LIST, PROCESS_STOP, PROMPT_SUBMIT, RpcMethod, SESSION_CREATE, SESSION_EVENTS_SINCE,
+    SESSION_HISTORY, SESSION_INTERRUPT, SESSION_LIST, SESSION_REDIRECT, SESSION_RESUME,
+    SESSION_STATUS, SESSION_STEER,
 };
 pub use params::DESKTOP_SESSION_SOURCE;
 pub use params::{
     CronAction, CronIntOrString, CronJobRow, CronManageParams, CronManageResult, CronToggleValue,
-};
-pub use params::{PluginsAction, PluginsManageParams, PluginsManageResult};
-pub use rest::{
-    AgentPluginInstallBody, DashboardPluginMeta, PluginCatalogCapabilities, PluginCatalogEntry,
-    PluginCatalogRemovedEntry, PluginCatalogResponse, PluginInfo, PluginManifestData,
-    PluginProvidersPutRequest, PluginTabInfo, PluginUpdateRequest, PluginUpdateResult,
-    PluginVisibilityRequest, PluginsHubProviders, PluginsHubResponse, ProviderOption,
-    SaveSkillContentRequest, Skill, SkillContentResponse, SkillHubInstallRequest,
-    SkillHubInstalledEntry, SkillHubPreviewResponse, SkillHubSearchResponse, SkillHubSource,
-    SkillHubSourcesResponse, SkillHubUninstallRequest, SkillScanFinding, SkillScanResponse,
-    ToggleSkillRequest,
+    ModelOptionsParams, PluginsAction, PluginsManageParams, PluginsManageResult,
 };
 pub use rest::{
-    AuthMode, AuthProvider, ChildTaskResult, CreateCronJobRequest, CronBlueprint,
+    ActiveProfileResponse, AgentPluginInstallBody, AuthMode, AuthProvider, AuxiliaryModelsResponse,
+    AuxiliaryTaskAssignment, ChildTaskResult, CreateCronJobRequest, CronBlueprint,
     CronBlueprintField, CronBlueprintListResponse, CronJob, CronJobFireError, CronJobRepeat,
-    DispatchResult, EndpointError, Gate, InstantiateBlueprintRequest, KanbanAttachment,
-    KanbanBoard, KanbanBoardResponse, KanbanBoardsResponse, KanbanColumn, KanbanComment,
-    KanbanDetailEvent, KanbanRun, KanbanTask, KanbanTaskDetailResponse, KanbanTaskFull, LogFilters,
-    LogResponse, ProbeResult, RestClient, RestClientBuilder, RestError, ServerEndpoint, StatusInfo,
-    TaskDiagnostic, TaskDiagnosticAction, TaskLinkCounts, TaskLinks, TaskProgress, TaskWarnings,
-    UpdateCronJobRequest, UpdateTaskBody, UpdateTaskResponse, WorkerLog,
+    DashboardPluginMeta, DispatchResult, EndpointError, Gate, InstantiateBlueprintRequest,
+    KanbanAttachment, KanbanBoard, KanbanBoardResponse, KanbanBoardsResponse, KanbanColumn,
+    KanbanComment, KanbanDetailEvent, KanbanRun, KanbanTask, KanbanTaskDetailResponse,
+    KanbanTaskFull, LogFilters, LogResponse, MainModelAssignment, MoaConfigPreset,
+    MoaConfigResponse, MoaModelSlot, ModelAssignmentRequest, ModelAssignmentResponse,
+    ModelCapabilities, ModelInfoResponse, ModelOptionsResponse, ModelProvider, OAuthCancelResponse,
+    OAuthPollResponse, OAuthProvider, OAuthProviderStatus, OAuthProvidersResponse,
+    OAuthStartResponse, OAuthSubmitRequest, OAuthSubmitResponse, PluginCatalogEntry,
+    PluginCatalogResponse, PluginInfo, PluginProvidersPutRequest, PluginUpdateRequest,
+    PluginUpdateResult, ProbeResult, ProfileInfo, ProfilesResponse, ProviderOption, RestClient,
+    RestClientBuilder, RestError, SaveSkillContentRequest, ServerEndpoint, SetActiveProfileRequest,
+    Skill, SkillContentResponse, SkillHubInstallRequest, SkillHubPreviewResponse,
+    SkillHubSearchResponse, SkillHubSourcesResponse, SkillHubUninstallRequest, SkillScanResponse,
+    StatusInfo, TaskDiagnostic, TaskDiagnosticAction, TaskLinkCounts, TaskLinks, TaskProgress,
+    TaskWarnings, ToggleSkillRequest, Toolset, ToolsetConfigResponse, ToolsetEnvUpdateRequest,
+    ToolsetEnvUpdateResponse, ToolsetEnvVar, ToolsetPostSetupRequest, ToolsetPostSetupResponse,
+    ToolsetProvider, ToolsetProviderSelectRequest, ToolsetProviderSelectResponse,
+    ToolsetToggleRequest, UpdateCronJobRequest, UpdateProfileModelRequest, UpdateTaskBody,
+    UpdateTaskResponse, WorkerLog, with_model_info_capabilities,
 };
 pub use ws::{
     ConnectionStatus, CredentialSource, KanbanEvent, KanbanEventsEnvelope, RpcCallError,

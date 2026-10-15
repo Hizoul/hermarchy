@@ -150,14 +150,17 @@ impl<P: ContractParams, R> ContractMethodMeta for RpcMethod<P, R> {
 // ── Method constants (mobile `RpcMethods` MVP subset) ────────────────────────
 // Each is a single-source (name, P, R) truth used by clients and the drift test.
 
+use crate::rest::ModelOptionsResponse;
+
 use crate::params::{
     ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, CronManageParams, CronManageResult,
-    PluginsManageParams, PluginsManageResult, ProcessKillParams, ProcessKillResult,
-    ProcessListParams, ProcessListResult, ProcessStopParams, ProcessStopResult, PromptSubmitParams,
-    PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult, SessionCreateParams,
-    SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult, SessionHistoryResult,
-    SessionIdParams, SessionInterruptParams, SessionInterruptResult, SessionListParams,
-    SessionListResult, SessionResumeParams, SessionResumeResult, SessionStatusResult,
+    ModelOptionsParams, PluginsManageParams, PluginsManageResult, ProcessKillParams,
+    ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopParams, ProcessStopResult,
+    PromptSubmitParams, PromptSubmitResult, SessionCorrectionParams, SessionCorrectionResult,
+    SessionCreateParams, SessionCreateResult, SessionEventsSinceParams, SessionEventsSinceResult,
+    SessionHistoryResult, SessionIdParams, SessionInterruptParams, SessionInterruptResult,
+    SessionListParams, SessionListResult, SessionResumeParams, SessionResumeResult,
+    SessionStatusResult,
 };
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
@@ -239,6 +242,7 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &PROCESS_KILL,
         &PROCESS_STOP,
         &CRON_MANAGE,
+        &MODEL_OPTIONS,
         &PLUGINS_MANAGE,
     ]
 }
@@ -278,6 +282,8 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ProcessStopParams::all_fields_set()).ok()?)
     } else if method == CRON_MANAGE.name {
         Some(serde_json::to_value(CronManageParams::all_fields_set()).ok()?)
+    } else if method == MODEL_OPTIONS.name {
+        Some(serde_json::to_value(ModelOptionsParams::all_fields_set()).ok()?)
     } else if method == PLUGINS_MANAGE.name {
         Some(serde_json::to_value(PluginsManageParams::all_fields_set()).ok()?)
     } else {
@@ -293,6 +299,17 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
 /// WS layer must NOT inject it (see the params doc).
 pub const CRON_MANAGE: RpcMethod<CronManageParams, CronManageResult> =
     RpcMethod::new("cron.manage");
+
+// ── Model options (E3.2) ─────────────────────────────────────────────────────
+
+/// The provider/model catalog (fixture `model.options`; mobile
+/// `RpcMethod.kt:478-481` = `RpcMethod<ModelOptionsParams, JsonElement>` with
+/// the repository decoding the passthrough into the REST `ModelOptionsResponse`
+/// class — desktop reuses the REST struct, mobile parity). Profile-scoped on
+/// mobile (`WsMethods.kt:187`): the WS layer injects the active profile; the
+/// typed params deliberately carry no `profile` field.
+pub const MODEL_OPTIONS: RpcMethod<ModelOptionsParams, ModelOptionsResponse> =
+    RpcMethod::new("model.options");
 
 // ── Plugins (E3.3) ───────────────────────────────────────────────────────────
 

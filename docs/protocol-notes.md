@@ -3017,117 +3017,6 @@ Traced for the D3 slice from the fixture
   PUT api/profiles/{name}/model), `ui/plugins` memory-provider detail
   (`api/memory/providers/*`), and the mcp screen's getSavedConfig usage.
 
-## E3.1 config core typed surface (2026-10-15)
-
-Traced mobile sources (read-only): `data/remote/HermesApiService.kt`
-(config/raw/schema/defaults 546-572, env 817-833, credential pool 929-942,
-gateway restart 422-429, action status 1010-1015), `data/model/{Config.kt,
-EnvVarConfig.kt, CredentialPoolResponse.kt, CredentialPoolAddRequest.kt,
-ActionResponse.kt, ActionStatusResponse.kt}`, the config-screen callers
-(`ui/config/ConfigViewModel.kt:146/428/485`), plus the installed gateway
-backend for the restart route (`~/.hermes/hermes-agent/hermes_cli/web_routers/actions.py:160-165`,
-host trace = `hermes-agent 79b45d1647`, newer than the fixture snapshot's
-`7cc3fb8c`). One bullet per fact.
-
-- REST table (the card's table, re-verified verbatim — corrections below):
-
-  | Verb | Path | Mobile fn | Body / Response |
-  |---|---|---|---|
-  | GET | api/config | getConfig (`:554`) | `Map<String, JsonElement>` |
-  | GET | api/config | getSavedConfig (`:558`, `?profile=`, `?include_defaults=`) | same map |
-  | PUT | api/config | updateConfig (`:570`) | `ConfigUpdateRequest` → Unit |
-  | GET | api/config/raw | getRawConfig (`:547`) | `RawConfigResponse{path?, yaml?}` |
-  | PUT | api/config/raw | updateRawConfig (`:550`) | `UpdateRawConfigRequest{yaml_text, profile?}` → Unit |
-  | GET | api/config/schema | getConfigSchema (`:564`) | `ConfigSchemaResponse{fields, category_order}` |
-  | GET | api/config/defaults | getConfigDefaults (`:567`) | `Map<String, JsonElement>` |
-  | GET | api/env | getEnvVars (`:817`) | `Map<String, EnvVarConfig>` |
-  | PUT | api/env | updateEnvVar (`:820`) | `EnvVarUpdate` → Unit |
-  | DELETE | api/env | deleteEnvVar (`:830`) | `EnvVarDeleteRequest` — @HTTP DELETE **hasBody = true** → Unit |
-  | POST | api/env/reveal | revealEnvVar (`:825`) | `EnvVarRevealRequest` → `EnvVarRevealResponse{key, value}` |
-  | GET | api/credentials/pool | getCredentialPool (`:930`) | `CredentialPoolResponse` |
-  | POST | api/credentials/pool | addCredentialPoolEntry (`:933`) | `CredentialPoolAddRequest` → `ActionResponse` |
-  | DELETE | api/credentials/pool/{provider}/{index} | removeCredentialPoolEntry (`:938`) | `ActionResponse` |
-  | POST | api/gateway/restart | restartGateway (`:428`) | see restart bullet below |
-  | GET | api/actions/{name}/status | getActionStatus (`:1011`, `?lines=` default 200) | `ActionStatusResponse` |
-
-- **restart ground-truth correction** (card table vs the two sources it
-  cites: mobile says neither claim). Mobile `restartGateway` is a plain
-  `@POST` with NO @Body → `Response<Unit>` (`HermesApiService.kt:428-429`;
-  the bodyless-POST-422s + ActionResponse pairing echoes
-  `ActionResponse.kt:17-19`, which is the `api/ops/backup` BackupRequest
-  rule, and mobile's restart callers — `GatewayViewModel.kt:72`,
-  `ChannelsViewModel.kt:318`, `KeysViewModel.kt:332`,
-  `SystemViewModel.kt:400` — all send the bodyless POST). The installed
-  backend route (today's truth) takes an optional `profile` QUERY param,
-  declares NO body model and answers `{"ok": true, "pid": …, "name":
-  "gateway-restart"}`. Desktop (union-safe per the card's step): POST with
-  an EXPLICIT `{}` JSON body and a typed `ActionResponse` decode — `{}`
-  cannot 422 a route without a body model and satisfies the
-  body-required variant; the ActionResponse fields are all-optional so the
-  ok/pid/name answer decodes. The raw config payload is YAML (`yaml_text`
-  request / `yaml` response), never TOML — Rust names follow the wire.
-- **remove-corrected pool row**: `removeCredentialPoolEntry` answers
-  `ActionResponse` (`HermesApiService.kt:938-942`), not the card's "—";
-  `addCredentialPoolEntry` likewise → `ActionResponse` (`:933-936`).
-- **Map<String, JsonElement> payloads** decode into `serde_json::Map`
-  (BTreeMap backing → SORTED keys). Client-side ordering delta, not wire
-  shape (E2.5's alphabetical-wire note); the E3 screens may rely on the
-  stable order only as a desktop convenience.
-- **Config GET consolidation** (card decision): ONE typed
-  `get_config(profile: Option<…>)` — the pair is omitted when None
-  (Retrofit null-query parity). The in-scope config screen reads the plain
-  `getConfig()` (`ConfigViewModel.kt:146/428/485` — no query at all);
-  mobile `getSavedConfig`'s second query arg `include_defaults` (`Boolean
-  = false`, `:558-561`) has ZERO consumers — `getSavedConfig(profile)` is
-  only the MCP screen (`McpServersViewModel.kt:560`, outside E3 scope) —
-  so `include_defaults` is NOT ported (recorded delta).
-- **Request/response model shapes** (mobile `data/model/` field-for-field;
-  all Kotlin names already snake on the wire, `OkHttpProvider.kt:74`
-  SnakeCase strategy — no renaming surprises):
-  `EnvVarConfig{is_set req, redacted_value?, description?, url?, category?,
-  is_password req}`; `EnvVarUpdate/EnvVarDeleteRequest/EnvVarRevealRequest
-  {key, profile?}`; `EnvVarRevealResponse{key, value}`; `SchemaField{type
-  req, description?, category?, options?, searchable(=false), clearable(=false)}`
-  (Kotlin `type` → Rust `field_type` + serde rename, CronBlueprintField
-  precedent); null-only members of request structs serialize only when set
-  (kotlinx encodeDefaults = false parity).
-- **`CredentialPoolAddRequest{provider, api_key, label?}`** — the Kotlin
-  property `apiKey` serializes as `api_key` (mobile SerialName + the REST
-  Json SnakeCase strategy agree); the Rust field is named `api_key` and
-  the wire name is pinned by the wiremock test. Credential values never
-  enter fixtures/logs (example tokens only, house rule).
-- **Reveal response carries a secret** (`EnvVarRevealResponse.value`): the
-  typed client decodes it verbatim for the caller; nothing at info level
-  may print it (protocol-notes security posture, AGENTS.md).
-- **Action models** (shared with E3's setup/post-setup screens — mobile
-  `ActionResponse.kt`/`ActionStatusResponse.kt` field-for-field):
-  `ActionResponse{archive?, name?, ok?, pid?, error?, message?,
-  uploaded_bytes?, update_command?}` (all optional); `ActionStatusResponse
-  {exit_code?, lines?, name?, pid?, running?}`. Mobile's three
-  getActionStatus call sites send ONLY the default (`lines=200`,
-  `ActionProgressController.kt:108`, `SystemViewModel.kt:1072`,
-  `ToolsetDetailViewModel.kt:294`); the typed client sends the pair and
-  accepts an override.
-- **NO change-push events exist for this surface**: the fixture's
-  `x-notifications` carries no `config.changed`/`env.changed`/
-  `skills.changed`/`plugins.changed`/`toolsets.changed` (verified in the
-  vendored fixture, 2026-10-15) — every E3 REST family is manual-refresh
-  with post-action re-list; the absence is pinned by a drift test that
-  trips if upstream ADDS those notifications (then the manual-refresh
-  decision gets re-evaluated, never silently consumed).
-- **WS config pins (drift-only)**: `config.get`/`config.set` are already
-  typed (T3, `src/methods.rs` `CONFIG_GET`/`CONFIG_SET`, profile wire-only
-  and injected by the WS layer — mobile allowlist `WsMethods.kt:204-205`);
-  the new drift gate pins their EXACT params tables from the fixture
-  (`ConfigGetParams`: key required + cwd/session_id/profile optional;
-  `ConfigSetParams`: key required + value/session_id/scope/
-  confirm_expensive_model/profile optional). `config.show` (params:
-  `profile` only, schema `additionalProperties: false`) and `reload.env`
-  (params `{}`, result `{updated int}` required) are contract-present but
-  UNCONSUMED by mobile (grep: no WsMethods constant, no caller) → PIN-ONLY:
-  presence tests + this decision comment; NOT typed. `reload.mcp` sits in
-  the fixture too and is deliberately outside this card's pin list.
-
 ## Skills + plugins typed surface (E3.3 — decisions before code, 2026-10-15)
 
 Traced mobile sources (read-only): `data/remote/HermesApiService.kt`
@@ -3400,3 +3289,380 @@ pin-only presence names). One bullet per fact.
   MUST contain plugins.manage), pin-only presence table, and the no-claims
   check that no skills/plugins change-push notification exists in the
   fixture (`cron.changed`-style pins must not be invented).
+
+## E3.1 config core typed surface (2026-10-15)
+
+Traced mobile sources (read-only): `data/remote/HermesApiService.kt`
+(config/raw/schema/defaults 546-572, env 817-833, credential pool 929-942,
+gateway restart 422-429, action status 1010-1015), `data/model/{Config.kt,
+EnvVarConfig.kt, CredentialPoolResponse.kt, CredentialPoolAddRequest.kt,
+ActionResponse.kt, ActionStatusResponse.kt}`, the config-screen callers
+(`ui/config/ConfigViewModel.kt:146/428/485`), plus the installed gateway
+backend for the restart route (`~/.hermes/hermes-agent/hermes_cli/web_routers/actions.py:160-165`,
+host trace = `hermes-agent 79b45d1647`, newer than the fixture snapshot's
+`7cc3fb8c`). One bullet per fact.
+
+- REST table (the card's table, re-verified verbatim — corrections below):
+
+  | Verb | Path | Mobile fn | Body / Response |
+  |---|---|---|---|
+  | GET | api/config | getConfig (`:554`) | `Map<String, JsonElement>` |
+  | GET | api/config | getSavedConfig (`:558`, `?profile=`, `?include_defaults=`) | same map |
+  | PUT | api/config | updateConfig (`:570`) | `ConfigUpdateRequest` → Unit |
+  | GET | api/config/raw | getRawConfig (`:547`) | `RawConfigResponse{path?, yaml?}` |
+  | PUT | api/config/raw | updateRawConfig (`:550`) | `UpdateRawConfigRequest{yaml_text, profile?}` → Unit |
+  | GET | api/config/schema | getConfigSchema (`:564`) | `ConfigSchemaResponse{fields, category_order}` |
+  | GET | api/config/defaults | getConfigDefaults (`:567`) | `Map<String, JsonElement>` |
+  | GET | api/env | getEnvVars (`:817`) | `Map<String, EnvVarConfig>` |
+  | PUT | api/env | updateEnvVar (`:820`) | `EnvVarUpdate` → Unit |
+  | DELETE | api/env | deleteEnvVar (`:830`) | `EnvVarDeleteRequest` — @HTTP DELETE **hasBody = true** → Unit |
+  | POST | api/env/reveal | revealEnvVar (`:825`) | `EnvVarRevealRequest` → `EnvVarRevealResponse{key, value}` |
+  | GET | api/credentials/pool | getCredentialPool (`:930`) | `CredentialPoolResponse` |
+  | POST | api/credentials/pool | addCredentialPoolEntry (`:933`) | `CredentialPoolAddRequest` → `ActionResponse` |
+  | DELETE | api/credentials/pool/{provider}/{index} | removeCredentialPoolEntry (`:938`) | `ActionResponse` |
+  | POST | api/gateway/restart | restartGateway (`:428`) | see restart bullet below |
+  | GET | api/actions/{name}/status | getActionStatus (`:1011`, `?lines=` default 200) | `ActionStatusResponse` |
+
+- **restart ground-truth correction** (card table vs the two sources it
+  cites: mobile says neither claim). Mobile `restartGateway` is a plain
+  `@POST` with NO @Body → `Response<Unit>` (`HermesApiService.kt:428-429`;
+  the bodyless-POST-422s + ActionResponse pairing echoes
+  `ActionResponse.kt:17-19`, which is the `api/ops/backup` BackupRequest
+  rule, and mobile's restart callers — `GatewayViewModel.kt:72`,
+  `ChannelsViewModel.kt:318`, `KeysViewModel.kt:332`,
+  `SystemViewModel.kt:400` — all send the bodyless POST). The installed
+  backend route (today's truth) takes an optional `profile` QUERY param,
+  declares NO body model and answers `{"ok": true, "pid": …, "name":
+  "gateway-restart"}`. Desktop (union-safe per the card's step): POST with
+  an EXPLICIT `{}` JSON body and a typed `ActionResponse` decode — `{}`
+  cannot 422 a route without a body model and satisfies the
+  body-required variant; the ActionResponse fields are all-optional so the
+  ok/pid/name answer decodes. The raw config payload is YAML (`yaml_text`
+  request / `yaml` response), never TOML — Rust names follow the wire.
+- **remove-corrected pool row**: `removeCredentialPoolEntry` answers
+  `ActionResponse` (`HermesApiService.kt:938-942`), not the card's "—";
+  `addCredentialPoolEntry` likewise → `ActionResponse` (`:933-936`).
+- **Map<String, JsonElement> payloads** decode into `serde_json::Map`
+  (BTreeMap backing → SORTED keys). Client-side ordering delta, not wire
+  shape (E2.5's alphabetical-wire note); the E3 screens may rely on the
+  stable order only as a desktop convenience.
+- **Config GET consolidation** (card decision): ONE typed
+  `get_config(profile: Option<…>)` — the pair is omitted when None
+  (Retrofit null-query parity). The in-scope config screen reads the plain
+  `getConfig()` (`ConfigViewModel.kt:146/428/485` — no query at all);
+  mobile `getSavedConfig`'s second query arg `include_defaults` (`Boolean
+  = false`, `:558-561`) has ZERO consumers — `getSavedConfig(profile)` is
+  only the MCP screen (`McpServersViewModel.kt:560`, outside E3 scope) —
+  so `include_defaults` is NOT ported (recorded delta).
+- **Request/response model shapes** (mobile `data/model/` field-for-field;
+  all Kotlin names already snake on the wire, `OkHttpProvider.kt:74`
+  SnakeCase strategy — no renaming surprises):
+  `EnvVarConfig{is_set req, redacted_value?, description?, url?, category?,
+  is_password req}`; `EnvVarUpdate/EnvVarDeleteRequest/EnvVarRevealRequest
+  {key, profile?}`; `EnvVarRevealResponse{key, value}`; `SchemaField{type
+  req, description?, category?, options?, searchable(=false), clearable(=false)}`
+  (Kotlin `type` → Rust `field_type` + serde rename, CronBlueprintField
+  precedent); null-only members of request structs serialize only when set
+  (kotlinx encodeDefaults = false parity).
+- **`CredentialPoolAddRequest{provider, api_key, label?}`** — the Kotlin
+  property `apiKey` serializes as `api_key` (mobile SerialName + the REST
+  Json SnakeCase strategy agree); the Rust field is named `api_key` and
+  the wire name is pinned by the wiremock test. Credential values never
+  enter fixtures/logs (example tokens only, house rule).
+- **Reveal response carries a secret** (`EnvVarRevealResponse.value`): the
+  typed client decodes it verbatim for the caller; nothing at info level
+  may print it (protocol-notes security posture, AGENTS.md).
+- **Action models** (shared with E3's setup/post-setup screens — mobile
+  `ActionResponse.kt`/`ActionStatusResponse.kt` field-for-field):
+  `ActionResponse{archive?, name?, ok?, pid?, error?, message?,
+  uploaded_bytes?, update_command?}` (all optional); `ActionStatusResponse
+  {exit_code?, lines?, name?, pid?, running?}`. Mobile's three
+  getActionStatus call sites send ONLY the default (`lines=200`,
+  `ActionProgressController.kt:108`, `SystemViewModel.kt:1072`,
+  `ToolsetDetailViewModel.kt:294`); the typed client sends the pair and
+  accepts an override.
+- **NO change-push events exist for this surface**: the fixture's
+  `x-notifications` carries no `config.changed`/`env.changed`/
+  `skills.changed`/`plugins.changed`/`toolsets.changed` (verified in the
+  vendored fixture, 2026-10-15) — every E3 REST family is manual-refresh
+  with post-action re-list; the absence is pinned by a drift test that
+  trips if upstream ADDS those notifications (then the manual-refresh
+  decision gets re-evaluated, never silently consumed).
+- **WS config pins (drift-only)**: `config.get`/`config.set` are already
+  typed (T3, `src/methods.rs` `CONFIG_GET`/`CONFIG_SET`, profile wire-only
+  and injected by the WS layer — mobile allowlist `WsMethods.kt:204-205`);
+  the new drift gate pins their EXACT params tables from the fixture
+  (`ConfigGetParams`: key required + cwd/session_id/profile optional;
+  `ConfigSetParams`: key required + value/session_id/scope/
+  confirm_expensive_model/profile optional). `config.show` (params:
+  `profile` only, schema `additionalProperties: false`) and `reload.env`
+  (params `{}`, result `{updated int}` required) are contract-present but
+  UNCONSUMED by mobile (grep: no WsMethods constant, no caller) → PIN-ONLY:
+  presence tests + this decision comment; NOT typed. `reload.mcp` sits in
+  the fixture too and is deliberately outside this card's pin list.
+## E3.2 model/toolsets/providers typed surface (2026-10-15)
+
+Traced mobile sources (read-only): `data/remote/HermesApiService.kt`
+(model 314-318/650-670, toolsets 498-529, oauth 780-812, actions 1010-1015),
+`data/model/{Toolset,ToolsetConfig,ModelInfoResponse,ModelOption,
+ModelAssignment,OAuthProvider,ActionStatusResponse,Profile}.kt`, the
+consuming screens (`ui/model/ModelViewModel.kt` setModelAssignment overload
+sites `:340/:402/:478/:518` + updateProfileModel `:627`, `ui/providers/
+ProvidersViewModel.kt`, `ui/toolsets/{ToolsetsViewModel,ToolsetDetailViewModel}.kt`,
+`ui/common/ActionProgressController.kt`), the WS side (`data/ws/
+ModelOptionsRepository.kt`, `data/ws/ModelCatalogStore.kt`,
+`data/ws/contract/{ConfigModel.kt, RpcMethod.kt:478-481}`, `data/ws/WsMethods.kt:187`),
+plus the vendored fixture (`ModelOptionsParams`, `ModelOptionsResult`,
+`ModelOptionProvider`, `ModelCapabilities`, `x-notifications`).
+One bullet per fact.
+
+### No change-push events (re-verified in the vendored fixture, 2026-10-15)
+- `x-notifications` carries NO model/toolset/profile config-change
+  notifications (`model.*`/`toolset*` absent entirely; the `moa.*` entries —
+  `moa.aggregating`/`moa.phase`/`moa.progress`/`moa.reference` — are
+  TURN-STREAMING payloads of the MoA fan-out, not config pushes). Every E3.2
+  REST family is manual-refresh + post-action re-list; drift test pins the
+  absence for the model/toolset clusters (invent nothing).
+- Mobile's own refresh behavior confirms it: every action site re-loads via
+  its ViewModel wrapper (e.g. `ProvidersViewModel.finishFlow` →
+  `load(forceRefresh = true)`, `ModelViewModel.loadQuick()` aux/profile re-list).
+
+### REST `api/model/*` (mobile table verbatim)
+| Verb | Path | Mobile fn | Query / Body | Response |
+|---|---|---|---|---|
+| GET | api/model/info | getModelInfo (`:314`) | `?profile=` — OPTIONAL, omitted when None (mobile `getModelInfoCall` gets `requestScope.activeProfileId`, `ModelViewModel.kt:83-84/:306`) | `ModelInfoResponse` |
+| GET | api/model/options | getModelOptions (`:650`) | `?refresh=` + `?include_unconfigured=` — BOTH always sent (mobile defaults false are real values, Retrofit non-null query parity) | `ModelOptionsResponse` |
+| GET | api/model/auxiliary | getAuxiliaryModels (`:656`) | — | `AuxiliaryModelsResponse` |
+| GET | api/model/moa | getMoaModels (`:659`) | — | `MoaConfigResponse` |
+| PUT | api/model/moa | saveMoaModels (`:662`) | body = the WHOLE `MoaConfigResponse` (NOT MoaConfigPreset as the card table simplified — `@Body body: MoaConfigResponse`) | `MoaConfigResponse` |
+| POST | api/model/set | setModelAssignment (`:667`) | body `ModelAssignmentRequest` | `ModelAssignmentResponse` |
+- `api/model/info` is PUBLIC (no auth required; verified against the live
+  gateway by mobile, `ModelInfoResponse.kt` header, 2026-07-25). The typed
+  client still stamps its credential when one is set — the dashboard ignores it.
+- `ModelInfoResponse` (`ModelInfoResponse.kt`, field-for-field): `model?`,
+  `provider?`, `auto_context_length?`/`config_context_length?`/
+  `effective_context_length?` (i64; Long), `capabilities?`
+  (`ModelCapabilities`) — `effective_context_length` is the authoritative
+  full-window number the model screen shows; per-session used tokens ride
+  `SessionDetailResponse.last_prompt_tokens` (chat territory, NOT here).
+
+### The four `setModelAssignment` call sites (mobile `ModelViewModel.kt`)
+- `:340` main picker: `{scope: "main", provider, model}` (confirm_expensive_model
+  default false → omitted from the wire, kotlinx encodeDefaults = false).
+- `:402` confirm-resend over the same request:
+  `{confirm_expensive_model: true, scope: "main", provider, model}` — the
+  `confirm_required`/`confirm_message` flow: the dialog replies with
+  `setMainModelWithConfirm` which re-POSTs with the flag true.
+- `:478` aux task: `{scope: "auxiliary", task: <task>, provider, model}`.
+- `:518` reset ALL aux tasks: `{scope: "auxiliary", task: "__reset__",
+  provider: "", model: ""}` — empty strings REQUIRED members (no Kotlin
+  defaults on scope/provider/model), so "" RODE the wire (not omission).
+- `ModelAssignmentRequest` (wire): `confirm_expensive_model?` (def false →
+  omitted-unless-true), `scope` + `provider` + `model` required,
+  `base_url?`/`task?` optional.
+- `ModelAssignmentResponse` (wire): `confirm_message?`, `confirm_required?`,
+  `ok` (def false), `scope?`, `provider?`, `model?`, `tasks?` ([string]),
+  `reset?` (all nullable except the `ok` default).
+
+### REST `api/profiles` — the model-screen subset (Profile.kt:12-16/267-295)
+- `GET api/profiles` → `ProfilesResponse{profiles: [ProfileInfo] required,
+  bot_mode_protocol?}`; picker consumes ONLY `name` (the profile pick +
+  the active-name match, `ModelViewModel.kt:161`) + `provider`/`model`
+  (the pinned/current-match cues, `ModelScreen.kt:629/:830`). Carried
+  subset: `ProfileInfo{name required, model?, provider?}`; the rest of the
+  mobile struct (path, is_default, has_env, skill_count, gateway_running,
+  description, display_name, description_auto, has_avatar, ui_meta +
+  revisions maps, canonical_session, last_session, worker_session —
+  `Profile.kt:17-...`) is NOT consumed by any E3.2 screen → tolerant-reader
+  deltas, typed only when a consumer card needs them.
+- `GET api/profiles/active` → `ActiveProfileResponse{active (required),
+  current?}` — the screen reads `.active`.
+- `POST api/profiles/active` — body `SetActiveProfileRequest{name}`;
+  `Response<Unit>` (no content).
+- `PUT api/profiles/{name}/model` — body `UpdateProfileModelRequest{provider,
+  model}` (`ModelViewModel.kt:627`); `Response<Unit>`.
+- OUT of scope (card-locked deltas; the profiles soul/description/
+  rename/delete/describe-auto/setup-command REST + the WS `profiles.*`
+  consumers are the separate ProfilesScreen/Bots surface): `POST
+  api/profiles` create, GET/PUT `{name}/soul`, PUT `{name}/description`,
+  PATCH `{name}` (rename), DELETE `{name}`, POST `{name}/describe-auto`,
+  GET `{name}/setup-command` (mobile `HermesApiService.kt:440-495`); WS
+  `profiles.configure`/`profiles.list` stay pin-only (below).
+
+### REST `api/tools/toolsets*` (mobile `HermesApiService.kt:498-529`)
+| Verb | Path | Mobile fn | Body | Response |
+|---|---|---|---|---|
+| GET | api/tools/toolsets | getToolsets (`:498`) | — | bare `List<Toolset>` |
+| PUT | api/tools/toolsets/{name} | toggleToolset (`:501`) | `ToolsetToggleRequest{enabled, profile?}` | Unit |
+| GET | api/tools/toolsets/{name}/config | getToolsetConfig (`:508`) | — | `ToolsetConfigResponse` |
+| PUT | api/tools/toolsets/{name}/provider | selectToolsetProvider (`:513`) | `ToolsetProviderSelectRequest{provider, profile?}` | `ToolsetProviderSelectResponse` |
+| PUT | api/tools/toolsets/{name}/env | saveToolsetEnv (`:519`) | `ToolsetEnvUpdateRequest{env: {KEY: value}, profile?}` | `ToolsetEnvUpdateResponse` |
+| POST | api/tools/toolsets/{name}/post-setup | runToolsetPostSetup (`:525`) | `ToolsetPostSetupRequest{key, profile?}` | `ToolsetPostSetupResponse` |
+- `Toolset` (`Toolset.kt` field-for-field): `name` + `enabled` required;
+  `label?`, `description?`, `available?`, `configured?`, `tools?` ([string]).
+- Mobile call sites NEVER set the request bodies' `profile` members
+  (`ToolsetsViewModel.kt:85` sends enabled only; `ToolsetDetailViewModel.kt
+  :132/:179/:268` send provider/env/key only) — the fields exist for a
+  scoped surface mobile does not exercise; the typed structs carry them and
+  the desktop UI may send when scoping.
+- Env save: mobile sends ONE `{KEY: value}` pair per call
+  (`ToolsetDetailViewModel.kt:179`) and never sends blank values (the VM
+  guards `value.isBlank()`); response `{ok: def false, name?, saved:
+  [string] def [], skipped: [string] def [], is_set: {KEY: bool} def {}}`
+  — keys validated against the toolset category's env-var allowlist
+  server-side, blank values mean "leave unchanged" (`ToolsetConfig.kt` doc).
+- Provider select response carries `needs_nous_auth` (def false): a managed
+  Nous row without Portal entitlement writes the keys but won't activate
+  until sign-in (mobile builds the toast from it, `ToolsetDetailViewModel.kt
+  :140-144`).
+- Config response (`ToolsetConfig.kt`, backend contract verified there
+  against hermes_cli/web_routers/tools.py): `name` required;
+  `has_category` (def false), `providers` ([] def), `active_provider?`,
+  `active_search_backend?`/`active_extract_backend?` (web toolset only —
+  resolved like the runtime dispatchers). `ToolsetProvider{name required,
+  badge?, tag?, env_vars ([] def), post_setup?, requires_nous_auth (def
+  false), is_active (def false), status?}`; `ToolsetEnvVar{key required,
+  prompt?, url?, default?, is_set (def false)}`.
+- Post-setup: `{key}` → `{ok (def false), pid?, name?, key?}` and the
+  screen tails `GET api/actions/{name}/status` (~1.2 s, until `running !=
+  true`; `ToolsetDetailViewModel.kt:266-310`). The status TAIL struct is
+  E3.1's (`ActionStatusResponse` in `src/rest/config.rs` — the E3.1 card
+  table row marks it "shared with E3.7 post-setup"): NOT re-defined here;
+  the single-definition rule applies to this crate. Default tail
+  `lines=200` (mobile sends ONLY the default at
+  `ToolsetDetailViewModel.kt:294`; the typed `get_action_status` accepts the
+  override).
+- Default expanded provider rule (screen logic, ports with E3.7): first
+  provider where `is_active || name == active_provider`, else first.
+
+### REST `api/providers/oauth*` (mobile `HermesApiService.kt:780-812`)
+| Verb | Path | Mobile fn | Body | Response |
+|---|---|---|---|---|
+| GET | api/providers/oauth | getOAuthProviders (`:787`) | — | `OAuthProvidersResponse{providers}` |
+| DELETE | api/providers/oauth/{provider_id} | disconnectOAuthProvider (`:790`) | — | Unit |
+| POST | api/providers/oauth/{provider_id}/start | startOAuthLogin (`:795`) | — | `OAuthStartResponse` |
+| POST | api/providers/oauth/{provider_id}/submit | submitOAuthCode (`:800`) | `{session_id, code}` | `OAuthSubmitResponse{ok, status?, message?}` |
+| GET | api/providers/oauth/{provider_id}/poll/{session_id} | pollOAuthSession (`:806`) | — | `OAuthPollResponse` |
+| DELETE | api/providers/oauth/sessions/{session_id} | cancelOAuthSession (`:812`) | — | `OAuthCancelResponse{ok, session_id?, message?}` |
+- The card table omitted `cancel` — ported because the SAME screen consumes
+  it (`ProvidersViewModel.cancelOAuthFlow`) and the struct lives in the card's
+  port source (`OAuthProvider.kt`).
+- Auth gating (mobile `HermesApiService.kt:780-784` comment): /start,
+  /submit, /disconnect, /cancel are `_require_token`-gated; **poll is
+  TOKENLESS** (read-only session state). The typed client stamps its
+  credential on every call uniformly; the dashboard just doesn't require it
+  for poll.
+- `OAuthProvider` wire shape (`web_server.py list_oauth_providers`): `id`,
+  `name`, `flow` ("pkce" | "device_code" | "external"), `cli_command`,
+  `docs_url?`, `disconnect_hint?`, `disconnect_command?`, `disconnectable`
+  (def true), `status`: `OAuthProviderStatus{logged_in (def false), source?,
+  source_label?, token_preview?, expires_at (LENIENT), has_refresh_token?,
+  last_refresh (LENIENT), error?}`. `expires_at`/`last_refresh` arrive as an
+  ISO string OR a numeric epoch depending on the credential source — decoded
+  through mobile's `LenientStringSerializer` (string | number | boolean →
+  its string `content` form; null/non-primitive → absent). Desktop port:
+  custom serde `LenientPrimitive` (`src/rest/model.rs`) on those two fields.
+- `OAuthStartResponse` is flow-KEYED (one decoder for both shapes — mobile
+  keeps union fields nullable): pkce → `{session_id, flow: "pkce",
+  auth_url, expires_in}`; device_code → `{session_id, flow: "device_code",
+  user_code, verification_url, expires_in, poll_interval}`; `expires_in` is
+  int seconds. External providers never fire /start from the app — the
+  backend 400s them and the screen shows `cli_command` directly
+  (`ProvidersViewModel.startOAuthFlow`, first branch).
+- `OAuthPollResponse`: `{session_id, status (def "pending"), error_message?,
+  expires_at (FLOAT epoch seconds — web_server.py time.time(), Double?)}`.
+  States the screen acts on (`ProvidersViewModel.pollSession:290-310`):
+  `approved` → done; `denied`/`expired`/`error` → failure (message prefers
+  `error_message`, fallback text "OAuth flow ended (status)"); anything else
+  keeps polling (transient failures never kill the flow unless a hard 4xx).
+- Submit request: mobile TRIMS and requires a non-blank code before the
+  call (`submitOAuthCode:229-235`) — screen-side validation; the typed call
+  takes the `{session_id, code}` pair.
+
+### WS `model.options` (typed)
+- Already in the mobile profile allowlist (`WsMethods.kt:187 —
+  "model.options: @_profile_scoped") → the WS layer injects `profile`; the
+  typed struct EXCLUDES it (T3 rule; `src/ws/channel.rs`
+  PROFILE_SCOPED_METHODS carried it since T3).
+- Fixture `ModelOptionsParams` (`additionalProperties: false`, NO required):
+  `session_id` (string|null def null), `explicit_only`/`include_unconfigured`/
+  `refresh` (bool def false). Mobile's typed class is `Boolean?`-keyed so an
+  explicit false still rides while unset flags are omitted
+  (`ConfigModel.kt:27-36`) — Rust `Option<bool>` + skip-none encodes
+  identically.
+- Mobile usage (`ModelOptionsRepository.kt:32`): WS-first (when connected),
+  REST fallback; both paths send `include_unconfigured: false` and the
+  caller's `refresh`. `ModelCatalogStore` drives it only via
+  `load(refresh)` — `explicit_only`/`session_id` stay struct members mobile
+  never fills (kept typed here for future consumers).
+- Result: the fixture types `ModelOptionsResult{providers required, model
+  def "", provider def ""}` while mobile passes the JsonElement through and
+  decodes it into the SAME `ModelOptionsResponse` class the REST call uses
+  (`RpcMethod.kt:478-481` + `ModelOptionsRepository.kt:30-33`) — the
+  top-level `model`/`provider` keys exist only on the WS shape and are
+  IGNORED by that decode. Desktop: `MODEL_OPTIONS: RpcMethod<ModelOptionsParams,
+  ModelOptionsResponse>` reusing the REST struct (one struct, two transports,
+  mobile parity); the `model`/`provider` keys decode away as unknown extras.
+- No `model.options`-change subscription exists (`x-notifications` above);
+  the refresh loop is screen-driven.
+
+### Desktop decisions locked for E3.2
+- REST typed surface: ONE new file `src/rest/model.rs` (the three clusters
+  as sections: model/aux/moa, toolsets, oauth + the profiles subset) with
+  impl blocks on the T4 `RestClient` (`request_json`/`request_unit`,
+  url-crate query-pair encoding, `Response<Unit>` → unit calls accepting any
+  2xx, 401 → typed `AuthExpired`, no retry — T4 policy). `ModelInfoResponse`
+  + `ModelOptionsResponse` etc. re-exported from `rest::` and `lib.rs`.
+- kotlinx `encodeDefaults = false` parity on request bodies: Kotlin-default
+  members never ride the wire. `MoaConfigResponse` (the PUT body) models
+  this EXACTLY with plain fields + `#[serde(default, skip_serializing_if =
+  "omit_*_default")]` helpers (omit when equal to the Kotlin default — e.g.
+  `degraded_reference_policy == "loud"`, `max_tokens == 4096`,
+  `enabled == true`, empty `presets` map / `reference_models` list, default
+  `aggregator` slot); Kotlin non-null members WITHOUT defaults
+  (`scope`/`provider`/`model` + the request shapes' required members)
+  serialize always, even as "" (the aux reset-all `__reset__` call proves
+  the mobile surface sends "").
+- `MoaConfigPreset` (mobile field-for-field): `reference_models:
+  [MoaModelSlot]`, `aggregator`, `reference_temperature?`/
+  `aggregator_temperature?`/`reference_timeout?` (Double? → f64; null =
+  omitted from API calls — the provider default), `degraded_reference_policy`
+  (def "loud"), `fanout?`, `max_tokens` (Int, def 4096), `enabled` (def
+  true). `MoaConfigResponse` = the preset fields + `default_preset`/
+  `active_preset` (def "") + `presets: Map<String, MoaConfigPreset>`.
+- `ModelCapabilities` (one struct for BOTH surfaces — the REST
+  `api/model/info` payload's capabilities + the providers' per-model maps):
+  all fields optional (`fast?`, `reasoning?`, `can_disable_reasoning?`,
+  `supports_tools?`, `supports_vision?`, `supports_reasoning?`,
+  `context_window?`/`max_output_tokens?` (i64), `model_family?`) — the
+  fixture's WS `ModelCapabilities` is the strict 4-field subset and
+  upstream extras decode away. Alias rule:
+  `ModelCapabilities::reasoning_support()` = `supports_reasoning ?:
+  reasoning` (mobile `reasoningSupport`, `ModelOption.kt`). The pure
+  enrichment helpers port too: `merged_with_canonical` (canonical
+  catalog row wins per field), `with_model_info_capabilities` (enrich the
+  matching provider's per-model capabilities from `api/model/info` —
+  `ModelViewModel.kt:83-99` via `withModelInfoCapabilities`).
+- Profiles subset struct set: `ProfilesResponse`/`ProfileInfo{name,
+  model?, provider?}` (tolerant subset — see above), `ActiveProfileResponse`,
+  `SetActiveProfileRequest`, `UpdateProfileModelRequest`.
+- Wiremock tests: `tests/rest_model.rs` (own file — rest_auth.rs stays the
+  auth/T4 + cron/kanban fixture surface; per-endpoint token-mode decodes +
+  a cookie-mode sweep over EVERY E3.2 endpoint asserting the session cookie
+  rides and NO Authorization header, + a 401 sweep proving typed
+  AuthExpired, no retry). Fixture unchanged.
+- Drift additions (`tests/contract_drift.rs`): model.options presence +
+  EXACT params table minus the injected `profile` key (E1.1 rule, not the
+  cron rule), profile-scope pin (allowlist MUST contain model.options),
+  pin-only presence for `model.save_key`/`model.disconnect`/
+  `profiles.configure`/`profiles.list` (contract-present, no E3.2 consumer
+  — typed only when a later card needs them) + the no-model/toolset
+  change-notification pin.
+- Out of scope (recorded deltas): `PinnedModel` (mobile
+  `AuthManager`-local pin list — no wire surface), the WS
+  `profiles.*`/`model.save_key`/`model.disconnect` consumers, REST
+  `api/model/options` consumers outside E3 (kanban model pickers reuse the
+  typed surface when their cards land), `GET api/actions/{name}/status`
+  (E3.1's ActionStatusResponse; the post-setup spawn here returns
+  `{ok, pid, name, key}` and the tail is screen logic), and the
+  `OAuthCancelResponse` screen flow states (E3.8's).

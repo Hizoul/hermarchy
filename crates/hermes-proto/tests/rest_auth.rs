@@ -1807,7 +1807,6 @@ async fn config_and_env_delete_401_are_typed_auth_expired_never_retried() {
     assert!(matches!(err, RestError::AuthExpired { .. }));
     server.verify().await;
 }
-
 // ── E3.3: REST skills (`api/skills*`) + plugins dashboard surface ───────────
 
 // (No `ActionResponse` import: already bound above by the E3.1 block —
