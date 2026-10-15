@@ -4338,3 +4338,259 @@ are correct by filename only; the directory is `components/`). Engine wire shape
   come from the proto types.
 - No writes on load: `activate` + `refresh` issue only GETs (the load plan has no WriteCall).
 - Fixture mode (`--settingssmoke` only) is in-memory canned REST, like config.rs.
+
+## Keys section (E3.5 — decisions + traced facts before code, 2026-10-15)
+
+Traced mobile sources (READ-ONLY, `../mobile/app/src/main/java/com/m57/hermescontrol/`):
+`ui/keys/KeysViewModel.kt` (whole file), `ui/keys/KeysScreen.kt` (whole file),
+`data/model/EnvVarConfig.kt` (EnvVarConfig / EnvVarRevealRequest /
+EnvVarRevealResponse / EnvVarUpdate / EnvVarDeleteRequest), `res/values/strings.xml`
+(`keys_*` strings, `:1351-1377`). REST surface: E3.1's
+`crates/hermes-proto/src/rest/config.rs` (`get_env_vars` / `update_env_var` /
+`delete_env_var` / `reveal_env_var` / `restart_gateway`).
+
+- **Wire table (mobile verbatim, `HermesApiService` `:817-833`, `:428-429`)**:
+  `GET api/env` → `Map<String, EnvVarConfig>`; `PUT api/env` body
+  `EnvVarUpdate{key, value, profile?}` (any 2xx = success); `DELETE api/env`
+  body `EnvVarDeleteRequest{key, profile?}` (`hasBody=true` — the DELETE
+  carries JSON, see E3.1); `POST api/env/reveal` body
+  `EnvVarRevealRequest{key, profile?}` → `EnvVarRevealResponse{key, value}`;
+  `POST api/gateway/restart` with an explicit `{}` body (E3.1 restart
+  correction; mobile posts it bodyless).
+- **EnvVarConfig fields** (`EnvVarConfig.kt`): `is_set` (required),
+  `redacted_value?`, `description?`, `url?`, `category?`, `is_password`
+  (required). The `profile` field exists on every request model but the
+  desktop has no profile-scoped env consumer — always omitted (same delta as
+  E3.4 config).
+- **Category grouping** (`KeysViewModel.buildCategoryList`): blank/absent
+  category → `"Other"`; known order `CATEGORY_ORDER` = LLM Providers, Tool
+  API Keys, Messaging Platforms, Agent Settings; any other category name
+  sorted alphabetically AFTER the known ones; `Other` therefore sorts among
+  the unknowns (alphabetical).
+- **Search** (`KeysScreen.kt` filteredCategories): case-insensitive substring
+  over the KEY NAME or the `description`; the category chip then filters
+  within the search result. Empty result with rows present → "No matching
+  keys" (`keys_no_matching_*`); zero env rows at all → "No environment keys
+  reported" (`keys_empty_*`).
+- **Display derivation** (`KeysScreen.kt` `EnvVarCard`): revealed value when
+  revealed; else `redacted_value` (fallback `••••••••••••`) when `is_set`;
+  else "Not configured" (`keys_label_not_configured`, dimmed). Status badge:
+  "Configured" (SUCCESS) when `is_set`, else "Not Set" (WARNING). The
+  reveal (eye) affordance and copy affordance show only when `is_set`
+  (reveal) / revealed-and-non-empty (copy). `is_password` is decoded and
+  carried but NOT used for display on mobile (both the add dialog and the
+  inline edit field mask by default with an eye toggle regardless) — the
+  desktop follows the same rule (recorded: no per-key widget switch).
+- **Reveal** (`revealKey`/`hideKey`): reveal stores `revealedValues[key]`
+  from the response; hide removes it. Failure toast `"Failed to reveal key:
+  …"`. Copy copies the revealed value and toasts `keys_copied_toast`
+  ("Copied key value to clipboard").
+- **Edit** (`updateKey`, EnvVarCard inline form): `PUT api/env` with the
+  typed value (no trim); success toast "Key updated successfully", then
+  `keysChanged = true` and a forced re-list. Failure toast "Failed to update
+  key: …".
+- **Add** (`addKey`, AddKeyDialog): trims name and value; blank either →
+  toast "Key and value are required" (no request). Success → dialog closes,
+  fields cleared, toast "Key added successfully", `keysChanged = true`,
+  forced re-list. Failure → toast "Failed to add key: …" (dialog stays open
+  with its content — `isAddingKey` clears, `showAddDialog` stays true).
+- **Delete with confirm** (`requestDeleteKey` → `confirmDeleteKey` →
+  `deleteKey`): the confirm dialog (`keys_dialog_delete_*`, message names the
+  key and says changes take effect after restart) is an engine-owned gate
+  (`delete_target`): nothing hits the wire until confirm. `deletingKeys` set
+  shows a spinner on that row; success → toast "Key deleted successfully",
+  `keysChanged = true`, forced re-list; failure → toast "Failed to delete key:
+  …".
+- **Gateway restart prompt** (`RestartBanner`, `KeysScreen.kt`): pinned at
+  the top of the list while `keysChanged` is true; copy
+  `keys_restart_title` "Gateway restart required" + `keys_restart_desc`
+  "Environment changes take effect after a gateway restart."; action
+  `keys_restart_action` "Restart gateway". Mobile fires the restart WITHOUT a
+  confirm; the card (locked) makes it CONFIRM-able on desktop — the engine
+  owns a `restart_confirm` gate (request → dismiss | confirm). Success →
+  `keysChanged = false`, toast "Gateway restart initiated"; failure → toast
+  "Failed to restart gateway: …", banner stays. `isRestartingGateway` disables
+  the button while in flight.
+- **Load** (`loadKeys`): a SWR-cached fetch on mobile; desktop engine fetches
+  straight (no cross-profile cache — same delta as E3.4). Spinner only while
+  NO rows exist yet (`state.isLoading && !hasAnyVars` → skeleton, KeysScreen
+  `:~196`); a re-list after a write keeps the existing rows on screen (the
+  desktop's own choice, mirroring that cold-path-only skeleton). Failure with no rows →
+  ErrorState "Failed to load keys: …" with retry; failure with rows → the
+  error stays in the state (never blanks the list).
+- **Auth**: a 401 on any call surfaces the typed message
+  `AUTH_STALE_MESSAGE` ("Authentication token has expired. Please log in
+  again.") and sets the stale-auth flag (E3.4 pattern).
+- **Secret handling (house rule, card step 4)**: revealed values and the
+  PUT `value` are never logged; the engine's snapshot carries the revealed
+  value only to the GUI-thread bridge for display/copy. The snapshot and row
+  types carry manual `Debug` impls that redact the revealed value, and the
+  smoke/fixture reveal value is an obviously fake placeholder.
+
+### Desktop decisions locked for E3.5
+
+- Engine `crates/hermes-app/src/keys.rs` (Qt-free, tokio sidecar, mpsc
+  snapshots — config.rs shape). Bridge `keys_bridge.rs` QObject named
+  `EnvKeys` (QML id `envKeys`): the QML type name `Keys` collides with
+  QtQuick's `Keys` attached property, so it is not used.
+- Rows are parallel QStringList arrays (config/cron precedent); bool cells
+  ride as `"true"`/`"false"`.
+- Category filter: `activeCategory == ""` = All chip; counts ride as a
+  parallel `categoryCounts` array. Group headers render inline in the list
+  when showing All (mobile `SectionHeader` parity; the chips replace the
+  icon set — recorded delta: no per-category icons on desktop).
+- Mobile's per-category `toggleCategory` expand/collapse exists in the VM
+  but the screen never calls it (grep-verified) — not ported.
+- Add and edit field buffers (text the user is typing) live in QML, the same
+  way E3.4 keeps its field text; the engine owns the validation, the
+  pending/in-flight flags, the dialog-open flag and every wire call.
+- Post-write re-list: forced re-GET, keeps rows visible (no spinner flip).
+  A successful write also DROPS that key's revealed value (mobile keeps a
+  stale revealed value after save until hidden — recorded delta, desktop is
+  stricter on purpose so a revealed secret never outlives its write).
+- Copy goes through QML `TextEdit.copy()` on a hidden field (Qt 6 QML has no
+  clipboard object; the cxx-qt-lib clipboard binding is out of scope).
+- Smoke: `keys.rs::smoke_check` (pure body pins via `serde_json::to_value` of
+  the proto request types + one fixture engine run asserting exact
+  `last_call` strings for PUT/DELETE/reveal/restart and both confirm gates)
+  is the one row appended to `settings_smoke.rs::CHECKS`. The QML driver
+  (`SettingsSmoke.qml`) grows only: the registry length 1→2 assertion and a
+  switch to `keys` and back through the registry.
+- Out of scope (recorded): credential pool, provider keys beyond `api/env`
+  (other sections), WS events (none exist for env — E3.1 negative pin).
+
+## Providers + credentials section (E3.8 — decisions before code, 2026-10-15)
+
+Mobile sources traced (read-only `../mobile/app/src/main/java/com/m57/hermescontrol/`):
+`ui/providers/ProvidersViewModel.kt` (394 lines), `ui/providers/ProvidersScreen.kt`
+(523), `ui/system/SystemViewModel.kt` (credential-pool slice only: `:80-82`
+form defaults, `:255-262` loadCredentials, `:520-582` update/add/remove),
+`ui/system/SystemScreen.kt:135-150` (remove ConfirmDialog),
+`ui/system/components/CredentialsSection.kt` (add form),
+`ui/system/components/CredentialEntryRow.kt`, `data/model/OAuthProvider.kt`,
+`data/model/CredentialPoolResponse.kt`. REST surface: E3.1
+(`rest/config.rs` pool) + E3.2 (`rest/model.rs` oauth*), already typed.
+
+### Provider catalog + status row (ProvidersScreen.kt:150-254, :492-523)
+- Row status cue: `loggedIn` → icon CheckCircle + label "Connected"; not
+  logged in + `flow == "external"` → Link icon + "External — connect via CLI";
+  else Warning icon + "Not connected". Source line `providers_via` ("via %s")
+  shown when `status.source_label` is set.
+- Row action (first matching wins): any flow in progress (phase not
+  IDLE/DONE) → disabled "In progress…" on EVERY row; `loggedIn` +
+  `disconnectable` → "Disconnect" (confirm: see deltas); `loggedIn` +
+  not disconnectable → `disconnect_hint` text only; not logged in →
+  "How to connect" (external) / "Connect" (others).
+- Mobile renders `disconnect_hint` only; `disconnect_command` is never
+  rendered on mobile (grep-verified: no consumer in ProvidersScreen.kt).
+
+### Connect flow (ProvidersViewModel.startOAuthFlow :153-222)
+- `flow == "external"` → NO network; phase SHOW_CLI shows `cli_command`
+  (ExternalFlowContent :360-379).
+- Otherwise phase guard (STARTING/WAITING_CODE/POLLING → no-op), then
+  `POST api/providers/oauth/{id}/start`. Success phase: pkce →
+  WAITING_CODE, device_code → POLLING (+ poll starts), anything else → IDLE.
+  Failure → IDLE with `flowErrorMessage` (**mobile never shows it**: the
+  dialog mounts only when phase != IDLE — desktop delta, see below).
+- pkce (PkceFlowContent :382-427): "Open browser to authorize" →
+  `Intent.ACTION_VIEW(auth_url)` (`onOpenBrowser`, ProvidersScreen :87-98);
+  paste field (label `providers_code_label`); Submit → `submitOAuthCode`.
+- device_code (DeviceCodeFlowContent :430-490): `user_code` in a mono chip,
+  `verification_url`, `Expires in %s` (formatExpiry :388-394: "`m min
+  ss`" or "`ss`"), status line from `deviceStatusLabel` (:515-523:
+  pending "Waiting for authorization…", approved "Approved", denied,
+  expired, error; other values → no line).
+
+### Submit (ProvidersViewModel.submitOAuthCode :229-270)
+- `code = input.trim()`; blank → `flowErrorMessage = "Paste the authorization
+  code first."` (no request).
+- `POST api/providers/oauth/{id}/submit` body `{session_id, code}`.
+  `ok == true` → finish("approved"); else `flowStatus = status ?: "error"`,
+  `flowErrorMessage = message ?: "Submission rejected"`; transport failure →
+  `flowStatus = "error"` + message.
+
+### Poll (ProvidersViewModel.pollSession :272-330)
+- Cadence: `delay((pollInterval ?: 5) * 1000)` BEFORE each poll, loop while
+  phase == POLLING. Desktop: same default 5 s, floored at 1 s (a server 0
+  must not spin the engine — delta).
+- `GET api/providers/oauth/{id}/poll/{session_id}` (TOKENLESS per
+  HermesApiService.kt:780-784 comment — the typed client still stamps creds
+  uniformly).
+- Status: `approved` → finish; `denied`/`expired`/`error` → phase ERROR with
+  `error_message ?: "OAuth flow ended ($status)"`; anything else (incl.
+  missing → "pending") keeps polling.
+- Failure: HTTP 4xx (`code in 400..499`, incl. 401) → ERROR with the message;
+  any other failure (transport/5xx) keeps polling.
+
+### Finish / dismiss / cancel (:332-382)
+- finish: cancel poll, reload providers (forced), phase DONE with
+  `flowStatus = "approved"`, toast "OAuth connected". DONE dialog → Done
+  button → dismiss.
+- dismiss: phase IDLE, clears provider/start/session/code/status/error;
+  NO network.
+- cancel (dialog dismiss-request / Cancel button): phase IDLE, state
+  cleared, and if `flowSessionId` non-empty → `DELETE
+  api/providers/oauth/sessions/{session_id}` (fire-and-forget,
+  errors swallowed: `safeApiCall` result ignored, :364-382).
+
+### Disconnect (ProvidersViewModel.disconnectProvider :126-151)
+- `DELETE api/providers/oauth/{id}` (Unit body). Success → toast
+  "Disconnected" + forced reload. Failure → toast "Disconnect failed: $error".
+  Mobile has NO confirm on this call (card asks for one — desktop delta).
+
+### REST table (already typed in E3.2 `rest/model.rs:1030-1115`)
+GET `api/providers/oauth` · POST `…/{id}/start` · POST `…/{id}/submit` ·
+GET `…/{id}/poll/{session_id}` · DELETE `api/providers/oauth/{id}` · DELETE
+`api/providers/oauth/sessions/{session_id}`.
+
+### Credentials pool (SystemViewModel.kt slice; CredentialEntryRow.kt; CredentialsSection.kt)
+- Load: `GET api/credentials/pool` → `providers[] {provider, entries[] {index,
+  label, token_preview, auth_type, last_status}}` (`loadCredentials :255-262`
+  is silent on failure on mobile — desktop surfaces it inline).
+- Row (CredentialEntryRow.kt:24-57): title = `label` or `(API key <index>)`
+  (`index ?: 0`); `token_preview` (masked) line; `last_status` badge (ok/
+  valid/active → SUCCESS, error/invalid/expired → ERROR, else NEUTRAL);
+  trash IconButton → remove.
+- Add form (CredentialsSection.kt): provider TextField default `"openrouter"`
+  (`SystemViewModel.kt:80`), API key (required), label (optional →
+  `null` when blank). Add disabled while key blank or adding. Blank key →
+  toast "Key/token is required" (`:537-540`). Body
+  `CredentialPoolAddRequest{provider, apiKey → wire api_key, label?}`
+  (`POST api/credentials/pool`). Success → clear key + label, toast
+  "Credential added", reload. Failure → toast "Failed to add credential: …".
+- Remove: ConfirmDialog (SystemScreen.kt:135-150, title "Remove credential",
+  destructive) → `DELETE api/credentials/pool/{provider}/{index}` (answers
+  `ActionResponse`). Success → toast "Credential removed" + reload.
+- The key is typed once, sent once in the POST body, never logged, never
+  re-displayed (only `token_preview` comes back).
+
+### Desktop decisions locked for E3.8
+- Provider OAuth connect opens the flow URL through the desktop browser
+  mechanism (QML `Qt.openUrlExternally`, i.e. QDesktopServices/xdg-open) and
+  then polls. The T7 "browser sign-in unsupported" limit applies only to the
+  dashboard PKCE LOGIN, not to provider OAuth. Only start/submit/poll/cancel
+  REST; no embedded browser.
+- Engine = one tokio task (sessions/config precedent) owning its own
+  per-profile `RestClient` (verbatim `op_activate` shape from config.rs).
+  The poll cadence is a `tokio::select!` deadline armed ONLY while a
+  device_code session is POLLING; no WS event arms; loads on activation.
+- `auth_url` is opened only when it is an `http://`/`https://` URL with no
+  whitespace/control characters (desktop hardening; mobile opens any
+  string). A pkce start without a safe URL → ERROR inline.
+- Snapshot values carry NO secrets: the pool add key crosses the bridge once
+  as a QString into the POST body and is dropped; the engine stores only the
+  derived `token_preview` (`…` + last 4 chars) for the fixture pool.
+
+### Recorded deltas (not silently dropped)
+- Start failure: mobile drops to IDLE and the error is invisible; desktop
+  shows it inline (phase ERROR).
+- Disconnect confirm (card-mandated; mobile none). Pool remove confirm is
+  mobile-parity.
+- `disconnect_command`: rendered after the hint (card step text) — mobile
+  renders only the hint.
+- Pool entries WITHOUT an `index` are listed but cannot be removed (the
+  DELETE path needs an index): desktop hides their Remove button; mobile
+  would send `index ?: 0`. Desktop never deletes index 0 by accident.
+- Pool/providers load failures are inline (mobile: silent for pool).
+- Desktop renders the add form's provider as a free TextField (mobile:
+  same free text field) — no provider dropdown in either.
