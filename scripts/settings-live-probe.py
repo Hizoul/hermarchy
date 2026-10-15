@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """E3.11 wire-level live probe of the settings REST surfaces against the
-ISOLATED dashboard on 127.0.0.1:9219. Every write is reverted. Secret values
-are never printed: only equality booleans and key names."""
+ISOLATED dashboard on 127.0.0.1:9219. Every write is reverted except the
+plugin enable->disable leg, which leaves chronos "disabled" (no undo path;
+see docs/protocol-notes.md). Secret values are never printed: only equality
+booleans and key names."""
 import json
 import re
 import sys
@@ -165,10 +167,12 @@ def cli_plugin_status(name):
 
 
 def t_plugins():
-    # `chronos` starts "not enabled" on the isolated instance: enable, read back,
-    # then disable to restore. The 404 on GET agent-plugins is recorded below.
+    # `chronos` starts "not enabled" on the isolated instance. enable -> read back
+    # -> disable -> read back. Disable is NOT an exact undo: the gateway records
+    # the disable in its disabled set, so the final state is "disabled", not the
+    # starting "not enabled". No CLI or REST path restores that (protocol-notes).
     c0, _ = req("GET", "api/dashboard/agent-plugins")
-    check("GET api/dashboard/agent-plugins (REST list)", c0 == 200, f"GET {c0} — the list is WS-only in the app")
+    check("GET api/dashboard/agent-plugins is 404 by design (installed list is WS-only)", c0 == 404, f"GET {c0}")
     name = "chronos"
     st0 = cli_plugin_status(name)
     try:
@@ -178,9 +182,8 @@ def t_plugins():
     finally:
         c3, _ = req("POST", f"api/dashboard/agent-plugins/{name}/disable")
         st3 = cli_plugin_status(name)
-        # The gateway records a disable in its disabled set, so the status after
-        # disable is "disabled", not the untouched "not enabled" it started from.
-        check("plugin disable 2xx (status after: %s, was: %s)" % (st3, st0), c3 < 300 and st3 == "disabled", f"POST {c3}")
+        check("plugin disable 2xx, final state disabled (state at start of this run: %s)" % st0,
+              c3 < 300 and st3 == "disabled", f"POST {c3} status={st3}")
     c4, _ = req("GET", "api/dashboard/plugins/rescan")
     check("plugin rescan completes", c4 < 300, f"POST {c4}")
 
