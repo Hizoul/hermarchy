@@ -10,6 +10,7 @@
 #[allow(dead_code)]
 mod analytics;
 mod analytics_bridge;
+mod analytics_models;
 mod chat;
 mod chat_bridge;
 mod chat_engine;

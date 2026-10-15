@@ -50,6 +50,10 @@ enum Effect {
     SearchFocus,
     /// E4.3: the analytics day window selected (trailing days).
     AnalyticsRange(i64),
+    /// E4.4: the analytics page's model table advances to the next column.
+    AnalyticsSortNext,
+    /// E4.4: the analytics page's model table flips its direction.
+    AnalyticsSortDirection,
     Quit,
 }
 
@@ -111,6 +115,19 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "analyticsRangeRequested"]
         fn analytics_range_requested(self: Pin<&mut Self>, days: i32);
+
+        /// `analytics.sort_next` executed — the analytics page advances the
+        /// per-model table to its next column (E4.4; QML forwards it to the
+        /// analytics bridge's cycleModelSort).
+        #[qsignal]
+        #[cxx_name = "analyticsSortNextRequested"]
+        fn analytics_sort_next_requested(self: Pin<&mut Self>);
+
+        /// `analytics.sort_direction` executed — the page flips the per-model
+        /// table's direction (E4.4; forwarded to flipModelSortDirection).
+        #[qsignal]
+        #[cxx_name = "analyticsSortDirectionRequested"]
+        fn analytics_sort_direction_requested(self: Pin<&mut Self>);
 
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
@@ -322,6 +339,8 @@ impl ShellRust {
             ActionId::AnalyticsRange7 => vec![Effect::AnalyticsRange(7)],
             ActionId::AnalyticsRange30 => vec![Effect::AnalyticsRange(30)],
             ActionId::AnalyticsRange90 => vec![Effect::AnalyticsRange(90)],
+            ActionId::AnalyticsSortNext => vec![Effect::AnalyticsSortNext],
+            ActionId::AnalyticsSortDirection => vec![Effect::AnalyticsSortDirection],
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -468,6 +487,10 @@ impl qobject::Shell {
                 Effect::SearchFocus => self.as_mut().search_focus_requested(),
                 Effect::AnalyticsRange(days) => {
                     self.as_mut().analytics_range_requested(days as i32)
+                }
+                Effect::AnalyticsSortNext => self.as_mut().analytics_sort_next_requested(),
+                Effect::AnalyticsSortDirection => {
+                    self.as_mut().analytics_sort_direction_requested()
                 }
                 Effect::Quit => self.as_mut().quit_requested(),
             }
@@ -706,6 +729,40 @@ mod tests {
             "",
         );
         assert_eq!(step, Step::Pass);
+    }
+
+    #[test]
+    fn analytics_table_sort_keys_are_screen_scoped_and_emit_signals() {
+        let mut shell = ShellRust::default();
+        assert!(shell.nav_to(7).0);
+        let (step, effects) = press(
+            &mut shell,
+            shortcuts::qt::key_ascii(b'S'),
+            shortcuts::qt::MOD_ALT,
+            "",
+        );
+        assert_eq!(step, Step::Do(ActionId::AnalyticsSortNext));
+        assert_eq!(effects, vec![Effect::AnalyticsSortNext]);
+        let (step, effects) = press(
+            &mut shell,
+            shortcuts::qt::key_ascii(b'D'),
+            shortcuts::qt::MOD_ALT,
+            "",
+        );
+        assert_eq!(step, Step::Do(ActionId::AnalyticsSortDirection));
+        assert_eq!(effects, vec![Effect::AnalyticsSortDirection]);
+        shell.set_screen(shortcuts::SCREENS[0].id);
+        let (step, _) = press(
+            &mut shell,
+            shortcuts::qt::key_ascii(b'S'),
+            shortcuts::qt::MOD_ALT,
+            "",
+        );
+        assert_eq!(
+            step,
+            Step::Pass,
+            "sort keys are unbound off the analytics screen"
+        );
     }
 
     #[test]

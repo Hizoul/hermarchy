@@ -26,6 +26,9 @@ pub enum ActionId {
     AnalyticsRange7,
     AnalyticsRange30,
     AnalyticsRange90,
+    /// E4.4: sort the per-model table by the next column / flip its direction.
+    AnalyticsSortNext,
+    AnalyticsSortDirection,
     OpenPalette,
     Quit,
     PaletteMoveUp,
@@ -212,6 +215,9 @@ const ALT: i32 = qt::MOD_ALT;
 const KEYS_ALT_1: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'1'), ALT)];
 const KEYS_ALT_2: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'2'), ALT)];
 const KEYS_ALT_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), ALT)];
+// E4.4 per-model table sort: Alt+S next column, Alt+D flip direction.
+const KEYS_ALT_S: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'S'), ALT)];
+const KEYS_ALT_D: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'D'), ALT)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
@@ -231,7 +237,7 @@ const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 19] = [
+pub static REGISTRY: [ShortcutAction; 21] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -323,6 +329,23 @@ pub static REGISTRY: [ShortcutAction; 19] = [
         label: "Show last 90 days",
         sequence: "Alt+3",
         keys: &KEYS_ALT_3,
+        scopes: &SCOPE_SCREEN_ANALYTICS,
+    },
+    // E4.4 per-model table sort (analytics screen only).
+    ShortcutAction {
+        id: "analytics.sort_next",
+        action_id: ActionId::AnalyticsSortNext,
+        label: "Sort models by next column",
+        sequence: "Alt+S",
+        keys: &KEYS_ALT_S,
+        scopes: &SCOPE_SCREEN_ANALYTICS,
+    },
+    ShortcutAction {
+        id: "analytics.sort_direction",
+        action_id: ActionId::AnalyticsSortDirection,
+        label: "Reverse model sort direction",
+        sequence: "Alt+D",
+        keys: &KEYS_ALT_D,
         scopes: &SCOPE_SCREEN_ANALYTICS,
     },
     ShortcutAction {
@@ -706,7 +729,7 @@ mod tests {
         assert_eq!(cron.len(), 10); // E2.2: 8 nav + palette + quit
         assert_eq!(kanban.len(), 10); // E2.4: 8 nav + palette + quit
         assert_eq!(settings.len(), 10); // E3.4: 8 nav + palette + quit
-        assert_eq!(analytics.len(), 13); // E4.3: 8 nav + 3 day selector + palette + quit
+        assert_eq!(analytics.len(), 15); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));

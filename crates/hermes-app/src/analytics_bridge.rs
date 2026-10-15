@@ -24,8 +24,20 @@ use std::sync::{Arc, Mutex};
 
 use crate::analytics::{
     AnalyticsEngine, AnalyticsEngineConfig, AnalyticsOp, AnalyticsSnapshot, DAY_OPTIONS,
-    DEFAULT_DAYS, fixture_snapshot, view_of,
+    DEFAULT_DAYS, Section, fixture_snapshot, view_of,
 };
+use crate::analytics_models::{Column, ModelSort, fixture_models, table_json};
+
+/// The bridge's whole rendered view: the engine's `AnalyticsView` with the
+/// E4.4 per-model table merged under `models`. The table depends on the sort,
+/// so a sort change re-renders from the last snapshot without new data.
+fn render_json(snapshot: &AnalyticsSnapshot, sort: ModelSort) -> String {
+    let mut value = serde_json::to_value(view_of(snapshot)).unwrap_or(serde_json::Value::Null);
+    if let serde_json::Value::Object(map) = &mut value {
+        map.insert("models".to_owned(), table_json(snapshot, sort));
+    }
+    value.to_string()
+}
 
 /// Analyticssmoke verdict statics — consumed by main.rs after the event loop
 /// exits (LOGSSMOKE_* pattern). No secrets ever ride here.
@@ -94,6 +106,23 @@ pub mod qobject {
         #[cxx_name = "refresh"]
         fn refresh(self: Pin<&mut Self>);
 
+        /// E4.4: sort the per-model table by a column index (the header
+        /// click / Enter). The active column flips; another column takes its
+        /// default direction. An out-of-range index is ignored.
+        #[qinvokable]
+        #[cxx_name = "sortModelsBy"]
+        fn sort_models_by(self: Pin<&mut Self>, column: i32);
+
+        /// E4.4: the next column with its default direction (Alt+S).
+        #[qinvokable]
+        #[cxx_name = "cycleModelSort"]
+        fn cycle_model_sort(self: Pin<&mut Self>);
+
+        /// E4.4: reverse the per-model table's direction (Alt+D).
+        #[qinvokable]
+        #[cxx_name = "flipModelSortDirection"]
+        fn flip_model_sort_direction(self: Pin<&mut Self>);
+
         /// --analyticssmoke only: canned fixture applied in memory (no sockets,
         /// no stores). Arms the no-op guard for the engine ops.
         #[qinvokable]
@@ -121,6 +150,10 @@ pub struct AnalyticsRust {
     engine: AnalyticsEngine,
     /// Snapshot channel drained by `pump_analytics` on the GUI thread.
     engine_rx: Arc<Mutex<std::sync::mpsc::Receiver<AnalyticsSnapshot>>>,
+    /// The last snapshot applied: a sort change re-renders from it.
+    snapshot: AnalyticsSnapshot,
+    /// The per-model table's sort (E4.4). Lives here, not in QML.
+    model_sort: ModelSort,
 }
 
 impl Default for AnalyticsRust {
@@ -129,7 +162,9 @@ impl Default for AnalyticsRust {
         let engine_rx = engine.receiver();
         // The boot view is the empty one (every figure "—"), so the first
         // paint never shows a fabricated zero.
-        let boot = view_of(&AnalyticsSnapshot::default());
+        let snapshot = AnalyticsSnapshot::default();
+        let model_sort = ModelSort::default();
+        let boot = render_json(&snapshot, model_sort);
         Self {
             days: i32::try_from(DEFAULT_DAYS).unwrap_or(30),
             day_options: DAY_OPTIONS
@@ -137,11 +172,13 @@ impl Default for AnalyticsRust {
                 .map(|d| QString::from(d.to_string().as_str()))
                 .collect(),
             loading: false,
-            view_json: QString::from(serde_json::to_string(&boot).unwrap_or_default().as_str()),
+            view_json: QString::from(boot.as_str()),
             analyticssmoke: std::env::args().any(|arg| arg == "--analyticssmoke"),
             fixture: false,
             engine,
             engine_rx,
+            snapshot,
+            model_sort,
         }
     }
 }
@@ -193,8 +230,31 @@ impl qobject::Analytics {
 
     pub fn start_analyticssmoke(mut self: Pin<&mut Self>) {
         self.as_mut().rust_set(|rust| rust.fixture = true);
-        let snapshot = fixture_snapshot(DEFAULT_DAYS);
+        let mut snapshot = fixture_snapshot(DEFAULT_DAYS);
+        // E4.4: the canned `/models` section, so the table path runs too.
+        snapshot.entry.models = Section::Ready(fixture_models());
         self.as_mut().apply_snapshot(&snapshot);
+    }
+
+    /// E4.4: header click / Enter. Out-of-range indices are ignored.
+    pub fn sort_models_by(mut self: Pin<&mut Self>, column: i32) {
+        let Some(column) = Column::from_index(column) else {
+            return;
+        };
+        let next = self.as_ref().rust().model_sort.choose(column);
+        self.as_mut().set_model_sort(next);
+    }
+
+    /// E4.4: keyboard next column (Alt+S).
+    pub fn cycle_model_sort(mut self: Pin<&mut Self>) {
+        let next = self.as_ref().rust().model_sort.cycle_next();
+        self.as_mut().set_model_sort(next);
+    }
+
+    /// E4.4: keyboard direction flip (Alt+D).
+    pub fn flip_model_sort_direction(mut self: Pin<&mut Self>) {
+        let next = self.as_ref().rust().model_sort.flip();
+        self.as_mut().set_model_sort(next);
     }
 
     pub fn finish_analyticssmoke(mut self: Pin<&mut Self>, failed: bool, report: &QString) {
@@ -214,10 +274,23 @@ impl qobject::Analytics {
     /// Project one engine snapshot onto the Qt properties.
     fn apply_snapshot(mut self: Pin<&mut Self>, snapshot: &AnalyticsSnapshot) {
         let view = view_of(snapshot);
-        let json = serde_json::to_string(&view).unwrap_or_default();
+        let json = render_json(snapshot, self.as_ref().rust().model_sort);
+        let stored = snapshot.clone();
         self.as_mut().rust_set(|rust| {
             rust.days = i32::try_from(snapshot.days).unwrap_or(DEFAULT_DAYS as i32);
             rust.loading = view.loading;
+            rust.view_json = QString::from(json.as_str());
+            rust.snapshot = stored;
+        });
+        self.as_mut().analytics_changed();
+    }
+
+    /// Store a new sort and re-render the table from the last snapshot. The
+    /// window fields are not touched, so a sort before any data is harmless.
+    fn set_model_sort(mut self: Pin<&mut Self>, sort: ModelSort) {
+        let json = render_json(&self.as_ref().rust().snapshot, sort);
+        self.as_mut().rust_set(|rust| {
+            rust.model_sort = sort;
             rust.view_json = QString::from(json.as_str());
         });
         self.as_mut().analytics_changed();

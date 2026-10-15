@@ -31,6 +31,9 @@ ApplicationWindow {
     property int failures: 0
     // The last window the shell asked for (the Alt+N registry path).
     property int lastRange: -1
+    // Sort requests the shell routed (the Alt+S / Alt+D registry path).
+    property int sortNext: 0
+    property int sortDirection: 0
 
     function check(cond, name, detail) {
         const ok = !!cond
@@ -40,10 +43,24 @@ ApplicationWindow {
         return ok
     }
 
+    function modelNames() {
+        return JSON.parse(analytics.viewJson).models.rows.map(function (r) {
+            return r[0]
+        }).join(",")
+    }
+
     Connections {
         target: shell
         function onAnalyticsRangeRequested(days) {
             root.lastRange = days
+        }
+        function onAnalyticsSortNextRequested() {
+            root.sortNext += 1
+            analytics.cycleModelSort()
+        }
+        function onAnalyticsSortDirectionRequested() {
+            root.sortDirection += 1
+            analytics.flipModelSortDirection()
         }
     }
 
@@ -100,6 +117,40 @@ ApplicationWindow {
         check(v.error === "" && v.insights_error === "",
               "no error copy on a healthy fixture")
 
+        // ── E4.4 per-model table (the /models source, default sort) ──
+        check(v.models.state === "ready" && v.models.source === "models",
+              "models: /models rows are the source",
+              "state=" + v.models.state + " source=" + v.models.source)
+        check(v.models.rows.length === 3, "models: one row per model in the response",
+              "rows=" + v.models.rows.length)
+        check(v.models.columns.length === 17 && v.models.sort_column === "estimated_cost"
+              && v.models.sort_desc, "models: 17 columns, default sort is cost, largest first")
+        check(modelNames() === "model-alpha,model-beta,model-zero",
+              "models: rows in default-sort order", "got " + modelNames())
+        const alphaRow = v.models.rows[0]
+        check(alphaRow[6] === "0.5000" && alphaRow[12] === "4.17" && alphaRow[16] === "40.0%",
+              "models: cost, cost per 1M input and cache-hit share match the engine",
+              alphaRow[6] + " / " + alphaRow[12] + " / " + alphaRow[16])
+        const zeroRow = v.models.rows[2]
+        check(zeroRow[6] === "0.0000" && zeroRow[12] === "—" && zeroRow[14] === "—"
+              && zeroRow[16] === "—" && zeroRow[10] === "—",
+              "models: a zero denominator shows — (not 0)")
+
+        // Header click: a new text column sorts ascending, ties on model name.
+        analytics.sortModelsBy(1)
+        let w = JSON.parse(analytics.viewJson).models
+        check(w.sort_column === "provider" && !w.sort_desc, "sort: header click picks the column")
+        check(modelNames() === "model-alpha,model-zero,model-beta",
+              "sort: provider ascending, ties on model name", "got " + modelNames())
+        analytics.sortModelsBy(1)
+        check(JSON.parse(analytics.viewJson).models.sort_desc
+              && modelNames() === "model-beta,model-alpha,model-zero",
+              "sort: same header again flips, ties still on model name", "got " + modelNames())
+        analytics.sortModelsBy(99)
+        w = JSON.parse(analytics.viewJson).models
+        check(w.sort_column === "provider" && w.sort_desc, "sort: an out-of-range index is ignored")
+
+
         // ── tools + skills breakdown (E4.5) ──
         check(v.usage_loaded === true, "breakdown: usage response is loaded")
         check(v.tools.length === 2 && v.tools[0].tool === "terminal"
@@ -129,6 +180,26 @@ ApplicationWindow {
               "keys: Alt+2 consumed and selects 30 days", "lastRange=" + root.lastRange)
         check(shell.handleKey(Qt.Key_3, Qt.AltModifier, "3") && root.lastRange === 90,
               "keys: Alt+3 selects 90 days", "lastRange=" + root.lastRange)
+        // Keyboard: Alt+S (next column) and Alt+D (direction) through the registry.
+        check(shell.handleKey(Qt.Key_S, Qt.AltModifier, "s") && root.sortNext === 1,
+              "keys: Alt+S routes to the sort-next action")
+        w = JSON.parse(analytics.viewJson).models
+        check(w.sort_column === "input_tokens" && w.sort_desc,
+              "keys: Alt+S moves to the next column, largest first", "got " + w.sort_column)
+        check(modelNames() === "model-alpha,model-beta,model-zero",
+              "keys: input tokens descending", "got " + modelNames())
+        check(shell.handleKey(Qt.Key_D, Qt.AltModifier, "d") && root.sortDirection === 1,
+              "keys: Alt+D routes to the direction action")
+        check(!JSON.parse(analytics.viewJson).models.sort_desc
+              && modelNames() === "model-zero,model-beta,model-alpha",
+              "keys: Alt+D reverses the direction", "got " + modelNames())
+        // Restore the default sort (cost, largest first) so the page checks see the spend view.
+        analytics.sortModelsBy(6)
+
+        check(JSON.parse(analytics.viewJson).models.sort_column === "estimated_cost"
+              && modelNames() === "model-alpha,model-beta,model-zero",
+              "sort: restored to cost, largest first")
+
         check(shell.navTo(0) && !shell.handleKey(Qt.Key_2, Qt.AltModifier, "2"),
               "keys: Alt+2 is unbound off the analytics screen")
 

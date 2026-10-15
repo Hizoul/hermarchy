@@ -5079,3 +5079,36 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   formatting, share passthrough, server order, unloaded vs loaded); smoke
   `--analyticssmoke` checks the same fields on the rendered page; the live test
   compares the top tool, top skill and skill loads with the same window's usage.
+
+## Per-model usage table (E4.4 — as-built, 2026-10-15)
+
+- Source: `api/analytics/models` (E4.1 typed surface) when its list is
+  non-empty; otherwise the `api/analytics/usage` `by_model` list. Mobile trace:
+  `ui/analytics/AnalyticsScreen.kt:208-219` (models rows first, `by_model` when
+  the models list is empty), row composables `:439` `ModelRow` and `:490`
+  `ModelEntryRow`. Mobile's fallback is on an empty or missing list, not only on
+  a failed call; the desktop follows it.
+- Fallback rows carry only what `by_model` has (tokens, estimated cost,
+  sessions, API calls). Provider, cache-read, reasoning, actual cost, average
+  tokens per session and last used show "—". Cost per 1M input/output, cost per
+  session and cost per API call are still derived (E4.2 functions).
+- Metrics: cost per 1M input/output, cost per session, cost per API call and
+  cache-hit share come from the E4.2 functions in `analytics.rs`. Average tokens
+  per session is the server's `avg_tokens_per_session` for `/models` rows,
+  shown only when the model has sessions.
+- Last used: `last_used_at` null reads "never"; the fallback reads "—" (the
+  field is absent, not null). Copy via `analytics::last_used_copy`.
+- Sort: one column plus a direction, held by the bridge. A header click flips
+  the active column; another column takes its default (text ascending, numeric
+  largest first). Alt+S moves to the next column, Alt+D reverses. Missing values
+  sort last in both directions. Ties break on model name ascending, then provider
+  ascending, and never reverse with the direction.
+- Live check (isolated `hermes dashboard --isolated --port 9241 --host
+  127.0.0.1`, `container/run.sh hostnet`, test `analytics_models::tests::
+  live_models_table`, ignored): 4 rows, matching `api/analytics/models?days=30`
+  of the same run on every per-row field and on the derived metrics (recomputed
+  independently from the response).
+- Tests: `analytics_models` unit tests (source choice, fallback rows, zero
+  denominators, sort ties and missing values, sort state transitions); the
+  analytics smoke checks the rendered order, the Alt+S/Alt+D route and the
+  zero-denominator "—".

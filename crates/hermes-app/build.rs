@@ -46,6 +46,8 @@ fn main() {
                 // Card E4.3 analytics screen + smoke driver:
                 "qml/AnalyticsScreen.qml",
                 "qml/AnalyticsSmoke.qml",
+                // Card E4.4 per-model usage table (inside the analytics screen):
+                "qml/AnalyticsModelsTable.qml",
                 // Card E3.4 settings shell + config section:
                 "qml/settings/SettingsScreen.qml",
                 "qml/settings/config.qml",

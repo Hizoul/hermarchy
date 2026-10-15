@@ -55,6 +55,13 @@ Item {
         function onAnalyticsRangeRequested(days) {
             analytics.selectWindow(days)
         }
+        // E4.4 per-model table sort (Alt+S / Alt+D registry actions).
+        function onAnalyticsSortNextRequested() {
+            analytics.cycleModelSort()
+        }
+        function onAnalyticsSortDirectionRequested() {
+            analytics.flipModelSortDirection()
+        }
     }
 
     // One metric: label above value. Units are part of the label text.
@@ -409,6 +416,36 @@ Item {
                         text: qsTr("Estimated cost per day (server unit)")
                         color: Theme.colorTextDim
                         font.pixelSize: Theme.fontSmall
+                    }
+                }
+            }
+
+            // ── per-model usage table (E4.4) ──
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceMd
+                Layout.rightMargin: Theme.spaceMd
+                Layout.bottomMargin: Theme.spaceMd
+                implicitHeight: modelsCol.implicitHeight + 2 * Theme.spaceMd
+                radius: Theme.radiusMd
+                color: Theme.colorSurface
+                border.width: 1
+                border.color: Theme.colorBorder
+
+                ColumnLayout {
+                    id: modelsCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                    spacing: Theme.spaceSm
+
+                    Text {
+                        text: qsTr("Per-model usage")
+                        color: Theme.colorText
+                        font.pixelSize: Theme.fontDefault
+                    }
+                    AnalyticsModelsTable {
+                        Layout.fillWidth: true
+                        table: root.v.models
                     }
                 }
             }
