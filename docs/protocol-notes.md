@@ -5016,3 +5016,38 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   (`analytics.rs`), each side "—" when its token count is zero or missing.
 - Not in the fixture contract: `credits_lines`, `dev_credits_spent_micros`,
   `active_subagents` are merged but not displayed.
+
+## Analytics screen shell (E4.3 — as-built, 2026-10-15)
+
+- Rail seat: `SCREENS` grows to 8 entries, `analytics` appended as the 8th seat
+  (Ctrl+8, `nav.analytics`). Mobile grouping: `ui/analytics/AnalyticsScreen.kt`
+  (`DayRangeSelector` l.276, `TotalsCard` l.305, `Metric` l.347,
+  `DailyCostChart` l.372). The E3 "no further SCREENS entries" note covered the
+  settings section cards, not the E4 epic.
+- Day selector: `analytics.range_7` / `_30` / `_90` on Alt+1/2/3, scoped to the
+  analytics screen only. Plain digits would type into text fields and Ctrl+digit
+  is the rail. The action emits `Effect::AnalyticsRange(days)` →
+  `analyticsRangeRequested(days)` on the shell; the page calls `selectWindow`.
+- Insights header: `insights.get` (WS, `{days, profile: None}`) runs in the
+  analytics engine on its own WS client, not in the window core, so the E4.2
+  core tests keep their job counts. Mobile traced: `data/ws/` has no `insights`
+  consumer, so the desktop header is a port of the contract, not of mobile UI.
+  Credential: token mode reuses the token minted at wiring; ticket mode mints
+  `api/auth/ws-ticket` off the REST cookie jar (sessions-engine classification).
+- View model: `analytics::view_of` (pure) turns one snapshot into the strings the
+  screen shows; the bridge serialises it as `viewJson`. Missing or guarded values
+  are "—", never 0. Costs are the server's unit, unlabelled by the engine.
+- Shown per window: totals (input, output, cache read, reasoning, sessions,
+  API calls, estimated and actual cost), the normalised figures beside them
+  (cost per 1M input/output tokens, tokens per session, reasoning per session,
+  cost per session, cache hit share, actual ÷ estimated), and the daily chart
+  (stacked input/output/cache-read/reasoning tokens, plus an estimated-cost bar
+  per day).
+- Live check (isolated dashboard, `hermes dashboard --isolated --port 9231`,
+  `LIVE_ANALYTICS_*` env, `container/run.sh hostnet`): for 7/30/90 the view's
+  totals equal the `api/analytics/usage` response fetched in the same run, and
+  the header equals a live `insights.get`. That dashboard holds 3 days of data,
+  so all three windows return the same daily rows. The totals also move while
+  the dashboard is in use, which is why the check compares within one run.
+  Test: `analytics::live_tests::live_totals_and_insights_match_the_dashboard`
+  (ignored; needs the env).

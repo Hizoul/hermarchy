@@ -48,6 +48,8 @@ enum Effect {
     ComposerFocus,
     /// E1.2: the session search field takes focus (sessions.focus_search).
     SearchFocus,
+    /// E4.3: the analytics day window selected (trailing days).
+    AnalyticsRange(i64),
     Quit,
 }
 
@@ -102,6 +104,13 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "searchFocusRequested"]
         fn search_focus_requested(self: Pin<&mut Self>);
+
+        /// An `analytics.range_*` action executed — the analytics page
+        /// selects that trailing window (E4.3; QML forwards it to the
+        /// analytics bridge's selectWindow).
+        #[qsignal]
+        #[cxx_name = "analyticsRangeRequested"]
+        fn analytics_range_requested(self: Pin<&mut Self>, days: i32);
 
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
@@ -304,6 +313,15 @@ impl ShellRust {
                 self.set_screen(shortcuts::SCREENS[6].id);
                 Vec::new()
             }
+            ActionId::NavAnalytics => {
+                self.set_screen(shortcuts::SCREENS[7].id);
+                Vec::new()
+            }
+            // E4.3: the day selector is a typed effect the analytics page
+            // binds (the analytics engine lives on its own bridge).
+            ActionId::AnalyticsRange7 => vec![Effect::AnalyticsRange(7)],
+            ActionId::AnalyticsRange30 => vec![Effect::AnalyticsRange(30)],
+            ActionId::AnalyticsRange90 => vec![Effect::AnalyticsRange(90)],
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -448,6 +466,9 @@ impl qobject::Shell {
             match effect {
                 Effect::ComposerFocus => self.as_mut().composer_focus_requested(),
                 Effect::SearchFocus => self.as_mut().search_focus_requested(),
+                Effect::AnalyticsRange(days) => {
+                    self.as_mut().analytics_range_requested(days as i32)
+                }
                 Effect::Quit => self.as_mut().quit_requested(),
             }
         }
@@ -523,6 +544,7 @@ mod tests {
                 "nav.cron",
                 "nav.kanban",
                 "nav.settings",
+                "nav.analytics",
                 "chat.focus_composer",
                 "app.open_palette",
                 "app.quit"
@@ -549,6 +571,7 @@ mod tests {
                 "nav.cron",
                 "nav.kanban",
                 "nav.settings",
+                "nav.analytics",
                 "app.open_palette"
             ]
         );
@@ -565,6 +588,7 @@ mod tests {
                 "nav.cron",
                 "nav.kanban",
                 "nav.settings",
+                "nav.analytics",
                 "app.open_palette"
             ]
         );
@@ -612,12 +636,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 10 rows on the chat screen (E3.4 table)
-        for _ in 0..10 {
+        let mut shell = shell_open(); // 11 rows on the chat screen (E4.3 table)
+        for _ in 0..11 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 9);
-        for _ in 0..10 {
+        assert_eq!(shell.palette_index, 10);
+        for _ in 0..11 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -655,6 +679,33 @@ mod tests {
         shell.set_screen(shortcuts::SCREENS[1].id);
         assert_eq!(shell.key_step(&ev(l, ctrl, "l")), Step::Pass);
         assert_eq!(shell.composer_focus_seq, 1, "no silent bumps off-screen");
+    }
+
+    #[test]
+    fn analytics_day_selector_is_screen_scoped_and_emits_the_window() {
+        let mut shell = ShellRust::default(); // palette closed
+        // Ctrl+8 is nav.analytics (index 7) and moves the shell there.
+        let (moved, _) = shell.nav_to(7);
+        assert!(moved);
+        assert_eq!(shell.current_screen.to_string(), "analytics");
+        // Alt+2 selects the 30-day window while the analytics page is up.
+        let (step, effects) = press(
+            &mut shell,
+            shortcuts::qt::key_ascii(b'2'),
+            shortcuts::qt::MOD_ALT,
+            "",
+        );
+        assert!(matches!(step, Step::Do(ActionId::AnalyticsRange30)));
+        assert_eq!(effects, vec![Effect::AnalyticsRange(30)]);
+        // Off the analytics screen the same key is unbound.
+        shell.set_screen(shortcuts::SCREENS[0].id);
+        let (step, _) = press(
+            &mut shell,
+            shortcuts::qt::key_ascii(b'2'),
+            shortcuts::qt::MOD_ALT,
+            "",
+        );
+        assert_eq!(step, Step::Pass);
     }
 
     #[test]

@@ -21,6 +21,11 @@ pub enum ActionId {
     FocusComposer,
     FocusSearch,
     NavSettings,
+    NavAnalytics,
+    /// E4.3: the analytics day selector (7 / 30 / 90 trailing days).
+    AnalyticsRange7,
+    AnalyticsRange30,
+    AnalyticsRange90,
     OpenPalette,
     Quit,
     PaletteMoveUp,
@@ -39,7 +44,7 @@ pub struct Screen {
     pub label: &'static str,
 }
 
-pub const SCREENS: [Screen; 7] = [
+pub const SCREENS: [Screen; 8] = [
     Screen {
         id: "chat",
         label: "Chat",
@@ -78,6 +83,14 @@ pub const SCREENS: [Screen; 7] = [
     Screen {
         id: "settings",
         label: "Settings",
+    },
+    // E4.3: the appended 8th rail seat (Ctrl+8, mobile's analytics screen
+    // after the AUTOMATE group). The seven earlier seats keep their place.
+    // This is the E4 epic's only SCREENS growth; the E3 "no further
+    // entries" lock covered the settings section cards, not this epic.
+    Screen {
+        id: "analytics",
+        label: "Analytics",
     },
 ];
 
@@ -192,6 +205,13 @@ const KEYS_CTRL_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), CTRL)];
 const KEYS_CTRL_5: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'5'), CTRL)];
 const KEYS_CTRL_6: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'6'), CTRL)];
 const KEYS_CTRL_7: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'7'), CTRL)];
+const KEYS_CTRL_8: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'8'), CTRL)];
+// E4.3 day selector: Alt+1/2/3 (7 / 30 / 90 days). Alt, not plain digits —
+// plain keys must keep typing into text fields; Ctrl+digit is the rail.
+const ALT: i32 = qt::MOD_ALT;
+const KEYS_ALT_1: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'1'), ALT)];
+const KEYS_ALT_2: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'2'), ALT)];
+const KEYS_ALT_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), ALT)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
@@ -208,9 +228,10 @@ const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
 const SCOPE_PALETTE: [Scope; 1] = [Scope::Palette];
 const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
 const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
+const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 15] = [
+pub static REGISTRY: [ShortcutAction; 19] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -269,6 +290,40 @@ pub static REGISTRY: [ShortcutAction; 15] = [
         sequence: "Ctrl+7",
         keys: &KEYS_CTRL_7,
         scopes: &SCOPE_MAIN,
+    },
+    // E4.3: the appended 8th rail seat; the earlier seats did not move.
+    ShortcutAction {
+        id: "nav.analytics",
+        action_id: ActionId::NavAnalytics,
+        label: SCREENS[7].label,
+        sequence: "Ctrl+8",
+        keys: &KEYS_CTRL_8,
+        scopes: &SCOPE_MAIN,
+    },
+    // E4.3 day selector (analytics screen only; palette lists them there).
+    ShortcutAction {
+        id: "analytics.range_7",
+        action_id: ActionId::AnalyticsRange7,
+        label: "Show last 7 days",
+        sequence: "Alt+1",
+        keys: &KEYS_ALT_1,
+        scopes: &SCOPE_SCREEN_ANALYTICS,
+    },
+    ShortcutAction {
+        id: "analytics.range_30",
+        action_id: ActionId::AnalyticsRange30,
+        label: "Show last 30 days",
+        sequence: "Alt+2",
+        keys: &KEYS_ALT_2,
+        scopes: &SCOPE_SCREEN_ANALYTICS,
+    },
+    ShortcutAction {
+        id: "analytics.range_90",
+        action_id: ActionId::AnalyticsRange90,
+        label: "Show last 90 days",
+        sequence: "Alt+3",
+        keys: &KEYS_ALT_3,
+        scopes: &SCOPE_SCREEN_ANALYTICS,
     },
     ShortcutAction {
         id: "chat.focus_composer",
@@ -643,13 +698,15 @@ mod tests {
         let cron = listed_actions("cron");
         let kanban = listed_actions("kanban");
         let settings = listed_actions("settings");
-        assert_eq!(chat.len(), 10); // 7 nav + composer + palette + quit
-        assert_eq!(sessions.len(), 10); // 7 nav + focus_search + palette + quit
-        assert_eq!(connect.len(), 9); // E1.2 table growth: 7 nav + palette + quit
-        assert_eq!(logs.len(), 9); // E1.4: 7 nav + palette + quit (no screen action)
-        assert_eq!(cron.len(), 9); // E2.2: 7 nav + palette + quit
-        assert_eq!(kanban.len(), 9); // E2.4: 7 nav + palette + quit
-        assert_eq!(settings.len(), 9); // E3.4: 7 nav + palette + quit
+        let analytics = listed_actions("analytics");
+        assert_eq!(chat.len(), 11); // 8 nav + composer + palette + quit
+        assert_eq!(sessions.len(), 11); // 8 nav + focus_search + palette + quit
+        assert_eq!(connect.len(), 10); // 8 nav + palette + quit
+        assert_eq!(logs.len(), 10); // E1.4: 8 nav + palette + quit (no screen action)
+        assert_eq!(cron.len(), 10); // E2.2: 8 nav + palette + quit
+        assert_eq!(kanban.len(), 10); // E2.4: 8 nav + palette + quit
+        assert_eq!(settings.len(), 10); // E3.4: 8 nav + palette + quit
+        assert_eq!(analytics.len(), 13); // E4.3: 8 nav + 3 day selector + palette + quit
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
@@ -657,6 +714,10 @@ mod tests {
         assert!(chat.iter().any(|a| a.id == "nav.cron"));
         assert!(chat.iter().any(|a| a.id == "nav.kanban"));
         assert!(chat.iter().any(|a| a.id == "nav.settings"));
+        assert!(chat.iter().any(|a| a.id == "nav.analytics"));
+        // The day selector is analytics-scoped only.
+        assert!(analytics.iter().any(|a| a.id == "analytics.range_30"));
+        assert!(!chat.iter().any(|a| a.id.starts_with("analytics.range_")));
         assert_eq!(
             logs.iter().map(|a| a.id).collect::<Vec<&str>>(),
             vec![
@@ -667,6 +728,7 @@ mod tests {
                 "nav.cron",
                 "nav.kanban",
                 "nav.settings",
+                "nav.analytics",
                 "app.open_palette",
                 "app.quit",
             ],
@@ -676,8 +738,8 @@ mod tests {
         assert!(!connect.iter().any(|a| a.id == "sessions.focus_search"));
         // E1.4 table growth rule: Ctrl+4 is nav.logs, the earlier seats did
         // not move (Ctrl+3 stays nav.connect). E2.2: Ctrl+5 is nav.cron.
-        // E2.4: Ctrl+6 is nav.kanban. E3.4: Ctrl+7 is nav.settings — the
-        // whole 7-seat row in order.
+        // E2.4: Ctrl+6 is nav.kanban. E3.4: Ctrl+7 is nav.settings. E4.3:
+        // Ctrl+8 is nav.analytics — the whole 8-seat row in order.
         for (code, id) in [
             (b'1', "nav.chat"),
             (b'2', "nav.sessions"),
@@ -686,11 +748,25 @@ mod tests {
             (b'5', "nav.cron"),
             (b'6', "nav.kanban"),
             (b'7', "nav.settings"),
+            (b'8', "nav.analytics"),
         ] {
             assert_eq!(
                 dispatch(&ctx("logs"), &ev(qt::key_ascii(code), qt::MOD_CTRL, "")).map(|a| a.id),
                 Some(id),
             );
+        }
+        // Alt+1/2/3 select the day window on the analytics screen only.
+        for (code, id) in [
+            (b'1', "analytics.range_7"),
+            (b'2', "analytics.range_30"),
+            (b'3', "analytics.range_90"),
+        ] {
+            assert_eq!(
+                dispatch(&ctx("analytics"), &ev(qt::key_ascii(code), qt::MOD_ALT, ""))
+                    .map(|a| a.id),
+                Some(id),
+            );
+            assert!(dispatch(&ctx("chat"), &ev(qt::key_ascii(code), qt::MOD_ALT, "")).is_none());
         }
         assert_eq!(fuzzy_filter("chat", "").len(), chat.len());
         assert_eq!(fuzzy_filter("sessions", "").len(), sessions.len());
@@ -699,6 +775,7 @@ mod tests {
         assert_eq!(fuzzy_filter("cron", "").len(), cron.len());
         assert_eq!(fuzzy_filter("kanban", "").len(), kanban.len());
         assert_eq!(fuzzy_filter("settings", "").len(), settings.len());
+        assert_eq!(fuzzy_filter("analytics", "").len(), analytics.len());
     }
 
     #[test]
@@ -718,6 +795,7 @@ mod tests {
                 "nav.cron",
                 "nav.kanban",
                 "nav.settings",
+                "nav.analytics",
                 "app.open_palette"
             ]
         );

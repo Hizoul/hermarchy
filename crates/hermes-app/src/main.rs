@@ -5,10 +5,11 @@
 //! runs the headless smoke from card T2: offscreen platform plugin, load the
 //! root QML, verify the root object instantiated through the bridge, exit 0.
 
-// The engine has no bridge yet (E4.3 wires it); nothing constructs it in the
-// binary, so the module is dead code until then.
+// Some engine helpers (cost_per_api_call, cache_key) are pinned by tests and
+// have no screen consumer yet; the rest is live through analytics_bridge.
 #[allow(dead_code)]
 mod analytics;
+mod analytics_bridge;
 mod chat;
 mod chat_bridge;
 mod chat_engine;
@@ -49,6 +50,7 @@ mod usage;
 use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
 use std::sync::atomic::Ordering;
 
+use crate::analytics_bridge::{ANALYTICSSMOKE_DONE, ANALYTICSSMOKE_FAILED, ANALYTICSSMOKE_REPORT};
 use crate::chat_bridge::{CHATSMOKE_DONE, CHATSMOKE_FAILED, CHATSMOKE_REPORT};
 use crate::cron_bridge::{CRONSMOKE_DONE, CRONSMOKE_FAILED, CRONSMOKE_REPORT};
 use crate::kanban_bridge::{KANBANSMOKE_DONE, KANBANSMOKE_FAILED, KANBANSMOKE_REPORT};
@@ -62,10 +64,10 @@ use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 const QML_MODULE_URI: &str = "com.m57.rustyhermes";
 
 /// qrc URL of the root QML file. Chatsmoke / sessionsmoke / logssmoke /
-/// cronsmoke / kanbansmoke load their own driver roots. Note the module
-/// URI's dots become path segments: the qrc registers under
-/// /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt cargo_without_cmake
-/// example.
+/// cronsmoke / kanbansmoke / settingssmoke / analyticssmoke load their own
+/// driver roots. Note the module URI's dots become path segments: the qrc
+/// registers under /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt
+/// cargo_without_cmake example.
 fn qml_main_url(
     chatsmoke: bool,
     sessionsmoke: bool,
@@ -73,8 +75,11 @@ fn qml_main_url(
     cronsmoke: bool,
     kanbansmoke: bool,
     settingssmoke: bool,
+    analyticssmoke: bool,
 ) -> String {
-    let page = if chatsmoke {
+    let page = if analyticssmoke {
+        "AnalyticsSmoke.qml"
+    } else if chatsmoke {
         "ChatSmoke.qml"
     } else if sessionsmoke {
         "SessionsSmoke.qml"
@@ -106,6 +111,7 @@ fn main() {
     let cronsmoke = std::env::args().any(|arg| arg == "--cronsmoke");
     let kanbansmoke = std::env::args().any(|arg| arg == "--kanbansmoke");
     let settingssmoke = std::env::args().any(|arg| arg == "--settingssmoke");
+    let analyticssmoke = std::env::args().any(|arg| arg == "--analyticssmoke");
 
     if selftest
         || chatsmoke
@@ -114,6 +120,7 @@ fn main() {
         || cronsmoke
         || kanbansmoke
         || settingssmoke
+        || analyticssmoke
     {
         // Headless smokes: force the offscreen platform plugin unless the
         // caller already picked one. QApplication resolves this env when it
@@ -147,7 +154,42 @@ fn main() {
             cronsmoke,
             kanbansmoke,
             settingssmoke,
+            analyticssmoke,
         )));
+    }
+
+    if analyticssmoke {
+        // The fixture driver runs the REAL AnalyticsScreen page (the canned
+        // snapshot is applied first); run the event loop until the
+        // AnalyticsSmoke driver quits (verdict in the ANALYTICSSMOKE_*
+        // statics). A plain thread watchdog covers a BROKEN page load
+        // (SettingsSmoke precedent).
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            if !ANALYTICSSMOKE_DONE.load(Ordering::SeqCst) {
+                eprintln!("analyticssmoke FAILED: watchdog timeout — the driver never finished");
+                std::process::exit(2);
+            }
+        });
+        if let Some(qt_app) = qt_app.as_mut() {
+            qt_app.exec();
+        }
+        if !ANALYTICSSMOKE_DONE.load(Ordering::SeqCst) {
+            eprintln!("analyticssmoke FAILED: the driver never finished");
+            std::process::exit(1);
+        }
+        println!(
+            "{}",
+            ANALYTICSSMOKE_REPORT
+                .lock()
+                .expect("analyticssmoke report poisoned")
+        );
+        if ANALYTICSSMOKE_FAILED.load(Ordering::SeqCst) {
+            eprintln!("analyticssmoke FAILED: the fixture replay found regressions");
+            std::process::exit(1);
+        }
+        println!("analyticssmoke ok: analytics bridge + fixture view + page pipeline green");
+        return;
     }
 
     if kanbansmoke {
@@ -363,7 +405,7 @@ fn main() {
         if !QML_READY.load(Ordering::SeqCst) {
             eprintln!(
                 "selftest FAILED: engine load of {} did not produce the root object",
-                qml_main_url(false, false, false, false, false, false)
+                qml_main_url(false, false, false, false, false, false, false)
             );
             std::process::exit(1);
         }

@@ -59,6 +59,12 @@ ApplicationWindow {
         id: kanban
     }
 
+    // Card E4.3 analytics bridge: ONE instance for the whole app (chat
+    // parity); the AnalyticsScreen page binds to it.
+    Analytics {
+        id: analytics
+    }
+
     // Card E3.4 settings shell bridge: ONE instance for the whole app
     // (chat parity); the SettingsScreen page binds to it (section
     // registry + active section — no REST of its own).
@@ -132,6 +138,7 @@ ApplicationWindow {
             toolsets.pumpToolsets()
             envKeys.pumpKeys()
             skills.pumpSkills()
+            analytics.pumpAnalytics()
         }
     }
 
@@ -214,6 +221,11 @@ ApplicationWindow {
                 id: settingsPage
                 SettingsScreen {}
             }
+            // Card E4.3 analytics page.
+            Component {
+                id: analyticsPage
+                AnalyticsScreen {}
+            }
             readonly property var pages: ({
                 "chat": chatPage,
                 "sessions": sessionsPage,
@@ -221,7 +233,8 @@ ApplicationWindow {
                 "logs": logsPage,
                 "cron": cronPage,
                 "kanban": kanbanPage,
-                "settings": settingsPage
+                "settings": settingsPage,
+                "analytics": analyticsPage
             })
 
             function ensurePage() {

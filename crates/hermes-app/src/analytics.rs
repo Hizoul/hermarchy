@@ -30,10 +30,17 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, mpsc};
 
+use hermes_proto::methods::INSIGHTS_GET;
+use hermes_proto::params::{InsightsGetParams, InsightsGetResult};
 use hermes_proto::rest::{
     AnalyticsResponse, AuthMode, ModelsAnalyticsResponse, RestClient, RestError, ServerEndpoint,
 };
+use hermes_proto::ws::{
+    CallbackSource, Credential, CredentialError, CredentialSource, WsAuthParam, WsClient, WsConfig,
+};
 use hermes_store::{ProfileAuthMode, ProfileStore};
+use serde::Deserialize;
+use serde_json::json;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tio_mpsc;
 
@@ -169,10 +176,9 @@ pub fn cache_key(days: i64, profile: Option<&str>) -> String {
 // ── Stale-while-revalidate section state ─────────────────────────────────────
 
 /// One section (models or usage) of a window.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Section<T> {
     /// Never fetched.
-    #[default]
     Empty,
     /// A fetch is queued or in flight; `cached` is the previous data, kept
     /// visible while the refresh runs.
@@ -181,6 +187,15 @@ pub enum Section<T> {
     Ready(T),
     /// The last fetch failed. `cached` keeps the previous data visible.
     Error { message: String, cached: Option<T> },
+}
+
+// Manual rather than derived: a derive would demand `T: Default`, which the
+// insights result (a wire type with no Default) must not have to satisfy.
+#[allow(clippy::derivable_impls)]
+impl<T> Default for Section<T> {
+    fn default() -> Self {
+        Section::Empty
+    }
 }
 
 impl<T> Section<T> {
@@ -473,6 +488,8 @@ pub struct AnalyticsSnapshot {
     pub days: i64,
     /// Its sections, fresh or stale.
     pub entry: WindowEntry,
+    /// The insights header (WS `insights.get`) for the selected window.
+    pub insights: Section<InsightsGetResult>,
     /// A connect/activation failure (empty when healthy).
     pub activation_error: String,
 }
@@ -504,6 +521,17 @@ enum Inbox {
     Op(AnalyticsOp),
     /// Boxed: a fetch result is much larger than a GUI command.
     Fetched(Box<Fetched>),
+    /// An insights header result (WS lane, outside the window core).
+    Insights(InsightsFetched),
+}
+
+/// One finished `insights.get`. `generation` drops results from a previous
+/// connection / profile scope (same rule as [`Fetched`]).
+#[derive(Debug)]
+struct InsightsFetched {
+    key: CacheKey,
+    generation: u64,
+    result: Result<InsightsGetResult, String>,
 }
 
 /// GUI-thread handle: ops enqueue, snapshots pump.
@@ -525,7 +553,10 @@ impl AnalyticsEngine {
             snapshot_tx,
             profiles: None,
             rest: None,
+            ws: None,
             wired_profile_id: None,
+            generation: 0,
+            insights: BTreeMap::new(),
             core: AnalyticsCore::new(),
             activation_error: String::new(),
         };
@@ -556,8 +587,15 @@ struct EngineTask {
     profiles: Option<ProfileStore>,
     /// The wired REST client, shared with in-flight fetches.
     rest: Option<Arc<RestClient>>,
+    /// The wired gateway WS client (insights header lane).
+    ws: Option<WsClient>,
     /// Which saved connection profile the client was built from.
     wired_profile_id: Option<String>,
+    /// Bumped on every connection and profile-scope change; insights
+    /// results from an earlier generation are dropped.
+    generation: u64,
+    /// Insights per window (header lane; cleared with the core's cache).
+    insights: BTreeMap<CacheKey, Section<InsightsGetResult>>,
     core: AnalyticsCore,
     activation_error: String,
 }
@@ -571,6 +609,7 @@ impl EngineTask {
                 Inbox::Fetched(fetched) => {
                     self.core.complete(*fetched);
                 }
+                Inbox::Insights(fetched) => self.apply_insights(fetched),
             }
             self.dispatch();
             self.flush();
@@ -578,11 +617,20 @@ impl EngineTask {
     }
 
     fn flush(&self) {
+        let days = self.core.selected_days();
         let _ = self.snapshot_tx.send(AnalyticsSnapshot {
-            days: self.core.selected_days(),
+            days,
             entry: self.core.selected_entry(),
+            insights: self.insights_for(days),
             activation_error: self.activation_error.clone(),
         });
+    }
+
+    fn insights_for(&self, days: i64) -> Section<InsightsGetResult> {
+        self.insights
+            .get(&CacheKey::new(days, self.core.profile()))
+            .cloned()
+            .unwrap_or_default()
     }
 
     async fn handle_op(&mut self, op: AnalyticsOp) {
@@ -591,8 +639,13 @@ impl EngineTask {
             AnalyticsOp::SetProfile { profile } => {
                 // Before a connection exists there is nothing to refetch; the
                 // activation itself selects the window (op_activate).
-                if self.core.set_profile(profile.as_deref()) && self.rest.is_some() {
-                    self.core.select_window(self.core.selected_days());
+                if self.core.set_profile(profile.as_deref()) {
+                    self.generation += 1;
+                    self.insights.clear();
+                    if self.rest.is_some() {
+                        self.core.select_window(self.core.selected_days());
+                        self.request_insights(self.core.selected_days());
+                    }
                 }
             }
             AnalyticsOp::SelectWindow { days } => self.schedule(days),
@@ -607,6 +660,54 @@ impl EngineTask {
             return;
         }
         self.core.select_window(days);
+        self.request_insights(days);
+    }
+
+    /// Start one `insights.get` for the window over the WS lane. A window
+    /// already loading keeps its single request in flight. Without a WS
+    /// client (not connected yet) the header simply stays empty.
+    fn request_insights(&mut self, days: i64) {
+        let Some(ws) = self.ws.clone() else {
+            return;
+        };
+        let key = CacheKey::new(days, self.core.profile());
+        let entry = self.insights.entry(key.clone()).or_default();
+        if entry.is_loading() {
+            return;
+        }
+        entry.begin_load();
+        let generation = self.generation;
+        let params = InsightsGetParams {
+            days: Some(days),
+            profile: key.profile.clone(),
+        };
+        let inbox = self.inbox_tx.clone();
+        tokio::spawn(async move {
+            let result = ws
+                .call_typed(&INSIGHTS_GET, params)
+                .await
+                .map_err(|e| format!("Failed to load insights: {e}"));
+            let _ = inbox.send(Inbox::Insights(InsightsFetched {
+                key,
+                generation,
+                result,
+            }));
+        });
+    }
+
+    fn apply_insights(&mut self, fetched: InsightsFetched) {
+        if fetched.generation != self.generation {
+            return;
+        }
+        let entry = self.insights.entry(fetched.key).or_default();
+        let prev = std::mem::take(entry).into_data();
+        *entry = match fetched.result {
+            Ok(value) => Section::Ready(value),
+            Err(message) => Section::Error {
+                message,
+                cached: prev,
+            },
+        };
     }
 
     /// Start every job the core releases. Fetches run on their own tasks so a
@@ -659,11 +760,21 @@ impl EngineTask {
         }
         let profiles = self.profiles.as_ref().expect("profiles opened");
         match wire_rest(profiles, &profile_id).await {
-            Ok((id, rest)) => {
-                self.rest = Some(Arc::new(rest));
-                self.wired_profile_id = Some(id);
+            Ok(wired) => {
+                // Replace the gateway WS client: the old socket is dropped
+                // with its pending calls.
+                if let Some(old) = self.ws.take() {
+                    old.disconnect(true);
+                }
+                let ws = WsClient::spawn_boxed(wired.ws, wired.credential);
+                ws.connect();
+                self.ws = Some(ws);
+                self.rest = Some(wired.rest);
+                self.wired_profile_id = Some(wired.id);
                 self.activation_error = String::new();
                 // A new connection may serve different data: start clean.
+                self.generation += 1;
+                self.insights.clear();
                 self.core.invalidate_all();
                 self.schedule(self.core.selected_days());
             }
@@ -672,12 +783,18 @@ impl EngineTask {
     }
 }
 
-/// Build the REST client for one saved connection profile. Returns the
-/// resolved profile id and the client; the error is view copy (no secrets).
-async fn wire_rest(
-    profiles: &ProfileStore,
-    profile_id: &str,
-) -> Result<(String, RestClient), String> {
+/// One wired connection: the REST client plus the WS config and credential
+/// source the insights lane connects with (same profile, same secrets).
+struct Wired {
+    id: String,
+    rest: Arc<RestClient>,
+    ws: WsConfig,
+    credential: Box<dyn CredentialSource>,
+}
+
+/// Build the REST client for one saved connection profile, and the WS side
+/// from the same secrets. The error is view copy (no secrets).
+async fn wire_rest(profiles: &ProfileStore, profile_id: &str) -> Result<Wired, String> {
     let snapshot = profiles.snapshot();
     let profile = if profile_id.is_empty() {
         snapshot.selected().cloned()
@@ -690,6 +807,7 @@ async fn wire_rest(
     let secrets = profiles.secrets_for(&profile.id);
     let endpoint = ServerEndpoint::parse(&profile.base_url)
         .map_err(|_| "saved server URL is invalid".to_owned())?;
+    let ws_url = endpoint.to_string();
     match profile.auth_mode {
         ProfileAuthMode::Ticket => {
             // Gated mode: the cookie is the sole credential (no Authorization
@@ -706,7 +824,20 @@ async fn wire_rest(
                 .build()
                 .map_err(|e| format!("rest client unavailable: {e}"))?;
             rest.set_session_cookie(Some(cookie.as_str()));
-            Ok((profile.id, rest))
+            let rest = Arc::new(rest);
+            // The WS ticket is minted per generation off the same cookie jar.
+            let minting = rest.clone();
+            let credential: Box<dyn CredentialSource> =
+                Box::new(CallbackSource::new(move |_generation| {
+                    let rest = minting.clone();
+                    Box::pin(async move { mint_ws_ticket(&rest).await })
+                }));
+            Ok(Wired {
+                id: profile.id,
+                rest,
+                ws: WsConfig::new(ws_url),
+                credential,
+            })
         }
         ProfileAuthMode::Token => {
             // SPA-mint first, stored token as fallback (logs/sessions parity).
@@ -721,12 +852,60 @@ async fn wire_rest(
                 return Err(AUTH_STALE_MESSAGE.to_owned());
             }
             let rest = RestClient::builder(endpoint)
-                .auth_mode(AuthMode::Token { token })
+                .auth_mode(AuthMode::Token {
+                    token: token.clone(),
+                })
                 .build()
                 .map_err(|e| format!("rest client unavailable: {e}"))?;
-            Ok((profile.id, rest))
+            let credential: Box<dyn CredentialSource> =
+                Box::new(CallbackSource::new(move |_generation| {
+                    let token = token.clone();
+                    Box::pin(async move {
+                        Ok(Credential {
+                            param: WsAuthParam::Token,
+                            value: token,
+                        })
+                    })
+                }));
+            Ok(Wired {
+                id: profile.id,
+                rest: Arc::new(rest),
+                ws: WsConfig::new(ws_url),
+                credential,
+            })
         }
     }
+}
+
+/// Ticket-mode WS credential: `api/auth/ws-ticket` with the session cookie
+/// already in the REST jar. Classification mirrors the sessions engine.
+async fn mint_ws_ticket(rest: &RestClient) -> Result<Credential, CredentialError> {
+    #[derive(Deserialize)]
+    struct WsTicket {
+        #[serde(default)]
+        ticket: String,
+    }
+    let minted: WsTicket = rest
+        .post_json("api/auth/ws-ticket", &json!({}))
+        .await
+        .map_err(|err| match &err {
+            RestError::AuthExpired { .. } => CredentialError::AuthExpired(err.to_string()),
+            RestError::Connection { .. } => CredentialError::Transient(err.to_string()),
+            RestError::Http { code, .. } if *code == 401 || *code == 403 => {
+                CredentialError::AuthExpired(err.to_string())
+            }
+            RestError::Http { code, .. } if *code == 408 || *code == 429 || *code >= 500 => {
+                CredentialError::Transient(err.to_string())
+            }
+            _ => CredentialError::Rejected(err.to_string()),
+        })?;
+    if minted.ticket.trim().is_empty() {
+        return Err(CredentialError::Rejected("blank ticket".into()));
+    }
+    Ok(Credential {
+        param: WsAuthParam::Ticket,
+        value: minted.ticket,
+    })
 }
 
 /// Fetch failures as view copy: a typed 401 owns the re-auth surface.
@@ -734,6 +913,190 @@ fn fetch_error(err: RestError) -> String {
     match err {
         RestError::AuthExpired { .. } => AUTH_STALE_MESSAGE.to_owned(),
         other => format!("Failed to load analytics: {other}"),
+    }
+}
+
+// ── View model (pure, E4.3 bridge input) ─────────────────────────────────────
+
+/// One daily row as the chart renders it (the server's `day` order is kept).
+/// Carried in the bridge's view JSON; cost is the estimated cost in the
+/// server's unit.
+fn daily_rows(usage: &AnalyticsResponse) -> serde_json::Value {
+    serde_json::Value::Array(
+        usage
+            .daily
+            .iter()
+            .map(|d| {
+                json!({
+                    "day": d.day,
+                    "input": d.input_tokens,
+                    "output": d.output_tokens,
+                    "cache_read": d.cache_read_tokens,
+                    "reasoning": d.reasoning_tokens,
+                    "cost": d.estimated_cost,
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Every string the analytics screen shows, derived once per snapshot. The
+/// bridge copies these onto Qt properties; QML renders them as they are.
+/// Missing data and guarded metrics are the em dash ("—"), never a zero.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct AnalyticsView {
+    pub days: i64,
+    /// The usage section is fetching (stale data may still show).
+    pub loading: bool,
+    /// Usage or activation failure copy; empty when healthy.
+    pub error: String,
+    /// The insights header copy (days / sessions / messages).
+    pub insights_days: String,
+    pub insights_sessions: String,
+    pub insights_messages: String,
+    pub insights_error: String,
+    pub total_input: String,
+    pub total_output: String,
+    pub total_cache_read: String,
+    pub total_reasoning: String,
+    pub total_sessions: String,
+    pub total_api_calls: String,
+    pub total_estimated_cost: String,
+    pub total_actual_cost: String,
+    /// Unit normalisation shown beside the totals (E4.2 metrics).
+    pub cost_per_mtok_in: String,
+    pub cost_per_mtok_out: String,
+    pub tokens_per_session: String,
+    pub reasoning_per_session: String,
+    pub cost_per_session: String,
+    pub cache_hit_share: String,
+    pub actual_vs_estimated: String,
+    /// Daily rows (see [`daily_rows`]); `[]` before data.
+    pub daily: serde_json::Value,
+}
+
+/// Build the view for one snapshot. Pure: no Qt, no I/O.
+pub fn view_of(snapshot: &AnalyticsSnapshot) -> AnalyticsView {
+    let usage = snapshot.entry.usage.data();
+    let t = usage.map(|u| u.totals.clone()).unwrap_or_default();
+    let has_usage = usage.is_some();
+    let dash = |v: Option<f64>, decimals: usize| display_or_dash(v, decimals);
+    let whole = |n: i64| {
+        if has_usage {
+            n.to_string()
+        } else {
+            "—".to_owned()
+        }
+    };
+    let (ins_days, ins_sessions, ins_messages, ins_error) = match snapshot.insights.data() {
+        Some(i) => (
+            i.days.to_string(),
+            i.sessions.to_string(),
+            i.messages.to_string(),
+            String::new(),
+        ),
+        None => {
+            let err = match &snapshot.insights {
+                Section::Error { message, .. } => message.clone(),
+                _ => String::new(),
+            };
+            ("—".into(), "—".into(), "—".into(), err)
+        }
+    };
+    let error = if !snapshot.activation_error.is_empty() {
+        snapshot.activation_error.clone()
+    } else {
+        match &snapshot.entry.usage {
+            Section::Error { message, .. } => message.clone(),
+            _ => String::new(),
+        }
+    };
+    AnalyticsView {
+        days: snapshot.days,
+        loading: snapshot.entry.usage.is_loading(),
+        error,
+        insights_days: ins_days,
+        insights_sessions: ins_sessions,
+        insights_messages: ins_messages,
+        insights_error: ins_error,
+        total_input: whole(t.total_input),
+        total_output: whole(t.total_output),
+        total_cache_read: whole(t.total_cache_read),
+        total_reasoning: whole(t.total_reasoning),
+        total_sessions: whole(t.total_sessions),
+        total_api_calls: whole(t.total_api_calls),
+        total_estimated_cost: if has_usage {
+            dash(Some(t.total_estimated_cost), 4)
+        } else {
+            dash(None, 4)
+        },
+        total_actual_cost: if has_usage {
+            dash(Some(t.total_actual_cost), 4)
+        } else {
+            dash(None, 4)
+        },
+        cost_per_mtok_in: dash(cost_per_mtok_in(t.total_estimated_cost, t.total_input), 2),
+        cost_per_mtok_out: dash(cost_per_mtok_out(t.total_estimated_cost, t.total_output), 2),
+        tokens_per_session: dash(
+            tokens_per_session(t.total_input, t.total_output, t.total_sessions),
+            0,
+        ),
+        reasoning_per_session: dash(
+            reasoning_per_session(t.total_reasoning, t.total_sessions),
+            0,
+        ),
+        cost_per_session: dash(
+            cost_per_session(t.total_estimated_cost, t.total_sessions),
+            4,
+        ),
+        cache_hit_share: dash(
+            cache_hit_share(t.total_cache_read, t.total_input).map(|s| s * 100.0),
+            1,
+        ),
+        actual_vs_estimated: dash(
+            actual_vs_estimated(t.total_actual_cost, t.total_estimated_cost),
+            2,
+        ),
+        daily: usage
+            .map(daily_rows)
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
+    }
+}
+
+/// Canned snapshot for `--analyticssmoke` (in-memory, no sockets): one
+/// two-day window with a model row and insights, so every display chain
+/// runs. Values are examples only.
+pub fn fixture_snapshot(days: i64) -> AnalyticsSnapshot {
+    let usage: AnalyticsResponse = serde_json::from_value(json!({
+        "daily": [
+            {"day": "2026-10-13", "input_tokens": 120000, "output_tokens": 30000,
+             "cache_read_tokens": 80000, "reasoning_tokens": 5000,
+             "estimated_cost": 0.5, "actual_cost": 0.4, "sessions": 2, "api_calls": 6},
+            {"day": "2026-10-14", "input_tokens": 60000, "output_tokens": 10000,
+             "cache_read_tokens": 20000, "reasoning_tokens": 0,
+             "estimated_cost": 0.25, "actual_cost": 0.25, "sessions": 1, "api_calls": 3}
+        ],
+        "totals": {
+            "total_input": 180000, "total_output": 40000, "total_cache_read": 100000,
+            "total_reasoning": 5000, "total_estimated_cost": 0.75, "total_actual_cost": 0.65,
+            "total_sessions": 3, "total_api_calls": 9
+        },
+        "period_days": days
+    }))
+    .expect("fixture usage decodes");
+    let insights = InsightsGetResult {
+        days,
+        sessions: 3,
+        messages: 42,
+    };
+    AnalyticsSnapshot {
+        days,
+        entry: WindowEntry {
+            models: Section::Empty,
+            usage: Section::Ready(usage),
+        },
+        insights: Section::Ready(insights),
+        activation_error: String::new(),
     }
 }
 
@@ -1231,5 +1594,236 @@ mod tests {
         let snapshot = wait_snapshot(&rx, |s| !s.activation_error.is_empty(), 5_000);
         assert!(snapshot.activation_error.contains("Connect to a dashboard"));
         assert!(snapshot.entry.models.data().is_none());
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+
+    fn snap(entry: WindowEntry, insights: Section<InsightsGetResult>) -> AnalyticsSnapshot {
+        AnalyticsSnapshot {
+            days: 30,
+            entry,
+            insights,
+            activation_error: String::new(),
+        }
+    }
+
+    #[test]
+    fn fixture_totals_and_normalised_metrics_render_with_units() {
+        let view = view_of(&fixture_snapshot(30));
+        // Totals are the server's totals, unchanged.
+        assert_eq!(view.total_input, "180000");
+        assert_eq!(view.total_output, "40000");
+        assert_eq!(view.total_cache_read, "100000");
+        assert_eq!(view.total_reasoning, "5000");
+        assert_eq!(view.total_sessions, "3");
+        assert_eq!(view.total_api_calls, "9");
+        assert_eq!(view.total_estimated_cost, "0.7500");
+        assert_eq!(view.total_actual_cost, "0.6500");
+        // Normalised: 0.75 / 0.18 Mtok = 4.1666…, 0.75 / 0.04 Mtok = 18.75.
+        assert_eq!(view.cost_per_mtok_in, "4.17");
+        assert_eq!(view.cost_per_mtok_out, "18.75");
+        // (180000 + 40000) / 3 sessions, reasoning kept out of it.
+        assert_eq!(view.tokens_per_session, "73333");
+        assert_eq!(view.reasoning_per_session, "1667");
+        assert_eq!(view.cost_per_session, "0.2500");
+        // 100000 / (180000 + 100000) = 35.7 %.
+        assert_eq!(view.cache_hit_share, "35.7");
+        assert_eq!(view.actual_vs_estimated, "0.87");
+        assert_eq!(
+            (view.insights_days.as_str(), view.insights_sessions.as_str()),
+            ("30", "3")
+        );
+        assert_eq!(view.insights_messages, "42");
+        assert!(view.error.is_empty() && view.insights_error.is_empty());
+        assert!(!view.loading);
+    }
+
+    #[test]
+    fn daily_json_carries_each_series_in_server_order() {
+        let view = view_of(&fixture_snapshot(7));
+        let rows = view.daily.as_array().expect("array");
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["day"], "2026-10-13");
+        assert_eq!(rows[0]["input"], 120000);
+        assert_eq!(rows[0]["output"], 30000);
+        assert_eq!(rows[0]["cache_read"], 80000);
+        assert_eq!(rows[0]["reasoning"], 5000);
+        assert_eq!(rows[0]["cost"], 0.5);
+        assert_eq!(rows[1]["day"], "2026-10-14");
+    }
+
+    #[test]
+    fn empty_snapshot_renders_dashes_never_zeros() {
+        let view = view_of(&snap(WindowEntry::default(), Section::Empty));
+        assert_eq!(view.total_input, "—");
+        assert_eq!(view.total_estimated_cost, "—");
+        assert_eq!(view.cost_per_mtok_in, "—");
+        assert_eq!(view.tokens_per_session, "—");
+        assert_eq!(view.cache_hit_share, "—");
+        assert_eq!(view.insights_sessions, "—");
+        assert_eq!(view.daily, serde_json::json!([]));
+        assert!(view.error.is_empty());
+    }
+
+    #[test]
+    fn zero_sessions_guard_yields_dash_for_per_session_metrics() {
+        let usage = AnalyticsResponse {
+            totals: serde_json::from_value(json!({
+                "total_input": 10, "total_output": 5, "total_estimated_cost": 1.0,
+                "total_sessions": 0
+            }))
+            .expect("totals decode"),
+            ..Default::default()
+        };
+        let view = view_of(&snap(
+            WindowEntry {
+                models: Section::Empty,
+                usage: Section::Ready(usage),
+            },
+            Section::Empty,
+        ));
+        assert_eq!(view.tokens_per_session, "—");
+        assert_eq!(view.cost_per_session, "—");
+        assert_eq!(view.total_sessions, "0");
+    }
+
+    #[test]
+    fn stale_usage_stays_visible_while_loading_and_failure_keeps_copy() {
+        let mut fixture = fixture_snapshot(30);
+        let cached = fixture.entry.usage.data().cloned();
+        fixture.entry.usage = Section::Loading {
+            cached: cached.clone(),
+        };
+        let loading = view_of(&fixture);
+        assert!(loading.loading);
+        assert_eq!(loading.total_input, "180000", "stale totals stay on screen");
+
+        fixture.entry.usage = Section::Error {
+            message: "Failed to load analytics: boom".into(),
+            cached,
+        };
+        let failed = view_of(&fixture);
+        assert_eq!(failed.error, "Failed to load analytics: boom");
+        assert_eq!(failed.total_input, "180000");
+    }
+
+    #[test]
+    fn activation_error_wins_and_insights_failure_only_shows_in_header() {
+        let mut snapshot = fixture_snapshot(90);
+        snapshot.insights = Section::Error {
+            message: "Failed to load insights: timeout".into(),
+            cached: None,
+        };
+        let view = view_of(&snapshot);
+        assert_eq!(view.insights_sessions, "—");
+        assert_eq!(view.insights_error, "Failed to load insights: timeout");
+        assert_eq!(view.total_input, "180000", "usage unaffected by insights");
+
+        snapshot.activation_error = "Connect to a dashboard first (Connect screen).".into();
+        assert_eq!(
+            view_of(&snapshot).error,
+            "Connect to a dashboard first (Connect screen)."
+        );
+    }
+}
+
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+    use hermes_proto::methods::INSIGHTS_GET;
+    use hermes_proto::params::InsightsGetParams;
+
+    /// Live check (E4.3 acceptance): the totals the screen renders equal the
+    /// `api/analytics/usage` response for each window, and the insights header
+    /// equals a live `insights.get`. Needs a running dashboard; never on CI:
+    /// `LIVE_ANALYTICS_URL=http://127.0.0.1:<port> LIVE_ANALYTICS_TOKEN=<tok>
+    /// container/run.sh hostnet cargo test -p hermes-app live_ -- --ignored --nocapture`
+    #[test]
+    #[ignore = "live: needs LIVE_ANALYTICS_URL + LIVE_ANALYTICS_TOKEN (dashboard)"]
+    fn live_totals_and_insights_match_the_dashboard() {
+        let url = std::env::var("LIVE_ANALYTICS_URL").expect("LIVE_ANALYTICS_URL");
+        let token = std::env::var("LIVE_ANALYTICS_TOKEN").expect("LIVE_ANALYTICS_TOKEN");
+        let endpoint = ServerEndpoint::parse(&url).expect("live endpoint");
+        let rt = tokio::runtime::Runtime::new().expect("runtime");
+        let rest = RestClient::builder(endpoint.clone())
+            .auth_mode(AuthMode::Token {
+                token: token.clone(),
+            })
+            .build()
+            .expect("rest client");
+        rt.block_on(async {
+            let ws = WsClient::spawn_boxed(
+                WsConfig::new(endpoint.to_string()),
+                Box::new(CallbackSource::new(move |_generation| {
+                    let token = token.clone();
+                    Box::pin(async move {
+                        Ok(Credential {
+                            param: WsAuthParam::Token,
+                            value: token,
+                        })
+                    })
+                })),
+            );
+            ws.connect();
+            for days in DAY_OPTIONS {
+                let usage = rest
+                    .get_analytics_usage(days, None)
+                    .await
+                    .expect("usage over REST");
+                let insights = ws
+                    .call_typed(
+                        &INSIGHTS_GET,
+                        InsightsGetParams {
+                            days: Some(days),
+                            profile: None,
+                        },
+                    )
+                    .await
+                    .expect("insights.get over WS");
+                let view = view_of(&AnalyticsSnapshot {
+                    days,
+                    entry: WindowEntry {
+                        models: Section::Empty,
+                        usage: Section::Ready(usage.clone()),
+                    },
+                    insights: Section::Ready(insights.clone()),
+                    activation_error: String::new(),
+                });
+                let t = &usage.totals;
+                assert_eq!(view.total_input, t.total_input.to_string());
+                assert_eq!(view.total_output, t.total_output.to_string());
+                assert_eq!(view.total_cache_read, t.total_cache_read.to_string());
+                assert_eq!(view.total_reasoning, t.total_reasoning.to_string());
+                assert_eq!(view.total_sessions, t.total_sessions.to_string());
+                assert_eq!(view.total_api_calls, t.total_api_calls.to_string());
+                assert_eq!(
+                    view.total_estimated_cost,
+                    format!("{:.4}", t.total_estimated_cost)
+                );
+                assert_eq!(view.insights_days, insights.days.to_string());
+                assert_eq!(view.insights_sessions, insights.sessions.to_string());
+                assert_eq!(view.insights_messages, insights.messages.to_string());
+                assert_eq!(view.daily.as_array().map(Vec::len), Some(usage.daily.len()));
+                println!(
+                    "live window={days} daily_rows={} input={} output={} cache_read={} sessions={} \
+                     est_cost={} tok/session={} header=({}d {}s {}m) insights_days={}",
+                    usage.daily.len(),
+                    view.total_input,
+                    view.total_output,
+                    view.total_cache_read,
+                    view.total_sessions,
+                    view.total_estimated_cost,
+                    view.tokens_per_session,
+                    view.insights_days,
+                    view.insights_sessions,
+                    view.insights_messages,
+                    insights.days,
+                );
+            }
+            ws.disconnect(true);
+        });
     }
 }

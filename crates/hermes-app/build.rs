@@ -43,6 +43,9 @@ fn main() {
                 "qml/KanbanSmoke.qml",
                 // Card E2.5 kanban task detail (the drill-in page):
                 "qml/KanbanTaskDetail.qml",
+                // Card E4.3 analytics screen + smoke driver:
+                "qml/AnalyticsScreen.qml",
+                "qml/AnalyticsSmoke.qml",
                 // Card E3.4 settings shell + config section:
                 "qml/settings/SettingsScreen.qml",
                 "qml/settings/config.qml",
@@ -72,6 +75,7 @@ fn main() {
         "src/chat_bridge.rs",
         "src/sessions_bridge.rs",
         "src/logs_bridge.rs",
+        "src/analytics_bridge.rs",
         "src/cron_bridge.rs",
         "src/kanban_bridge.rs",
         "src/settings_bridge.rs",
