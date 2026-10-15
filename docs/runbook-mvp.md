@@ -208,3 +208,46 @@ Results of executing this runbook go into the T11 task comment (text only,
 per PLAN.md "documented runbook … text is enough"), with `:bug:` commits for
 every delta fixed along the way. Screenshots only when a step needs visual
 proof the text can't carry.
+
+---
+
+## E4 analytics integration (card E4.7, 2026-10-15)
+
+Scope: analytics screen (shell, day selector, tools/skills, per-model table) and
+the chat token meter, against an isolated gate-down dashboard on
+`127.0.0.1:9219` (`env -u HERMES_DELEGATED_CHILD_CONTEXT hermes dashboard
+--isolated --port 9219 --host 127.0.0.1 --no-open --skip-build`). Host 9119 was
+not touched. Build: `container/run.sh cargo build -p hermes-app` (fresh).
+
+Headless legs (all run through `container/run.sh`, results in the E4.7 comment):
+
+- Gates: `fmt`, `clippy` (workspace, `-D warnings`), `test` (workspace),
+  `smoke` (fmt, clippy, unit, color guard, selftest, chat, sessions, logs,
+  cron, kanban, settings, analytics smokes), `scripts/smoke-analytics.sh`,
+  `scripts/check-color-literals.sh`. All exit 0.
+- Live analytics: `container/run.sh hostnet env LIVE_ANALYTICS_URL=http://127.0.0.1:9219
+  LIVE_ANALYTICS_TOKEN=<tok> cargo test -p hermes-app --features live-e2e live_
+  -- --ignored --nocapture`. Runs `analytics::live_tests::live_totals_and_insights_match_the_dashboard`
+  (7/30/90 totals vs `api/analytics/usage` and `insights.get` of the same run) and
+  `analytics_models::tests::live_models_table` (rows vs `api/analytics/models`).
+  The token is the SPA session token: `GET /` on the isolated dashboard carries
+  `__HERMES_SESSION_TOKEN__`; extract it into an env var without echoing it.
+- Live usage meter: `container/run.sh hostnet env LIVE_GW_URL=http://127.0.0.1:9219
+  LIVE_GW_AUTH=spa cargo test -p hermes-app --features live-e2e
+  live_e2e_turn_fills_the_usage_meter -- --nocapture`. One real chat turn; the
+  meter rows after the push equal an independent `session.usage` read of the
+  same session.
+
+GUI legs (host Wayland, `hermes-app` copied out of the dev image): launched and
+reached the window, then blocked by a GNOME "Authentication required — keyring
+'Default keyring' is locked" prompt that covers the app. The app does not use
+the keyring (profiles are file-backed, `hermes-store/src/profiles.rs`); the
+prompt belongs to the host session and was not answered. Steps not executed
+headlessly: 7/30/90 click re-fetch count, placeholder-before-usage visual, the
+profile switch from the UI, and the stopped-endpoint banner. Their logic is
+covered by the engine unit tests with a mock dashboard (see E4.7 comment).
+
+Known pre-existing noise (not an E4 regression): `--cronsmoke` prints
+`FAIL watchdog timeout — the cron smoke never finished (step 22)` after
+`40 cron smoke checks, 0 failed`; the smoke verdict is still exit 0. Reported
+in E4.4 and E4.7; not changed here.

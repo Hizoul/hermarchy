@@ -5112,3 +5112,28 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   denominators, sort ties and missing values, sort state transitions); the
   analytics smoke checks the rendered order, the Alt+S/Alt+D route and the
   zero-denominator "—".
+
+## E4 integration pass (E4.7 — live facts, 2026-10-15)
+
+- Isolated dashboard on 127.0.0.1:9219 (gate down, `auth_required: false`)
+  does not write per-request access lines to its log, so request counts (e.g.
+  "one fetch per window switch") cannot be read from the dashboard log. Count
+  them in-process (engine unit tests against a mock dashboard) or through a
+  proxy.
+- The SPA session token is present in the HTML of `GET /` on the isolated
+  dashboard as `__HERMES_SESSION_TOKEN__`. The analytics live tests take it as
+  `LIVE_ANALYTICS_TOKEN`; extract it into the env without echoing it.
+- `cargo test` takes a single name filter. The two ignored analytics live tests
+  run together with `live_ -- --ignored`.
+- Live usage meter (`chat_engine::tests::live_e2e_turn_fills_the_usage_meter`,
+  claude-haiku-5-5): meter rows after one turn equal an independent
+  `session.usage` read of the same session (In 6, Out 81, Calls 2, Cache hit 50%,
+  Context 23.9k / 1M; est. cost and cost/1M show "—", cause not traced).
+- Host desktop: launching `hermes-app` outside the container on the Wayland
+  session raised a GNOME keyring unlock prompt ("Default keyring is locked") over
+  the window. The app itself stores profiles file-backed (no keyring), so the
+  prompt is unrelated to the app. Automation must not answer it.
+- `--cronsmoke` prints `FAIL watchdog timeout — the cron smoke never finished
+  (step 22)` after `40 cron smoke checks, 0 failed`; the process still exits 0.
+  Pre-existing; noted here so the verdict is read from the exit code and the
+  check count.
