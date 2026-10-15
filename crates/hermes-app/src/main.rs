@@ -5,6 +5,10 @@
 //! runs the headless smoke from card T2: offscreen platform plugin, load the
 //! root QML, verify the root object instantiated through the bridge, exit 0.
 
+// The engine has no bridge yet (E4.3 wires it); nothing constructs it in the
+// binary, so the module is dead code until then.
+#[allow(dead_code)]
+mod analytics;
 mod chat;
 mod chat_bridge;
 mod chat_engine;

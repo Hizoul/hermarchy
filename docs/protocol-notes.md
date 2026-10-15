@@ -4970,3 +4970,20 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   keys, the result⇄fixture round-trip, the push payload), `rest_analytics.rs`
   (wiremock: `days`/`profile` query contract, bearer, typed 401), and unit
   golden decodes in `rest/analytics.rs`. All example values only.
+
+## Analytics engine (E4.2 — metrics + window cache, as-built, 2026-10-15)
+
+- Trace: mobile `ui/analytics/AnalyticsViewModel.kt` (models fast, usage slow, prefetch of the other windows, stale-while-revalidate), `data/local/AnalyticsCacheStore.kt` (cache key `"$days:$profile"`), `ui/analytics/AnalyticsScreen.kt:58` (`DAY_OPTIONS` 7/30/90, default 30).
+- Desktop as-built: `crates/hermes-app/src/analytics.rs`. Pure core `AnalyticsCore` (no I/O: hands out `Job`s, takes back `Fetched`); tokio task `AnalyticsEngine` runs them. Not wired to a bridge yet (E4.3); `main.rs` declares the module with `#[allow(dead_code)]` until then.
+- Section state: `Section<T> = Empty | Loading{cached} | Ready(T) | Error{message, cached}`. A refresh keeps the previous data inside `Loading`/`Error`, so a view never blanks while revalidating.
+- Two fetch lanes, one request in flight per lane. Models run on their own lane. A usage fetch for a window waits until that window's models fetch has settled (Ready or Error), so models always render first. A models failure does not block usage.
+- Selecting a window revalidates it and moves its jobs to the front of both lanes. The other two windows are prefetched only while their sections are still `Empty`.
+- Profile scope: `AnalyticsOp::SetProfile` carries the server-side profile name (`None` = default), which is what `?profile=` means on the wire. It is not the local connection-profile id, which only selects the REST client (`Activate`). A scope change clears the whole cache and bumps a generation counter. Results from the old generation are dropped, so a late response cannot repopulate the new scope.
+- Cache: in memory only, no disk cache in E4 (per the card). `cache_key(days, profile)` yields `"30:"` for no profile and `"30:work"` for a named one. Blank or whitespace profile = no profile.
+- Metrics (`analytics.rs`, raw f64, rounding only in `display_or_dash`, which renders `None` as "—"). Every divisor is guarded: zero, negative or non-finite inputs give `None`.
+  - `cost_per_mtok_in` / `cost_per_mtok_out` = cost / (tokens / 1e6)
+  - `cost_per_session` = cost / sessions; `cost_per_api_call` = cost / api_calls
+  - `tokens_per_session` = (input + output) / sessions. Reasoning is excluded here and has its own column, `reasoning_per_session`. Reading of the card's "[+ reasoning, reported separately]": reasoning is not summed into the headline per-session figure.
+  - `cache_hit_share` = cache_read / (input + cache_read)
+  - `actual_vs_estimated` = actual / estimated, only when both are > 0
+- Currency is the server's unit as received (USD in practice). The engine hard-codes no symbol.
