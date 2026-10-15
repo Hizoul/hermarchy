@@ -4855,3 +4855,37 @@ Recorded deltas (not silently dropped):
   reconciled by the orchestrator.
 - **Driver**: `SettingsSmoke.qml` keys steps run after the providers
   flow; the skills card chains after them.
+
+## E3 integration pass (E3.11 — live isolated-dashboard facts, 2026-10-15)
+
+Traced against `hermes dashboard --isolated --port 9219 --host 127.0.0.1`
+(gate down, token mode, `auth_required: false`) plus wire probes of every
+settings REST surface. Desktop clients cited as `crates/hermes-proto/src/rest/*`.
+
+- **Kanban board writes need a clean env.** A dashboard started from a shell
+  that carries `HERMES_DELEGATED_CHILD_CONTEXT` answers `POST
+  api/plugins/kanban/boards` with 500 (`PermissionError: delegate_task child
+  contexts cannot mutate Kanban tasks or boards`, `kanban_db.py:150`). Start the
+  isolated instance with `env -u HERMES_DELEGATED_CHILD_CONTEXT …`. Harness
+  fact, not a desktop bug; the E2.6 leg is green after the restart.
+- **Rescan is GET.** `GET api/dashboard/plugins/rescan` → 200; `POST` → 405
+  (`rest/plugins.rs:398`, client already GETs).
+- **Agent-plugins have no REST list.** `GET api/dashboard/agent-plugins` → 404;
+  the installed list is WS `plugins.manage` only (`plugins.rs`). enable/disable
+  REST (`POST api/dashboard/agent-plugins/{name}/{enable,disable}`) → 200.
+- **Disable is not an exact undo.** A plugin that starts `not enabled` (absent
+  from the enabled set) reads `disabled` after enable→disable: the gateway
+  records the disable in its disabled set. Mobile has the same semantics, so
+  this is recorded, not "fixed". Isolated `chronos` is left `disabled`.
+- **Raw YAML PUT body key is `yaml_text`** (`rest/config.rs` `UpdateRawConfigRequest`),
+  not `yaml`. Same content → 200; invalid YAML → 400 and `GET api/config/raw`
+  keeps the previous text.
+- **Aux reset sentinel**: `POST api/model/set` with `task: "__reset__"` and
+  empty provider/model returns every aux task to `auto` (`model.rs`
+  `AUX_RESET_TASK`); a single-task set to the main model (`anthropic /
+  claude-haiku-5-5` here) → 200 and reads back.
+- **Read-only shapes confirmed live (200)**: `api/config`, `api/config/defaults`,
+  `api/config/schema`, `api/config/raw`, `api/model/{info,options,auxiliary,moa}`,
+  `api/tools/toolsets` (28 rows), `api/skills` (83), `api/skills/hub/{sources,search}`,
+  `api/providers/oauth`, `api/credentials/pool`, `api/env` (names only logged),
+  `api/dashboard/plugins/catalog` (614 entries), `api/profiles{,/active}`.
