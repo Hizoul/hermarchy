@@ -100,6 +100,24 @@ ApplicationWindow {
         check(v.error === "" && v.insights_error === "",
               "no error copy on a healthy fixture")
 
+        // ── tools + skills breakdown (E4.5) ──
+        check(v.usage_loaded === true, "breakdown: usage response is loaded")
+        check(v.tools.length === 2 && v.tools[0].tool === "terminal"
+              && v.tools[0].count === "42" && v.tools[0].share === "60.0%",
+              "breakdown: top tool carries count and the server share")
+        check(v.skill_loads === "6" && v.skill_edits === "3"
+              && v.skill_actions === "9" && v.distinct_skills === "2",
+              "breakdown: skill summary counts")
+        check(v.top_skills.length === 2 && v.top_skills[0].skill === "github-pr-workflow"
+              && v.top_skills[0].views === "4" && v.top_skills[0].manages === "1"
+              && v.top_skills[0].total === "5" && v.top_skills[0].share === "55.6%",
+              "breakdown: top skill view / manage / total and share")
+        check(v.top_skills[0].last_used === "2026-10-14 17:46 UTC",
+              "breakdown: last used is formatted UTC",
+              "got " + v.top_skills[0].last_used)
+        check(v.top_skills[1].last_used === "never",
+              "breakdown: null last_used reads never")
+
         // ── keys: the Alt+1/2/3 registry path into the shell signal ──
         check(shell.navTo(7) && shell.currentScreen === "analytics",
               "nav: Ctrl+8 seat moves the shell to analytics")

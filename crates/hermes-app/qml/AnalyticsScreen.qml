@@ -78,6 +78,38 @@ Item {
         }
     }
 
+    // Section heading (mobile `SectionTitle` pattern).
+    component SectionTitle: Text {
+        color: Theme.colorText
+        font.pixelSize: Theme.fontDefault
+        font.bold: true
+    }
+
+    // One breakdown table row. `cells` are display strings; column 0 takes
+    // the remaining width and elides, the rest are fixed-width and
+    // right-aligned. `header` styles the column titles.
+    component TableRow: RowLayout {
+        required property var cells
+        required property var widths
+        property bool header: false
+        spacing: Theme.spaceSm
+
+        Repeater {
+            model: cells
+            delegate: Text {
+                required property string modelData
+                required property int index
+                Layout.fillWidth: index === 0
+                Layout.preferredWidth: index === 0 ? 0 : widths[index]
+                text: modelData
+                elide: Text.ElideRight
+                horizontalAlignment: index === 0 ? Text.AlignLeft : Text.AlignRight
+                color: header ? Theme.colorTextDim : Theme.colorText
+                font.pixelSize: header ? Theme.fontSmall : Theme.fontDefault
+            }
+        }
+    }
+
     // One day-window chip (mirrors the NavRail button shape).
     component DayChip: Button {
         required property string value
@@ -377,6 +409,98 @@ Item {
                         text: qsTr("Estimated cost per day (server unit)")
                         color: Theme.colorTextDim
                         font.pixelSize: Theme.fontSmall
+                    }
+                }
+            }
+
+            // ── tools + skills breakdown (E4.5) ──
+            // Shares and counts are the server's values, rendered as copy by
+            // the bridge. Empty states need a loaded usage response; before
+            // it lands only the state line above speaks.
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spaceMd
+                Layout.rightMargin: Theme.spaceMd
+                Layout.bottomMargin: Theme.spaceMd
+                implicitHeight: breakdownCol.implicitHeight + 2 * Theme.spaceMd
+                radius: Theme.radiusMd
+                color: Theme.colorSurface
+                border.width: 1
+                border.color: Theme.colorBorder
+
+                ColumnLayout {
+                    id: breakdownCol
+                    anchors.fill: parent
+                    anchors.margins: Theme.spaceMd
+                    spacing: Theme.spaceMd
+
+                    // ── top tools ──
+                    SectionTitle { text: qsTr("Top tools") }
+
+                    TableRow {
+                        visible: root.v.usage_loaded && root.v.tools.length > 0
+                        Layout.fillWidth: true
+                        header: true
+                        widths: [0, 90, 110]
+                        cells: [qsTr("Tool"), qsTr("Calls"), qsTr("Share")]
+                    }
+                    Repeater {
+                        model: root.v.usage_loaded ? root.v.tools : []
+                        delegate: TableRow {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            widths: [0, 90, 110]
+                            cells: [modelData.tool, modelData.count, modelData.share]
+                        }
+                    }
+                    Text {
+                        visible: root.v.usage_loaded && root.v.tools.length === 0
+                        text: qsTr("No tool calls in this window.")
+                        color: Theme.colorTextDim
+                        font.pixelSize: Theme.fontDefault
+                    }
+
+                    // ── skill summary ──
+                    SectionTitle { text: qsTr("Skills") }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: 4
+                        rowSpacing: Theme.spaceMd
+                        columnSpacing: Theme.spaceMd
+
+                        Metric { label: qsTr("Skill loads"); value: root.v.skill_loads }
+                        Metric { label: qsTr("Skill edits"); value: root.v.skill_edits }
+                        Metric { label: qsTr("Skill actions"); value: root.v.skill_actions }
+                        Metric { label: qsTr("Distinct skills used"); value: root.v.distinct_skills }
+                    }
+
+                    // ── top skills: view / manage / total, share, last used ──
+                    SectionTitle { text: qsTr("Top skills") }
+
+                    TableRow {
+                        visible: root.v.usage_loaded && root.v.top_skills.length > 0
+                        Layout.fillWidth: true
+                        header: true
+                        widths: [0, 70, 70, 80, 90, 170]
+                        cells: [qsTr("Skill"), qsTr("Total"), qsTr("Views"), qsTr("Manages"),
+                                qsTr("Share"), qsTr("Last used")]
+                    }
+                    Repeater {
+                        model: root.v.usage_loaded ? root.v.top_skills : []
+                        delegate: TableRow {
+                            required property var modelData
+                            Layout.fillWidth: true
+                            widths: [0, 70, 70, 80, 90, 170]
+                            cells: [modelData.skill, modelData.total, modelData.views,
+                                    modelData.manages, modelData.share, modelData.last_used]
+                        }
+                    }
+                    Text {
+                        visible: root.v.usage_loaded && root.v.top_skills.length === 0
+                        text: qsTr("No skill activity in this window.")
+                        color: Theme.colorTextDim
+                        font.pixelSize: Theme.fontDefault
                     }
                 }
             }

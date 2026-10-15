@@ -940,6 +940,89 @@ fn daily_rows(usage: &AnalyticsResponse) -> serde_json::Value {
     )
 }
 
+/// The server's `percentage` (already 0–100, computed server-side) as display
+/// copy: one decimal place and a `%`. Never recomputed here, so the figure
+/// matches the web dashboard. A non-finite value renders as the em dash.
+pub fn share_copy(percentage: f64) -> String {
+    if percentage.is_finite() {
+        format!("{}%", display_or_dash(Some(percentage), 1))
+    } else {
+        "—".to_owned()
+    }
+}
+
+/// `last_used_at` (epoch seconds, nullable) as display copy. `null`, a
+/// non-finite value and a non-positive value all mean "no recorded use" and
+/// render as "never" — epoch 0 is never shown as a date.
+pub fn last_used_copy(last_used_at: Option<f64>) -> String {
+    match last_used_at {
+        Some(ts) if ts.is_finite() && ts > 0.0 => format_utc_minute(ts),
+        _ => "never".to_owned(),
+    }
+}
+
+/// Format epoch seconds as `YYYY-MM-DD HH:MM UTC` with no timezone database.
+/// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+pub fn format_utc_minute(epoch_secs: f64) -> String {
+    let secs = epoch_secs.floor() as i64;
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        secs_of_day / 3600,
+        (secs_of_day % 3600) / 60
+    )
+}
+
+/// Top-tools rows as the server ranks them (`tools[]`, order kept):
+/// `{tool, count, share}`.
+fn tool_rows(usage: &AnalyticsResponse) -> serde_json::Value {
+    serde_json::Value::Array(
+        usage
+            .tools
+            .iter()
+            .map(|t| {
+                json!({
+                    "tool": t.tool,
+                    "count": t.count.to_string(),
+                    "share": share_copy(t.percentage),
+                })
+            })
+            .collect(),
+    )
+}
+
+/// Top-skills rows (`skills.top_skills[]`, order kept): counts as copy, the
+/// server share, and the last-used copy.
+fn skill_rows(usage: &AnalyticsResponse) -> serde_json::Value {
+    serde_json::Value::Array(
+        usage
+            .skills
+            .top_skills
+            .iter()
+            .map(|s| {
+                json!({
+                    "skill": s.skill,
+                    "total": s.total_count.to_string(),
+                    "views": s.view_count.to_string(),
+                    "manages": s.manage_count.to_string(),
+                    "share": share_copy(s.percentage),
+                    "last_used": last_used_copy(s.last_used_at),
+                })
+            })
+            .collect(),
+    )
+}
+
 /// Every string the analytics screen shows, derived once per snapshot. The
 /// bridge copies these onto Qt properties; QML renders them as they are.
 /// Missing data and guarded metrics are the em dash ("—"), never a zero.
@@ -973,6 +1056,19 @@ pub struct AnalyticsView {
     pub actual_vs_estimated: String,
     /// Daily rows (see [`daily_rows`]); `[]` before data.
     pub daily: serde_json::Value,
+    /// The usage response has landed (E4.5 empty states need this: "no tool
+    /// calls in this window" only after a real, empty response).
+    pub usage_loaded: bool,
+    /// Top tools, server order: `[{tool, count, share}]` (see [`tool_rows`]).
+    pub tools: serde_json::Value,
+    /// Skill summary copy; "—" before data.
+    pub skill_loads: String,
+    pub skill_edits: String,
+    pub skill_actions: String,
+    pub distinct_skills: String,
+    /// Top skills, server order: `[{skill, total, views, manages, share,
+    /// last_used}]` (see [`skill_rows`]).
+    pub top_skills: serde_json::Value,
 }
 
 /// Build the view for one snapshot. Pure: no Qt, no I/O.
@@ -1060,6 +1156,17 @@ pub fn view_of(snapshot: &AnalyticsSnapshot) -> AnalyticsView {
         daily: usage
             .map(daily_rows)
             .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
+        usage_loaded: has_usage,
+        tools: usage
+            .map(tool_rows)
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
+        skill_loads: whole(usage.map_or(0, |u| u.skills.summary.total_skill_loads)),
+        skill_edits: whole(usage.map_or(0, |u| u.skills.summary.total_skill_edits)),
+        skill_actions: whole(usage.map_or(0, |u| u.skills.summary.total_skill_actions)),
+        distinct_skills: whole(usage.map_or(0, |u| u.skills.summary.distinct_skills_used)),
+        top_skills: usage
+            .map(skill_rows)
+            .unwrap_or_else(|| serde_json::Value::Array(Vec::new())),
     }
 }
 
@@ -1081,7 +1188,23 @@ pub fn fixture_snapshot(days: i64) -> AnalyticsSnapshot {
             "total_reasoning": 5000, "total_estimated_cost": 0.75, "total_actual_cost": 0.65,
             "total_sessions": 3, "total_api_calls": 9
         },
-        "period_days": days
+        "period_days": days,
+        "tools": [
+            {"tool": "terminal", "count": 42, "percentage": 60.0},
+            {"tool": "read_file", "count": 28, "percentage": 40.0}
+        ],
+        "skills": {
+            "summary": {
+                "total_skill_loads": 6, "total_skill_edits": 3,
+                "total_skill_actions": 9, "distinct_skills_used": 2
+            },
+            "top_skills": [
+                {"skill": "github-pr-workflow", "view_count": 4, "manage_count": 1,
+                 "total_count": 5, "percentage": 55.6, "last_used_at": 1792000000.5},
+                {"skill": "himalaya", "view_count": 2, "manage_count": 2,
+                 "total_count": 4, "percentage": 44.4, "last_used_at": null}
+            ]
+        }
     }))
     .expect("fixture usage decodes");
     let insights = InsightsGetResult {
@@ -1655,6 +1778,105 @@ mod view_tests {
         assert_eq!(rows[1]["day"], "2026-10-14");
     }
 
+    /// A snapshot whose usage response is `usage`, healthy and ready.
+    fn usage_view(usage: serde_json::Value) -> AnalyticsView {
+        let usage: AnalyticsResponse = serde_json::from_value(usage).expect("usage decodes");
+        view_of(&snap(
+            WindowEntry {
+                models: Section::Empty,
+                usage: Section::Ready(usage),
+            },
+            Section::Empty,
+        ))
+    }
+
+    #[test]
+    fn fixture_tools_and_skills_render_server_values() {
+        let view = view_of(&fixture_snapshot(30));
+        assert!(view.usage_loaded);
+        let tools = view.tools.as_array().expect("tools array");
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[0]["tool"], "terminal");
+        assert_eq!(tools[0]["count"], "42");
+        assert_eq!(tools[0]["share"], "60.0%");
+        assert_eq!(tools[1]["tool"], "read_file");
+        assert_eq!(view.skill_loads, "6");
+        assert_eq!(view.skill_edits, "3");
+        assert_eq!(view.skill_actions, "9");
+        assert_eq!(view.distinct_skills, "2");
+        let skills = view.top_skills.as_array().expect("skills array");
+        assert_eq!(skills.len(), 2);
+        assert_eq!(skills[0]["skill"], "github-pr-workflow");
+        assert_eq!(skills[0]["total"], "5");
+        assert_eq!(skills[0]["views"], "4");
+        assert_eq!(skills[0]["manages"], "1");
+        assert_eq!(skills[0]["share"], "55.6%");
+        assert_eq!(skills[0]["last_used"], "2026-10-14 17:46 UTC");
+        assert_eq!(skills[1]["last_used"], "never");
+    }
+
+    #[test]
+    fn null_or_zero_last_used_is_never_not_epoch() {
+        assert_eq!(last_used_copy(None), "never");
+        assert_eq!(last_used_copy(Some(0.0)), "never");
+        assert_eq!(last_used_copy(Some(f64::NAN)), "never");
+        let view = usage_view(json!({
+            "skills": {"top_skills": [
+                {"skill": "a", "total_count": 1, "percentage": 100.0, "last_used_at": null},
+                {"skill": "b", "total_count": 1, "percentage": 0.0, "last_used_at": 0.0}
+            ]}
+        }));
+        let skills = view.top_skills.as_array().expect("array");
+        assert_eq!(skills[0]["last_used"], "never");
+        assert_eq!(skills[1]["last_used"], "never");
+        assert!(!view.top_skills.to_string().contains("1970"));
+    }
+
+    #[test]
+    fn last_used_formats_utc_minute_without_timezone_database() {
+        assert_eq!(format_utc_minute(0.0), "1970-01-01 00:00 UTC");
+        assert_eq!(format_utc_minute(1_700_000_000.0), "2023-11-14 22:13 UTC");
+        // Leap day: 2024-02-29 00:00 UTC.
+        assert_eq!(format_utc_minute(1_709_164_800.0), "2024-02-29 00:00 UTC");
+        assert_eq!(
+            last_used_copy(Some(1_700_000_000.9)),
+            "2023-11-14 22:13 UTC"
+        );
+    }
+
+    #[test]
+    fn share_is_server_percentage_passthrough_one_decimal() {
+        assert_eq!(share_copy(55.555), "55.6%");
+        assert_eq!(share_copy(40.0), "40.0%");
+        assert_eq!(share_copy(0.0), "0.0%");
+        assert_eq!(share_copy(f64::INFINITY), "—");
+    }
+
+    #[test]
+    fn rows_keep_server_order_and_empty_usage_is_loaded_not_dashed() {
+        let view = usage_view(json!({"tools": [
+            {"tool": "z_last_alpha", "count": 1, "percentage": 1.0},
+            {"tool": "a_first_alpha", "count": 9, "percentage": 9.0}
+        ]}));
+        let tools = view.tools.as_array().expect("array");
+        assert_eq!(tools[0]["tool"], "z_last_alpha");
+        assert_eq!(tools[1]["tool"], "a_first_alpha");
+        // Loaded but no skill activity: real zeros, not the no-data dash.
+        assert!(view.usage_loaded);
+        assert_eq!(view.skill_loads, "0");
+        assert!(view.top_skills.as_array().expect("array").is_empty());
+    }
+
+    #[test]
+    fn no_usage_yields_no_rows_and_dashed_skill_summary() {
+        let view = view_of(&snap(WindowEntry::default(), Section::Empty));
+        assert!(!view.usage_loaded);
+        assert!(view.tools.as_array().expect("array").is_empty());
+        assert!(view.top_skills.as_array().expect("array").is_empty());
+        assert_eq!(view.skill_loads, "—");
+        assert_eq!(view.distinct_skills, "—");
+    }
+
     #[test]
     fn empty_snapshot_renders_dashes_never_zeros() {
         let view = view_of(&snap(WindowEntry::default(), Section::Empty));
@@ -1807,6 +2029,39 @@ mod live_tests {
                 assert_eq!(view.insights_sessions, insights.sessions.to_string());
                 assert_eq!(view.insights_messages, insights.messages.to_string());
                 assert_eq!(view.daily.as_array().map(Vec::len), Some(usage.daily.len()));
+                // E4.5: the top tool and top skill, and the skill summary,
+                // must equal the same window's usage response.
+                let tools = view.tools.as_array().expect("tools array");
+                assert_eq!(tools.len(), usage.tools.len());
+                if let (Some(top), Some(row)) = (usage.tools.first(), tools.first()) {
+                    assert_eq!(row["tool"], top.tool);
+                    assert_eq!(row["count"], top.count.to_string());
+                    assert_eq!(row["share"], share_copy(top.percentage));
+                }
+                let skills = view.top_skills.as_array().expect("skills array");
+                assert_eq!(skills.len(), usage.skills.top_skills.len());
+                if let (Some(top), Some(row)) = (usage.skills.top_skills.first(), skills.first()) {
+                    assert_eq!(row["skill"], top.skill);
+                    assert_eq!(row["total"], top.total_count.to_string());
+                    assert_eq!(row["views"], top.view_count.to_string());
+                    assert_eq!(row["manages"], top.manage_count.to_string());
+                    assert_eq!(row["share"], share_copy(top.percentage));
+                    assert_eq!(row["last_used"], last_used_copy(top.last_used_at));
+                }
+                assert_eq!(
+                    view.skill_loads,
+                    usage.skills.summary.total_skill_loads.to_string()
+                );
+                println!(
+                    "live window={days} top_tool={:?} top_skill={:?} skill_loads={}",
+                    usage.tools.first().map(|t| (&t.tool, t.count)),
+                    usage
+                        .skills
+                        .top_skills
+                        .first()
+                        .map(|s| (&s.skill, s.total_count)),
+                    view.skill_loads,
+                );
                 println!(
                     "live window={days} daily_rows={} input={} output={} cache_read={} sessions={} \
                      est_cost={} tok/session={} header=({}d {}s {}m) insights_days={}",

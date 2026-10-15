@@ -5051,3 +5051,31 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   the dashboard is in use, which is why the check compares within one run.
   Test: `analytics::live_tests::live_totals_and_insights_match_the_dashboard`
   (ignored; needs the env).
+
+## Analytics tools + skills breakdown (E4.5 — as-built, 2026-10-15)
+
+- Source: `api/analytics/usage` (E4.1 typed surface); no second request. The
+  bridge renders `tools[]` and `skills.{summary,top_skills}` from the response
+  the engine already holds.
+- Mobile trace: `ui/analytics/AnalyticsScreen.kt:535` `SkillRow` and `:572`
+  `ToolRow` (name + "N calls • P% of total" / "N uses • P% of total"); models in
+  `data/model/AnalyticsResponses.kt` (`AnalyticsSkills`, `AnalyticsSkillEntry`,
+  `AnalyticsSkillsSummary`). Mobile's `SectionTitle` is private to each screen,
+  so desktop defines a local `SectionTitle` in `AnalyticsScreen.qml`.
+- `percentage` is 0–100 and server-computed (mobile renders `.toInt()` + "%").
+  Desktop shows the server value to one decimal with `%` (`analytics::share_copy`)
+  and never recomputes it, so the figure matches the web dashboard.
+- `last_used_at` is nullable epoch seconds. `null`, non-finite and non-positive
+  values all render "never" (`analytics::last_used_copy`); epoch 0 is never shown
+  as a date. A real value renders `YYYY-MM-DD HH:MM UTC`
+  (`analytics::format_utc_minute`; UTC, because there is no timezone database).
+  Mobile shows neither the view/manage split nor `last_used_at`; desktop adds both.
+- Summary: loads = `total_skill_loads`, edits = `total_skill_edits`, actions =
+  `total_skill_actions`, distinct = `distinct_skills_used`. All server values.
+- Empty vs error: "No tool calls in this window." and "No skill activity in this
+  window." show only after a usage response has loaded with zero rows. Usage
+  failure copy stays on the state line; before any data the sections stay blank.
+- Tests: `analytics` unit tests (fixture rows, null/zero `last_used`, UTC
+  formatting, share passthrough, server order, unloaded vs loaded); smoke
+  `--analyticssmoke` checks the same fields on the rendered page; the live test
+  compares the top tool, top skill and skill loads with the same window's usage.
