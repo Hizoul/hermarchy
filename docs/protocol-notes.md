@@ -4797,3 +4797,30 @@ Recorded deltas (not silently dropped):
   reopen). Save replaces the draft with the PUT response (mobile parity).
 - Fixture writes are recorded (`lastWriteCall`) and never persisted (canned, no sockets).
 - Card paths: the three dialog/summary files live under `ui/model/components/`.
+
+### E3.5 implementation deltas (landed, 2026-10-15)
+
+- **Engine barrier**: every engine op answers with exactly one snapshot,
+  including a rejected no-op (confirm without an open gate). The bridge and
+  the smoke both wait on those snapshots instead of timing guesses.
+- **`last_call` records wire WRITES only** (`PUT api/env`, `DELETE api/env`,
+  `POST api/env/reveal`, `POST api/gateway/restart`); the post-write
+  `GET api/env` re-list does not overwrite it, so the smoke can assert the
+  write that caused the re-list.
+- **Confirm gates are engine-owned**: `RequestDelete`/`DismissDelete`/
+  `ConfirmDelete` and `RequestRestart`/`DismissRestart`/`ConfirmRestart`.
+  Confirm without an open gate is a no-op (no DELETE, no POST).
+- **Popups bind `visible`**, not `open` (QML `Popup` exposes no writable
+  `open`; the `visible` binding stays intact because closes go through the
+  buttons only, `closePolicy: NoAutoClose`).
+- **Category selection** `activeCategory == ""` = All; a chip whose category
+  disappeared after a delete falls back to All. Chip counts are unfiltered
+  (mobile parity); group headers appear only under All with more than one
+  category in the filtered view.
+- **Registry order**: keys is the LAST seat (`config, providers, keys` in
+  the current tree, the locked order from E3 decomposition). Note: the
+  providers card's comment in `settings_sections.rs` says E3.5–E3.7 insert
+  BEFORE providers; that contradicts the locked order and should be
+  reconciled by the orchestrator.
+- **Driver**: `SettingsSmoke.qml` keys steps run after the providers
+  flow; the skills card chains after them.
