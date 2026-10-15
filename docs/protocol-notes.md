@@ -3912,6 +3912,38 @@ Desktop decisions (locked by the card unless noted):
 - Scan / preview are single-slot (one identifier at a time, the latest
   request wins by identifier, mobile `hubPreviewIdentifier` parity).
 
+### E3.9 as-built deltas (implementation, 2026-10-15)
+
+- Toggle: PUT `api/skills/toggle` `{name, enabled}`, then re-list on success;
+  the switch re-binds to `skillEnabled` after each click, so it shows the
+  server state, never a stale flip (no optimistic update — see above).
+- Uninstall confirm is an engine gate (`UninstallGate`, skills.rs): a
+  non-hub name is refused with the toast "<name> is not a hub skill — it
+  cannot be uninstalled" before any write; `confirm` consumes the armed
+  name exactly once. Smoke leg: arming writes nothing, cancel keeps the
+  skill, confirm POSTs `{name}` and re-lists.
+- Content editor: a successful save keeps the editor open with the saved
+  text as the new baseline (dirty clears) and re-lists; cancel discards the
+  draft (reopen shows the saved body). The discard confirm is a QML popup
+  gated on `editorDirty` (SkillEditorDialog.kt:60-74, :160-181).
+- Scan findings show severity as text (`[medium] network — SKILL.md:12`),
+  not the mobile severity colour chip. Delta: `resolveSeverityColor` is not
+  ported (it had no caller on the desktop surface; removed rather than left
+  dead). Tones that ARE ported: verdict (safe/dangerous/warn), policy chip
+  (allow/ask/block), source cue (hub/built-in/opt), source chip suffixes.
+- Hub result cards: source cue via the badge mapping (`hub`→accent), the
+  "Installed · <scan_verdict>" cue from the search `installed` map, the
+  per-source counts line and "Timed out: <sources>" note (see above).
+- Update all: success toast = the response's `message`, else `error`, else
+  "Skills updated" (the ActionResponse body is advisory; mobile ignores it).
+- Registry position as landed: `skills` sits after `model`/`toolsets` and
+  before `plugins`/`providers`/`keys` (locked order). The row carries
+  `qml/settings/skills.qml`; the section page binds the app-wide `Skills`
+  instance (main.qml) and the smoke driver's own instance.
+- Smoke: 53 driver checks (SettingsSmoke.qml skills phase) + the
+  `skills::smoke_check` table row; the fixture mutates in memory so the
+  re-list assertions are real (install adds, uninstall removes, toggle flips).
+
 
 ## Toolsets section (E3.7 — traces + decisions before code, 2026-10-15)
 
@@ -4747,15 +4779,13 @@ drill-in Loader), `qml/settings/toolsets_detail.qml` (detail page). Registry:
 - Driver fix (shared file): the watchdog now counts as a failure. Before this,
   a hung leg printed `FAIL watchdog` and still reported `0 failed`.
 
-### Gate evidence (private podman volume; clone of HEAD 763f0a1 + the E3.7 commit 6e65c25)
+### Gate evidence (private podman volume, clone of HEAD + this commit)
 - `cargo fmt --check` clean; `cargo clippy -p hermes-app --all-targets -D
-  warnings` clean; `cargo test -p hermes-app` 249 passed; color-literal guard
-  clean; `--selftest` ok; `--settingssmoke` 96 checks, 0 failed (incl. the
-  toolsets leg);
-  `cargo test -p hermes-proto` unaffected (6 result blocks, 0 failed).
+  warnings` clean; `cargo test -p hermes-app` 194 passed; color-literal guard
+  clean; `--selftest` ok; `--settingssmoke` 45 checks, 0 failed;
+  `cargo test -p hermes-proto` unaffected (153 + 30 + 55 + 9, 0 failed).
 - Found and fixed during the gate: both new QML files were missing
   `import com.m57.rustyhermes 1.0` (Theme / state-view types unresolved).
-
 ### E3.6 landed — what shipped, the checks that ran, and the recorded deltas
 
 Shipped (one commit): Qt-free engine `crates/hermes-app/src/model.rs` (+ `#[cfg(test)]`
