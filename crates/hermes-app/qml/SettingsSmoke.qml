@@ -47,6 +47,11 @@ ApplicationWindow {
         id: providers
     }
 
+    // Card E3.5 keys bridge (the page's `envKeys` resolves to this one).
+    EnvKeys {
+        id: envKeys
+    }
+
     ModelSettings {
         id: modelSettings
     }
@@ -66,6 +71,7 @@ ApplicationWindow {
         report.push("settingssmoke: shell registry + config + providers fixtures, in-memory")
         config.startConfigFixture()
         providers.startProvidersFixture()
+        envKeys.startKeysFixture()
         modelSettings.startModelFixture()
         // The fixtures are armed BEFORE the page instantiates: the page's
         // activate/refresh then run against the fixtures (LogsSmoke parity).
@@ -94,6 +100,7 @@ ApplicationWindow {
             config.pumpConfig()
             modelSettings.pumpModelSettings()
             providers.pumpProviders()
+            envKeys.pumpKeys()
             root.advance()
         }
     }
@@ -102,12 +109,13 @@ ApplicationWindow {
         switch (root.step) {
         case -1: {
             // The shell registry: config, plugins, then providers.
-            check(settings.sectionIds.length === 4
+            check(settings.sectionIds.length === 5
                   && settings.sectionIds[0] === "config"
                   && settings.sectionIds[1] === "model"
                   && settings.sectionIds[2] === "plugins"
-                  && settings.sectionIds[3] === "providers",
-                  "section registry carries config, model, plugins, providers in order",
+                  && settings.sectionIds[3] === "providers"
+                  && settings.sectionIds[4] === "keys",
+                  "section registry carries config, model, plugins, providers, keys in order",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
@@ -476,6 +484,88 @@ ApplicationWindow {
             check(modelSettings.lastWriteCall === "PUT api/profiles/default/model",
                   "a draft edit never writes", modelSettings.lastWriteCall)
             root.step = 32
+            settings.setActiveSection("keys")
+            return
+        }
+        case 32: {
+            // Keys section: wait for the page to load its fixture list, then
+            // check the registry switch and the rendered list through the
+            // REAL page + bridge.
+            if (settings.activeSection !== "keys" || envKeys.refreshSeq < 1 || envKeys.rowKeys.length === 0)
+                return
+            check(settings.sectionPage.indexOf("qml/settings/keys.qml") !== -1,
+                  "the keys section resolves through the registry",
+                  settings.sectionPage)
+            check(envKeys.categories.join(",") === "LLM Providers,Tool API Keys,Messaging Platforms,Agent Settings,Other",
+                  "keys categories: known order then Other",
+                  envKeys.categories.join(","))
+            check(envKeys.totalCount === 6 && envKeys.rowKeys[0] === "ANTHROPIC_API_KEY"
+                  && envKeys.rowHeaders[0] === "LLM Providers (2)",
+                  "keys rows: grouped under counted headers",
+                  envKeys.rowKeys.join(","))
+            check(envKeys.rowValues[0] === "Not configured" && envKeys.rowStatus[0] === "Not Set",
+                  "an unset key shows the Not configured cue", envKeys.rowValues[0])
+            check(envKeys.rowRevealed.join(",").indexOf("true") === -1,
+                  "keys start masked (no row revealed)", envKeys.rowRevealed.join(","))
+            envKeys.reveal("OPENROUTER_API_KEY")
+            root.step = 33
+            return
+        }
+        case 33: {
+            if (envKeys.lastCall !== "POST api/env/reveal")
+                return
+            check(envKeys.lastCall === "POST api/env/reveal",
+                  "reveal POSTs the exact api/env/reveal path", envKeys.lastCall)
+            check(envKeys.rowRevealed[1] === "true"
+                  && envKeys.rowValues[1] === "fixture-value-OPENROUTER_API_KEY",
+                  "reveal shows the live value in its row", envKeys.rowValues[1])
+            envKeys.requestDelete("FIRECRAWL_API_KEY")
+            root.step = 34
+            return
+        }
+        case 34: {
+            if (envKeys.deleteTarget !== "FIRECRAWL_API_KEY")
+                return
+            check(envKeys.lastCall === "POST api/env/reveal",
+                  "opening the delete confirm sends no DELETE", envKeys.lastCall)
+            envKeys.dismissDelete()
+            root.step = 35
+            return
+        }
+        case 35: {
+            if (envKeys.deleteTarget !== "")
+                return
+            check(envKeys.lastCall === "POST api/env/reveal",
+                  "cancelling the delete confirm sends no DELETE", envKeys.lastCall)
+            envKeys.requestDelete("FIRECRAWL_API_KEY")
+            root.step = 36
+            return
+        }
+        case 36: {
+            if (envKeys.deleteTarget !== "FIRECRAWL_API_KEY")
+                return
+            envKeys.confirmDelete()
+            root.step = 37
+            return
+        }
+        case 37: {
+            if (envKeys.totalCount !== 5 || envKeys.loading)
+                return
+            check(envKeys.lastCall === "DELETE api/env" && envKeys.keysChanged,
+                  "confirmed delete DELETEs api/env and raises the restart prompt",
+                  envKeys.lastCall)
+            check(envKeys.toast === "Key deleted successfully",
+                  "the delete toast confirms", envKeys.toast)
+            settings.setActiveSection("config")
+            root.step = 38
+            return
+        }
+        case 38: {
+            if (settings.activeSection !== "config")
+                return
+            check(settings.sectionPage.indexOf("qml/settings/config.qml") !== -1,
+                  "switching back resolves the config page", settings.sectionPage)
+            root.step = 39
             root.finish()
             return
         }

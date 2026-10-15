@@ -31,7 +31,7 @@ pub struct Section {
 /// `plugins` (the locked order config, model, toolsets, skills, plugins,
 /// providers, keys — the other section rows land with their own cards and
 /// slot in before `plugins` / after it as the order dictates).
-pub const SETTINGS_SECTIONS: [Section; 4] = [
+pub const SETTINGS_SECTIONS: [Section; 5] = [
     Section {
         id: "config",
         label: "Config",
@@ -52,6 +52,11 @@ pub const SETTINGS_SECTIONS: [Section; 4] = [
         id: "providers",
         label: "Providers",
         qml_path: "qml/settings/providers.qml",
+    },
+    Section {
+        id: "keys",
+        label: "Keys",
+        qml_path: "qml/settings/keys.qml",
     },
 ];
 
@@ -104,7 +109,7 @@ mod tests {
             section_by_id("plugins").map(|s| s.qml_path),
             Some("qml/settings/plugins.qml")
         );
-        assert_eq!(sections().len(), 4);
+        assert_eq!(sections().len(), 5);
     }
 
     #[test]

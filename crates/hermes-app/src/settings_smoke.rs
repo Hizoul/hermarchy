@@ -12,6 +12,7 @@
 //! section switch through the registry).
 
 use crate::config;
+use crate::keys;
 use crate::model;
 use crate::plugins;
 use crate::providers;
@@ -39,6 +40,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "providers section: exact REST paths, poll terminal, pool wire key",
         run: providers::smoke_check,
+    },
+    SmokeCheck {
+        name: "keys section: exact env REST bodies + confirm gates + reveal/restart",
+        run: keys::smoke_check,
     },
 ];
 
@@ -77,7 +82,10 @@ mod tests {
         // the registry's one row must resolve through the SAME lookup the
         // bridge uses.
         use crate::settings_sections;
-        assert_eq!(settings_sections::sections().len(), 4);
+        assert_eq!(
+            settings_sections::sections().last().map(|s| s.id),
+            Some("keys")
+        );
         assert_eq!(settings_sections::default_section_id(), "config");
         assert_eq!(
             settings_sections::section_by_id("model").map(|s| s.qml_path),

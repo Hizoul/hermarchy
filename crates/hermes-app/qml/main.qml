@@ -91,6 +91,13 @@ ApplicationWindow {
         id: providers
     }
 
+    // Card E3.5 keys bridge: ONE instance for the whole app (chat parity);
+    // the settings/keys.qml page binds to it. `EnvKeys` (not `Keys`, which
+    // collides with QtQuick's Keys attached property).
+    EnvKeys {
+        id: envKeys
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -109,6 +116,7 @@ ApplicationWindow {
             modelSettings.pumpModelSettings()
             plugins.pumpPlugins()
             providers.pumpProviders()
+            envKeys.pumpKeys()
         }
     }
 
