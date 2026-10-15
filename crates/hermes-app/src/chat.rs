@@ -21,10 +21,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_proto::jsonrpc2::EventEnvelope;
-use hermes_proto::params::ProcessEntry;
+use hermes_proto::params::{ProcessEntry, SessionUsageResult};
 use hermes_proto::ws::{CredentialSource, WsConfig};
 use hermes_store::{Message, Provenance, Role, SessionRecord, Store, ToolStatus};
 use serde_json::{Value, json};
+
+use crate::usage::{UsageMeter, UsageSnapshot};
 
 // ── Transcript row view (bridge-mirroring types) ────────────────────────────
 
@@ -354,6 +356,11 @@ pub enum GatewayEvent {
     /// the engine reacts with a processes-panel re-list (E1.3 event-driven
     /// trigger, protocol-notes).
     BackgroundComplete,
+    /// `session.usage` push (E4.6): a mid-turn cumulative tick. Merged into
+    /// the meter snapshot; never a transcript row.
+    SessionUsage {
+        usage: Box<SessionUsageResult>,
+    },
 }
 
 /// A (replayed or live) event with its seq — the watermark input of
@@ -422,6 +429,17 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
             title: payload_str(payload, "title")?,
         }),
         "background.complete" => Some(GatewayEvent::BackgroundComplete),
+        // Nested `{usage:{…}}` (fixture push shape) or a direct snapshot —
+        // mobile `parseUsageSnapshot` accepts both. A payload that does not
+        // decode is ignored (the meter keeps its last values).
+        "session.usage" => {
+            let raw = payload.and_then(|p| p.get("usage")).or(payload)?.clone();
+            serde_json::from_value::<SessionUsageResult>(raw)
+                .ok()
+                .map(|usage| GatewayEvent::SessionUsage {
+                    usage: Box::new(usage),
+                })
+        }
         _ => None,
     }
 }
@@ -552,6 +570,8 @@ pub struct ChatSnapshot {
     pub processes: Vec<ProcessView>,
     /// `processes` rows still `running` (Stop-all enablement).
     pub proc_running_count: usize,
+    // ── token meter (E4.6): the header strip's OWN pre-formatted rows ──
+    pub usage: UsageMeter,
 }
 
 impl ChatSnapshot {
@@ -599,6 +619,14 @@ pub enum ChatOp {
     /// turn through the composer-Stop path AND kill every background
     /// process with the global `process.stop {}` (session_id omitted).
     StopAllProcesses,
+    /// Result of a `session.usage` request (E4.6), posted back by the spawned
+    /// fetch task. `usage` is None on any failure (RPC error, timeout,
+    /// decode). `runtime_id` is the binding the request was made for: a
+    /// result for a binding that has since changed is dropped.
+    UsageFetched {
+        runtime_id: String,
+        usage: Option<Box<SessionUsageResult>>,
+    },
 }
 
 // ── Reducer state ───────────────────────────────────────────────────────────
@@ -658,9 +686,23 @@ pub struct EngineState {
     /// Process-lifetime seq watermark per STORED session id (replay input).
     pub seen_seqs: HashMap<String, i64>,
     pub epoch: Option<String>,
+    /// E4.6 meter: the merged cumulative snapshot for the bound session
+    /// (None until the first successful `session.usage`).
+    pub usage: Option<UsageSnapshot>,
+    /// E4.6: the last `session.usage` request failed and no push has landed
+    /// since. Meter-local only — never the transcript error surface.
+    pub usage_unavailable: bool,
 }
 
 impl EngineState {
+    /// Merge a `session.usage` snapshot (request result or push) into the
+    /// meter. Any successful snapshot clears the unavailable flag.
+    pub fn apply_usage(&mut self, incoming: SessionUsageResult) {
+        let merged = UsageSnapshot(incoming).merge_with(self.usage.as_ref());
+        self.usage = Some(merged);
+        self.usage_unavailable = false;
+    }
+
     /// Session filter (mobile isCurrentSession): blank envelope session ids
     /// pass; events bound to the current runtime pass; anything bound to a
     /// session the app is not showing drops (including while nothing is
@@ -1097,6 +1139,8 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
         // ENGINE (apply_gateway_event intercept); the reducer only needs the
         // variant to exist for the match to stay exhaustive.
         GatewayEvent::BackgroundComplete => {}
+        // Non-transcript (E4.6): the meter merges the push; no row, no write.
+        GatewayEvent::SessionUsage { usage } => state.apply_usage(usage.as_ref().clone()),
     }
 }
 
@@ -1662,6 +1706,101 @@ mod tests {
         assert!(state.accepts(None));
         assert!(state.accepts(Some("")));
         assert!(!state.accepts(Some("rt-2")));
+    }
+
+    // ── token meter (E4.6): session.usage push → merged snapshot ─────────
+
+    fn usage_envelope(payload: Value) -> EventEnvelope {
+        EventEnvelope {
+            event_type: Some("session.usage".to_owned()),
+            session_id: Some("rt-1".to_owned()),
+            seq: None,
+            payload: Some(payload),
+        }
+    }
+
+    #[test]
+    fn session_usage_push_parses_nested_and_direct_shapes() {
+        let nested = parse_gateway_event(&usage_envelope(
+            json!({"usage": {"input": 10, "compressions": 1}}),
+        ));
+        assert!(matches!(
+            nested,
+            Some(GatewayEvent::SessionUsage { ref usage }) if usage.input == Some(10)
+        ));
+        let direct = parse_gateway_event(&usage_envelope(json!({"output": 7})));
+        assert!(matches!(
+            direct,
+            Some(GatewayEvent::SessionUsage { ref usage }) if usage.output == Some(7)
+        ));
+    }
+
+    #[test]
+    fn session_usage_push_that_does_not_decode_is_ignored() {
+        // A wrongly typed member fails the typed decode: no event, no meter
+        // change (the last good values stay).
+        let bad = parse_gateway_event(&usage_envelope(json!({"usage": {"input": "lots"}})));
+        assert!(bad.is_none());
+    }
+
+    #[test]
+    fn partial_pushes_merge_and_keep_omitted_values() {
+        let mut state = EngineState::default();
+        reducer_event(
+            &mut state,
+            GatewayEvent::SessionUsage {
+                usage: Box::new(SessionUsageResult {
+                    model: Some("m".to_owned()),
+                    input: Some(100),
+                    compressions: Some(1),
+                    ..SessionUsageResult::default()
+                }),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::SessionUsage {
+                usage: Box::new(SessionUsageResult {
+                    input: Some(180),
+                    ..SessionUsageResult::default()
+                }),
+            },
+        );
+        let merged = state.usage.as_ref().expect("usage merged").0.clone();
+        assert_eq!(merged.input, Some(180), "latest tick wins");
+        assert_eq!(merged.model.as_deref(), Some("m"), "omitted model kept");
+        assert_eq!(merged.compressions, Some(1), "omitted compressions kept");
+    }
+
+    #[test]
+    fn usage_push_never_writes_a_transcript_row() {
+        let mut state = EngineState::default();
+        let writes = reducer_event(
+            &mut state,
+            GatewayEvent::SessionUsage {
+                usage: Box::new(SessionUsageResult {
+                    input: Some(5),
+                    ..SessionUsageResult::default()
+                }),
+            },
+        );
+        assert!(writes.is_empty());
+        assert!(state.rows.is_empty());
+        assert!(!state.usage_unavailable);
+    }
+
+    #[test]
+    fn a_successful_push_clears_the_meter_failure_flag() {
+        let mut state = EngineState {
+            usage_unavailable: true,
+            ..EngineState::default()
+        };
+        state.apply_usage(SessionUsageResult {
+            calls: Some(1),
+            ..SessionUsageResult::default()
+        });
+        assert!(!state.usage_unavailable);
+        assert_eq!(state.usage.as_ref().and_then(|u| u.0.calls), Some(1));
     }
 
     // ── canonical history ────────────────────────────────────────────────

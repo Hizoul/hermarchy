@@ -121,6 +121,33 @@ Item {
             font.pixelSize: Theme.fontSmall
         }
 
+        // ── token meter (E4.6): read-only strip fed by session.usage. A
+        // failed usage read shows its own note here and nothing elsewhere.
+        Flow {
+            id: usageStrip
+            visible: chat.usageLabels.length > 0 || chat.usageUnavailable
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            spacing: Theme.spaceSm
+
+            Repeater {
+                model: chat.usageLabels.length
+                delegate: Label {
+                    required property int index
+                    text: chat.usageLabels[index] + ": " + chat.usageValues[index]
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                }
+            }
+            Label {
+                visible: chat.usageUnavailable
+                text: qsTr("usage unavailable")
+                color: Theme.colorWarning
+                font.pixelSize: Theme.fontSmall
+            }
+        }
+
         // ── transcript: Repeater over the parallel row arrays ──
         Flickable {
             id: transcriptFlickable

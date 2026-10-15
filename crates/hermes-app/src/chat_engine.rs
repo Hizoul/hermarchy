@@ -30,11 +30,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use hermes_proto::jsonrpc2::EventEnvelope;
-use hermes_proto::methods::{PROCESS_KILL, PROCESS_LIST, PROCESS_STOP};
+use hermes_proto::methods::{PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, SESSION_USAGE};
 use hermes_proto::params::{
     DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams, ProcessKillResult, ProcessListParams,
     ProcessListResult, ProcessStopResult, SessionCorrectionParams, SessionCreateParams,
-    SessionInterruptParams, SessionResumeParams,
+    SessionInterruptParams, SessionResumeParams, SessionUsageParams, SessionUsageResult,
 };
 use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
@@ -71,9 +71,32 @@ const PROCESS_CALL_TIMEOUT: Duration = SUBMIT_TIMEOUT;
 /// default is REQUEST_TIMEOUT_MS = 120 s (it may stop many processes
 /// server-side).
 const PROCESS_STOP_TIMEOUT: Duration = Duration::from_secs(120);
+/// E4.6 `session.usage` read timeout — a meter read, not a turn submit.
+const USAGE_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 
 const FX_STORED_ID: &str = "fx-stored";
 const FX_RUNTIME_ID: &str = "fx-runtime";
+
+/// Canned `session.usage` for the --chatsmoke gateway (E4.6): the meter shows
+/// real-shaped numbers without a live dashboard.
+fn fixture_usage() -> SessionUsageResult {
+    SessionUsageResult {
+        model: Some("fixture-model".to_owned()),
+        input: Some(1_200),
+        output: Some(340),
+        calls: Some(2),
+        compressions: Some(0),
+        context_used: Some(4_800),
+        context_max: Some(200_000),
+        context_percent: Some(2),
+        cache_hit_pct: Some(35),
+        avg_latency_s: Some(1.2),
+        avg_tps: Some(9.5),
+        cost_usd: Some(0.0042),
+        cost_status: Some("estimated".to_owned()),
+        ..SessionUsageResult::default()
+    }
+}
 
 /// The fixture wire log (fixture mode ONLY): one pre-formatted
 /// `<method> <compact params json>` line per process op the fixture path
@@ -591,6 +614,7 @@ impl EngineTask {
             sessions: self.sessions.clone(),
             processes: self.processes.clone(),
             proc_running_count: core::running_process_count(&self.processes),
+            usage: crate::usage::meter(self.state.usage.as_ref(), self.state.usage_unavailable),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -642,7 +666,56 @@ impl EngineTask {
             ChatOp::RefreshProcesses => self.op_refresh_processes().await,
             ChatOp::KillProcess { process_id } => self.op_kill_process(process_id).await,
             ChatOp::StopAllProcesses => self.op_stop_all().await,
+            ChatOp::UsageFetched { runtime_id, usage } => self.on_usage_fetched(runtime_id, usage),
         }
+    }
+
+    /// E4.6: request the cumulative `session.usage` for the bound runtime
+    /// session. Non-blocking: the call runs on a spawned task holding a clone
+    /// of the WS handle (same socket) and posts its result back through the
+    /// inbox, so the turn loop never waits on it. Failures are suppressed from
+    /// the shared RPC error banner and land only in the meter.
+    fn request_usage(&self) {
+        let Some(runtime_id) = self.active_runtime() else {
+            return;
+        };
+        let inbox = self.inbox_tx.clone();
+        if self.fixture {
+            let usage = Some(Box::new(fixture_usage()));
+            let _ = inbox.send(Inbox::Op(ChatOp::UsageFetched { runtime_id, usage }));
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            return;
+        };
+        let params = serde_json::to_value(SessionUsageParams {
+            session_id: runtime_id.clone(),
+            profile: None,
+        })
+        .unwrap_or_else(|_| json!({}));
+        tokio::spawn(async move {
+            let usage = ws
+                .call_with_options(SESSION_USAGE.name, params, USAGE_CALL_TIMEOUT, true)
+                .await
+                .ok()
+                .and_then(|raw| serde_json::from_value::<SessionUsageResult>(raw).ok())
+                .map(Box::new);
+            let _ = inbox.send(Inbox::Op(ChatOp::UsageFetched { runtime_id, usage }));
+        });
+    }
+
+    /// Apply a `session.usage` request result. A result for a binding that
+    /// has since changed (session switch / runtime re-resume) is dropped.
+    /// Failure keeps the last merged values and flags the meter only.
+    fn on_usage_fetched(&mut self, runtime_id: String, usage: Option<Box<SessionUsageResult>>) {
+        if runtime_id != self.state.runtime_id {
+            return;
+        }
+        match usage {
+            Some(usage) => self.state.apply_usage(*usage),
+            None => self.state.usage_unavailable = true,
+        }
+        self.mark_dirty();
     }
 
     /// Open-or-reuse both stores; a failure surfaces in the error field (the
@@ -949,6 +1022,7 @@ impl EngineTask {
         }
         self.run_writes(writes);
         self.mark_dirty();
+        self.request_usage(); // E4.6: meter read on session open
     }
 
     /// The user-row canonical binding: `prompt.submit.user_row_id` re-keys
@@ -1366,6 +1440,7 @@ impl EngineTask {
             created_at: now_ms(),
             updated_at: now_ms(),
         })]);
+        self.request_usage(); // E4.6: meter read on session open
         true
     }
 
@@ -1424,9 +1499,15 @@ impl EngineTask {
 
     async fn apply_gateway_event(&mut self, seq: Option<i64>, event: GatewayEvent) {
         let background_complete = matches!(event, GatewayEvent::BackgroundComplete);
+        // E4.6: the turn's end re-reads the cumulative usage (the mid-turn
+        // pushes are ticks; message.complete is the final tally).
+        let turn_complete = matches!(event, GatewayEvent::MessageComplete { .. });
         let writes = core::reduce(&mut self.state, &TimedEvent { seq, event });
         self.run_writes(writes);
         self.mark_dirty();
+        if turn_complete {
+            self.request_usage();
+        }
         if background_complete {
             // E1.3 event-driven panel trigger: a background job finished →
             // re-list (idempotent; the current session only — the envelope
@@ -1907,6 +1988,39 @@ mod tests {
         );
     }
 
+    /// E4.6: the canned turn's end requests `session.usage` (fixture answer)
+    /// and the meter fills from that read — no transcript change.
+    #[test]
+    fn fixture_turn_fills_the_usage_meter() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        let first = wait_snapshot(&rx, |s| s.active && s.can_submit, 5_000);
+        assert!(
+            first.usage.rows.is_empty(),
+            "usage gate: no meter before a read"
+        );
+        engine.send("check the system state", false);
+        let done = wait_snapshot(
+            &rx,
+            |s| !s.turning && s.usage.rows.iter().any(|(l, _)| l == "In"),
+            10_000,
+        );
+        let value = |label: &str| {
+            done.usage
+                .rows
+                .iter()
+                .find(|(l, _)| l == label)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        assert_eq!(value("Model"), "fixture-model");
+        assert_eq!(value("In"), "1,200");
+        assert_eq!(value("Out"), "340");
+        assert_eq!(value("Est. cost"), "$0.0042 (estimated)");
+        assert!(!done.usage.unavailable);
+    }
+
     /// The FULL canned turn with the #842 strip: narration seals as its own
     /// row at tool.start, the final completion carries the repeated prefix,
     /// the strip removes it, the final row persists under its completion id.
@@ -2194,6 +2308,112 @@ mod tests {
             messages.iter().any(|m| m.role == Role::Assistant),
             "streamed agent rows persisted"
         );
+    }
+
+    /// LIVE token meter (E4.6): one real turn drives the meter from
+    /// `session.usage`, and the meter's numbers equal an INDEPENDENT
+    /// `session.usage` read for the same session (second WS connection,
+    /// resumed by the stored id). Same env/credential path as the test above.
+    #[cfg(feature = "live-e2e")]
+    #[test]
+    fn live_e2e_turn_fills_the_usage_meter() {
+        let base_url = match std::env::var("LIVE_GW_URL") {
+            Ok(url) if !url.trim().is_empty() => url,
+            _ => {
+                eprintln!("SKIPPED: set LIVE_GW_URL to run the live usage-meter test");
+                return;
+            }
+        };
+        let endpoint = ServerEndpoint::parse(&base_url).expect("LIVE_GW_URL parses");
+        let token_source = |endpoint: ServerEndpoint| -> Box<dyn CredentialSource> {
+            Box::new(CallbackSource::new(move |_generation| {
+                let endpoint = endpoint.clone();
+                Box::pin(async move {
+                    let client = RestClient::builder(endpoint)
+                        .build()
+                        .map_err(|e| CredentialError::Rejected(e.to_string()))?;
+                    let token = client
+                        .refresh_spa_token()
+                        .await
+                        .map_err(credential_error_from_rest)?;
+                    Ok(Credential {
+                        param: WsAuthParam::Token,
+                        value: token,
+                    })
+                })
+            }))
+        };
+        let dir = temp_root("live-usage");
+        let engine = ChatEngine::with_config(EngineConfig {
+            credential: Some(token_source(endpoint.clone())),
+            ws_config: Some(WsConfig::new(base_url.clone())),
+            store_dir: Some(dir.clone().join("store")),
+            profiles_dir: Some(temp_root("live-usage-profiles")),
+            ..EngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.activate("live-usage");
+        let connected = wait_snapshot(&rx, |s| s.can_submit, 20_000);
+        assert_eq!(connected.gateway_label, "connected");
+
+        engine.send("Run the shell command sleep 15 with the terminal tool, then reply with the single word done", false);
+        // Turn end: the agent row sealed and the turn closed.
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                !s.turning
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "agent" && r.status.is_empty())
+            },
+            120_000,
+        );
+        let stored = done.stored_id.clone();
+
+        // Independent read: a second connection resumes the same stored
+        // session and asks for `session.usage` by its runtime id.
+        let rt = tokio::runtime::Runtime::new().expect("tokio");
+        let independent = rt.block_on(async {
+            let second = WsClient::spawn_boxed(
+                WsConfig::new(base_url.clone()),
+                token_source(endpoint.clone()),
+            );
+            second.connect();
+            for _ in 0..200 {
+                if second.is_connected() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(second.is_connected(), "second connection up");
+            let resumed = second
+                .call(
+                    "session.resume",
+                    json!({"session_id": stored, "source": DESKTOP_SESSION_SOURCE}),
+                )
+                .await
+                .expect("session.resume");
+            let runtime = resumed["session_id"]
+                .as_str()
+                .expect("runtime id")
+                .to_owned();
+            let raw = second
+                .call(SESSION_USAGE.name, json!({"session_id": runtime}))
+                .await
+                .expect("session.usage");
+            serde_json::from_value::<SessionUsageResult>(raw).expect("usage decodes")
+        });
+        let expected = crate::usage::meter_rows(&crate::usage::UsageSnapshot(independent));
+        assert!(
+            expected.iter().any(|(l, v)| l == "In" && v != "—"),
+            "the independent read carries token counts: {expected:?}"
+        );
+
+        // The engine's meter converges on the same numbers (the turn-end
+        // read, or a later push, may land a beat after the turn closes).
+        let meter = wait_snapshot(&rx, |s| s.usage.rows == expected, 30_000);
+        assert!(!meter.usage.unavailable, "the meter read succeeded");
+        eprintln!("live usage meter: {:?}", meter.usage.rows);
     }
 
     /// LIVE processes-panel leg (E1.5): spawn long-running background

@@ -4987,3 +4987,32 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   - `cache_hit_share` = cache_read / (input + cache_read)
   - `actual_vs_estimated` = actual / estimated, only when both are > 0
 - Currency is the server's unit as received (USD in practice). The engine hard-codes no symbol.
+
+## Token meter (E4.6 — as-built, 2026-10-15)
+
+- Trace: mobile `data/model/UsageSnapshotResponse.kt` (`parseUsageSnapshot`,
+  `mergeWith`), `data/ws/EventParser.kt:341` (`session.usage` →
+  `WsEvent.SessionUsage`), `ui/chat/ChatWsEventReducer.kt:1359`
+  (`onSessionUsage` → `applyUsageSnapshot`), `ui/chat/ChatViewModel.kt`
+  `fetchContextUsage` (`SESSION_USAGE` request keyed on the RUNTIME session id,
+  failures swallowed; compressions → "compressed ×N").
+- Merge rule (port of `mergeWith`): each field keeps the incoming value, else the
+  previous one. Explicit JSON `null` counts as omitted (serde decodes it to
+  `None`; mobile's `num()`/`string()` readers return null for both). Locked by
+  `usage::tests::explicit_null_is_treated_as_omitted` and the every-field test.
+- Desktop as-built: `usage.rs` (`UsageSnapshot::merge_with`, `meter_rows`,
+  `meter`). Engine: `session.usage` is requested (a) after a session binds
+  (create or resume), (b) after each `message.complete`. Results return through
+  the engine inbox (`ChatOp::UsageFetched`), dropped when the runtime binding
+  changed. Pushes are parsed in `parse_gateway_event` (nested or direct shape;
+  an undecodable payload is ignored) and merged by the reducer.
+- Request uses `suppressErrorEvent` parity (`call_with_options(…, true)`): a
+  failed read sets `usage_unavailable` on the meter only; the transcript and the
+  shared error banner are untouched. The next successful read or push clears it.
+- Gate: the strip renders nothing until the first successful snapshot; later
+  missing fields render "—", never zero.
+- Cost: `Est. cost` shows the backend `cost_usd` (+ `cost_status` when present).
+  `Cost/1M` uses the E4.2 helpers `cost_per_mtok_in` / `cost_per_mtok_out`
+  (`analytics.rs`), each side "—" when its token count is zero or missing.
+- Not in the fixture contract: `credits_lines`, `dev_credits_spent_micros`,
+  `active_subagents` are merged but not displayed.

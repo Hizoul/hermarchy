@@ -133,6 +133,23 @@ pub mod qobject {
             READ,
             NOTIFY = chat_changed
         )]
+        // ── token meter (E4.6): pre-formatted label/value pairs + the
+        // meter-local failure flag. Parallel lists, like the transcript rows.
+        #[qproperty(
+            QStringList,
+            usage_labels,
+            cxx_name = "usageLabels",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(
+            QStringList,
+            usage_values,
+            cxx_name = "usageValues",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
         type Chat = super::ChatRust;
@@ -252,6 +269,9 @@ pub struct ChatRust {
     proc_tails: QStringList,
     proc_scoped: QStringList,
     proc_running_count: i32,
+    usage_labels: QStringList,
+    usage_values: QStringList,
+    usage_unavailable: bool,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
     engine: ChatEngine,
@@ -288,6 +308,9 @@ impl Default for ChatRust {
             proc_tails: QStringList::default(),
             proc_scoped: QStringList::default(),
             proc_running_count: 0,
+            usage_labels: QStringList::default(),
+            usage_values: QStringList::default(),
+            usage_unavailable: false,
             chatsmoke: std::env::args().any(|arg| arg == "--chatsmoke"),
             engine,
             engine_rx,
@@ -347,6 +370,11 @@ impl qobject::Chat {
             }));
             rust.proc_running_count =
                 i32::try_from(snapshot.proc_running_count).unwrap_or(i32::MAX);
+            // Token meter (E4.6): rows are empty until the first successful
+            // session.usage; the failure flag never touches the transcript.
+            rust.usage_labels = qsl(snapshot.usage.rows.iter().map(|(label, _)| label.clone()));
+            rust.usage_values = qsl(snapshot.usage.rows.iter().map(|(_, value)| value.clone()));
+            rust.usage_unavailable = snapshot.usage.unavailable;
         });
         self.as_mut().chat_changed();
     }
