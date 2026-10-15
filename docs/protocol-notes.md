@@ -4747,11 +4747,12 @@ drill-in Loader), `qml/settings/toolsets_detail.qml` (detail page). Registry:
 - Driver fix (shared file): the watchdog now counts as a failure. Before this,
   a hung leg printed `FAIL watchdog` and still reported `0 failed`.
 
-### Gate evidence (private podman volume, clone of HEAD + this commit)
+### Gate evidence (private podman volume; clone of HEAD 763f0a1 + the E3.7 commit 6e65c25)
 - `cargo fmt --check` clean; `cargo clippy -p hermes-app --all-targets -D
-  warnings` clean; `cargo test -p hermes-app` 194 passed; color-literal guard
-  clean; `--selftest` ok; `--settingssmoke` 45 checks, 0 failed;
-  `cargo test -p hermes-proto` unaffected (153 + 30 + 55 + 9, 0 failed).
+  warnings` clean; `cargo test -p hermes-app` 249 passed; color-literal guard
+  clean; `--selftest` ok; `--settingssmoke` 96 checks, 0 failed (incl. the
+  toolsets leg);
+  `cargo test -p hermes-proto` unaffected (6 result blocks, 0 failed).
 - Found and fixed during the gate: both new QML files were missing
   `import com.m57.rustyhermes 1.0` (Theme / state-view types unresolved).
 
