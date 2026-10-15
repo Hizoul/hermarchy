@@ -4754,3 +4754,46 @@ drill-in Loader), `qml/settings/toolsets_detail.qml` (detail page). Registry:
   `cargo test -p hermes-proto` unaffected (153 + 30 + 55 + 9, 0 failed).
 - Found and fixed during the gate: both new QML files were missing
   `import com.m57.rustyhermes 1.0` (Theme / state-view types unresolved).
+
+### E3.6 landed — what shipped, the checks that ran, and the recorded deltas
+
+Shipped (one commit): Qt-free engine `crates/hermes-app/src/model.rs` (+ `#[cfg(test)]`
+engine tests), bridge `model_bridge.rs` (QObject `ModelSettings`, every property/invokable
+`cxx_name`), page `qml/settings/model.qml` (Theme tokens only), registry row `model` directly
+after `config` (locked order: config, model, toolsets, skills, plugins, providers, keys),
+`main.qml` `ModelSettings` instance + pump line, and one `--settingssmoke` table row plus a
+UI leg in `SettingsSmoke.qml` (the driver switches to `model` through the registry).
+
+Checks run (container, per-card volume): `cargo fmt --check` clean; `cargo clippy -p hermes-app
+--all-targets -- -D warnings` clean; `cargo test -p hermes-app` 194 passed (engine tests:
+capability alias, cue rendering, catalog filter, aux auto/override rules, picker target
+round-trip, request building, Kotlin MoA decode defaults, MoA draft edits, numeric refusal,
+fixture load = GETs only, fixture confirm flow, fixture MoA draft-vs-save); `smoke` gate green
+end to end; `--settingssmoke`: table row `model section: exact REST write descriptors +
+Kotlin-default MoA body` ok, and the UI leg ok (page instantiated from the registry, fixture
+load renders main/aux/catalog, loading issues no write, aux POST, expensive main confirm,
+profile PUT, refused MoA number surfaces inline without a write).
+
+Recorded deltas (not silently dropped):
+- Catalog transport: desktop reads REST `GET api/model/options` (card lock); mobile reads WS
+  `model.options` through `ModelCatalogStore`. Same `ModelOptionsResponse` shape.
+- No worker-profile SWITCH on this page: mobile's model screen never calls
+  `POST api/profiles/active` (that lives in `ProfileSwitchCoordinator.kt:60`). The desktop shows
+  the active profile and writes that profile's model (`ModelViewModel.kt:627`).
+- Pinned models (`AuthManager` pins, 15 cap) not ported: local preference store, no wire surface.
+- Info header: the card's step-3 header is a desktop addition. Mobile never renders
+  `api/model/info` (only the capability enrichment uses it, `ModelViewModel.kt:306-313`).
+- MoA editor scope: mobile's dialog edits slots + presets + default only. The desktop also edits
+  the preset temperatures, `degraded_reference_policy`, `fanout`, `max_tokens`, `enabled`
+  (card scope). They round-trip from GET and PUT with the whole config.
+- `degraded_reference_policy` is free text (no documented value set in the contract); blank = `loud`.
+- `max_tokens` must be a whole number above zero; no upper bound (none is pinned by the contract).
+- Preset order is key order (BTreeMap), not JSON insertion order. Adding a preset seeds from the
+  selected preset (mobile `onAddPreset`); the top-level fallback leaves `reference_timeout` and
+  `fanout` unset.
+- Failure handling: a failed aux read clears the rows and surfaces the error (mobile is silent);
+  a failed info read leaves the header blank without an error (mobile ignores it too).
+- A dirty MoA draft survives a background reload (desktop choice; mobile's dialog re-seeds on
+  reopen). Save replaces the draft with the PUT response (mobile parity).
+- Fixture writes are recorded (`lastWriteCall`) and never persisted (canned, no sockets).
+- Card paths: the three dialog/summary files live under `ui/model/components/`.

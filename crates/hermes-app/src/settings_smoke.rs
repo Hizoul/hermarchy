@@ -12,6 +12,7 @@
 //! section switch through the registry).
 
 use crate::config;
+use crate::model;
 use crate::plugins;
 use crate::providers;
 
@@ -26,6 +27,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "config section: flatten + changed-keys-only diff",
         run: config::smoke_check,
+    },
+    SmokeCheck {
+        name: "model section: exact REST write descriptors + Kotlin-default MoA body",
+        run: model::smoke_check,
     },
     SmokeCheck {
         name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
@@ -72,8 +77,12 @@ mod tests {
         // the registry's one row must resolve through the SAME lookup the
         // bridge uses.
         use crate::settings_sections;
-        assert_eq!(settings_sections::sections().len(), 3);
+        assert_eq!(settings_sections::sections().len(), 4);
         assert_eq!(settings_sections::default_section_id(), "config");
+        assert_eq!(
+            settings_sections::section_by_id("model").map(|s| s.qml_path),
+            Some("qml/settings/model.qml")
+        );
         assert!(settings_sections::section_by_id("providers").is_some());
     }
 }

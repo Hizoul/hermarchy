@@ -72,6 +72,13 @@ ApplicationWindow {
         id: config
     }
 
+    // Card E3.6 model section bridge: ONE instance for the whole app (chat
+    // parity); the settings/model.qml page binds to it. `ModelSettings`
+    // (not `Model`, which collides with the delegate `model` context).
+    ModelSettings {
+        id: modelSettings
+    }
+
     // Card E3.10 plugins section bridge: ONE instance for the whole app
     // (chat parity); the settings/plugins.qml page binds to it.
     Plugins {
@@ -99,6 +106,7 @@ ApplicationWindow {
             cron.pumpCron()
             kanban.pumpKanban()
             config.pumpConfig()
+            modelSettings.pumpModelSettings()
             plugins.pumpPlugins()
             providers.pumpProviders()
         }

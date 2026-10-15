@@ -47,6 +47,10 @@ ApplicationWindow {
         id: providers
     }
 
+    ModelSettings {
+        id: modelSettings
+    }
+
     property var report: []
     property int failures: 0
 
@@ -62,6 +66,7 @@ ApplicationWindow {
         report.push("settingssmoke: shell registry + config + providers fixtures, in-memory")
         config.startConfigFixture()
         providers.startProvidersFixture()
+        modelSettings.startModelFixture()
         // The fixtures are armed BEFORE the page instantiates: the page's
         // activate/refresh then run against the fixtures (LogsSmoke parity).
         pageLoader.active = true
@@ -87,6 +92,7 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             config.pumpConfig()
+            modelSettings.pumpModelSettings()
             providers.pumpProviders()
             root.advance()
         }
@@ -96,11 +102,12 @@ ApplicationWindow {
         switch (root.step) {
         case -1: {
             // The shell registry: config, plugins, then providers.
-            check(settings.sectionIds.length === 3
+            check(settings.sectionIds.length === 4
                   && settings.sectionIds[0] === "config"
-                  && settings.sectionIds[1] === "plugins"
-                  && settings.sectionIds[2] === "providers",
-                  "section registry carries config, plugins, providers in order",
+                  && settings.sectionIds[1] === "model"
+                  && settings.sectionIds[2] === "plugins"
+                  && settings.sectionIds[3] === "providers",
+                  "section registry carries config, model, plugins, providers in order",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
@@ -390,6 +397,85 @@ ApplicationWindow {
                   "the removed entry is gone and the rest keep their indexes",
                   providers.poolIndexes.join(","))
             root.step = 26
+            // Card E3.6: the model section, switched through the registry.
+            settings.setActiveSection("model")
+            return
+        }
+        case 26: {
+            // The Loader instantiates model.qml on the switch; its own
+            // Component.onCompleted runs activate + refresh against the fixture.
+            if (modelSettings.loading || modelSettings.refreshSeq < 1)
+                return
+            check(settings.activeSection === "model", "the model section is selected",
+                  settings.activeSection)
+            check(modelSettings.mainLine === "anthropic · claude-sonnet-5",
+                  "the main model row renders from the fixture", modelSettings.mainLine)
+            check(modelSettings.auxSummary === "1 override · 5 auto",
+                  "the aux summary counts the overrides", modelSettings.auxSummary)
+            check(modelSettings.providerSlugs.length === 2 && modelSettings.pickerRowModels.length === 3,
+                  "the catalog lists every fixture model",
+                  modelSettings.pickerRowModels.length + " rows")
+            check(modelSettings.lastWriteCall === "",
+                  "loading the model section issues no write", modelSettings.lastWriteCall)
+            modelSettings.openPicker("aux:vision")
+            modelSettings.pick("openai", "gpt-5")
+            root.step = 27
+            return
+        }
+        case 27: {
+            if (modelSettings.busy || modelSettings.lastWriteCall === "")
+                return
+            check(modelSettings.lastWriteCall === "POST api/model/set",
+                  "an aux pick POSTs api/model/set", modelSettings.lastWriteCall)
+            check(modelSettings.toast === "Aux task 'vision' set to openai / gpt-5",
+                  "the aux toast confirms", modelSettings.toast)
+            check(modelSettings.pickerTargetKey === "profile",
+                  "the picker returns to the worker profile target", modelSettings.pickerTargetKey)
+            modelSettings.openPicker("main")
+            modelSettings.pick("anthropic", "claude-opus-5")
+            root.step = 28
+            return
+        }
+        case 28: {
+            if (!modelSettings.confirmRequired)
+                return
+            check(modelSettings.confirmMessage.indexOf("expensive") !== -1,
+                  "the expensive main model asks before it is set", modelSettings.confirmMessage)
+            check(modelSettings.mainLine === "anthropic · claude-sonnet-5",
+                  "the main model is unchanged until confirmed", modelSettings.mainLine)
+            modelSettings.confirmExpensive()
+            root.step = 29
+            return
+        }
+        case 29: {
+            if (modelSettings.confirmRequired || modelSettings.busy
+                    || modelSettings.toast.indexOf("Main model set") !== 0)
+                return
+            check(modelSettings.toast === "Main model set to anthropic / claude-opus-5",
+                  "the confirmed main model is set", modelSettings.toast)
+            modelSettings.openPicker("profile")
+            modelSettings.pick("openai", "gpt-5")
+            root.step = 30
+            return
+        }
+        case 30: {
+            if (modelSettings.lastWriteCall !== "PUT api/profiles/default/model")
+                return
+            check(modelSettings.toast === "Successfully set profile model to gpt-5",
+                  "the worker profile model write confirms", modelSettings.toast)
+            // A refused MoA number stays inline and never reaches the wire.
+            modelSettings.moaSetField("reference_timeout", "soon")
+            root.step = 31
+            return
+        }
+        case 31: {
+            if (modelSettings.error === "")
+                return
+            check(modelSettings.error.indexOf("not a number") !== -1,
+                  "a bad MoA number surfaces inline", modelSettings.error)
+            check(modelSettings.lastWriteCall === "PUT api/profiles/default/model",
+                  "a draft edit never writes", modelSettings.lastWriteCall)
+            root.step = 32
             root.finish()
             return
         }
