@@ -4079,3 +4079,167 @@ SharedComponents.kt:295-310` (StatusFilter). One bullet per fact.
 - Out of scope (recorded): the mobile `ToolsetDetailScreen` edit-row keyboard
   shortcuts and Compose animations; the `profile` scoping members (never set
   by mobile — desktop sends none).
+
+## Plugins section (E3.10 — traced mobile facts before code, 2026-10-15)
+
+Traced (read-only) from `../mobile/app/src/main/java/com/m57/hermescontrol/`:
+`ui/plugins/PluginsViewModel.kt` (the whole VM), `ui/plugins/PluginsScreen.kt`,
+`ui/plugins/components/{CatalogPluginsView,PluginDetailDialog}.kt`,
+`data/ws/{PluginManageRepository,PluginRemovalRepository,PluginManageModels}.kt`,
+`data/ws/contract/PluginsManageParams.kt`, `data/model/PluginInfo.kt`. REST
+table + derivations are the E3.3 ones (§"Skills + plugins typed surface");
+the bullets below record only what the E3.10 engine/UI consume.
+
+### Installed list, derivations, row actions
+
+- Load: `getPlugins()` = `GET api/dashboard/plugins/hub` → `plugins` +
+  `orphan_dashboard_plugins` + `providers` (`PluginsViewModel.kt:139-203`).
+  Orphans are mapped by mobile into synthetic `PluginInfo` rows (`:150-158`);
+  desktop keeps them as read-only `name` + `description` rows (no actions),
+  per the E3.3 note.
+- Derived (engine pure fns, `PluginInfo.kt:20-29`): `enabled =
+  runtime_status == "enabled"`; `installed = runtime_status in
+  {enabled, disabled}`; `removable = can_remove && source in {user, git}`.
+- Enable/disable toggle (`togglePlugin` `:327-370`): optimistic flip of
+  `runtime_status` to `enabled`/`disabled`, then `POST .../{name}/enable`
+  or `/disable`; failure reverts + toast. NO confirm dialog on mobile.
+- Activate (`activatePlugin` `:372-386`, the button shown for NOT-installed
+  rows, `PluginsScreen.kt:686-693`): `POST .../{name}/enable`, then re-list.
+- Visibility (`togglePluginVisibility` `:566-592`): body
+  `{"hidden": !user_hidden}` (`mapOf("hidden" to targetHidden)`); the button
+  renders only when `installed && has_dashboard_manifest`
+  (`PluginsScreen.kt:637`); success → toast + re-list.
+- Rescan (`rescanPlugins` `:302-325`): `GET api/dashboard/plugins/rescan`,
+  then re-list (`rescanBusy` gates the button).
+- Refresh model: every completed action re-lists with `loadPlugins(forceRefresh
+  = true)` (REST manual; no change-push events — E3.3 lock).
+- Row busy: one row at a time (`rowBusy` = plugin name; `setRowBusy` /
+  `clearRowBusy` `:614-620`); every row action is disabled while busy.
+- Auth hint: `auth_required` → ERROR badge; `auth_command` shown as TEXT only
+  (`PluginsScreen.kt:590-595,627-633`). Mobile never executes it — the desktop
+  never executes it either (AGENTS: auth_required commands must not auto-run).
+- Slots: `dashboard_manifest.slots` joined as a text line
+  (`PluginsScreen.kt:616-624`).
+
+### Uninstall (WS `plugins.manage` action `remove`)
+
+- Gate: `requestRemovePlugin` only when `removable` (`:388-392`); confirm
+  dialog (`PluginsScreen.kt:167-194`), then `confirmRemovePlugin` (`:399-482`).
+- Wire: `PluginsManageParams(action="remove", name=<name>)` through
+  `PluginRemovalRepository.remove` (`PluginRemovalRepository.kt:15-23`) →
+  `PluginRemovalResult {ok, name?, error?}`. Failure toast
+  `Failed to uninstall plugin: <error>`; success → re-list via REST
+  (`getPlugins`) and toast `Plugin uninstalled successfully` (or the
+  "still appears" warning when the row survives, `:450-455`).
+
+### Update + consent (#1282)
+
+- `updatePlugin(name)` (`:484-487`) sends `POST
+  .../{name}/update` with `accept_capabilities = false`. If the result
+  carries `consent_required`, the consent dialog opens with
+  `capabilityDelta` lines (`delta_lines`, else `delta` rendered as
+  `key: a, b`) (`:523-528`, `PluginsScreen.kt:136-165`). Confirm →
+  `confirmPluginUpdate` re-posts with `accept_capabilities = true`
+  (`:493-499`). `!ok` → toast `Failed to update plugin: <error|Update refused>`;
+  `unchanged` → toast `Plugin is already up to date`; otherwise toast
+  `Plugin updated successfully` + re-list. HTTP success alone is NOT success.
+- The update button renders only for `installed && can_update_git`
+  (`PluginsScreen.kt:657`).
+
+### Catalog tab + install
+
+- Catalog load: `GET api/dashboard/plugins/catalog` (`loadCatalog`
+  `:629-658`, entries only; `removed` is not rendered on mobile).
+- Filters (`PluginsScreen.kt:111-132`): query matches `displayName`,
+  `description`, `maintainer`, or any `capabilities.provides_tools` entry
+  (case-insensitive); tier chip `null | official | community`
+  (`isOfficial = tier == "official"`).
+- Row states (`CatalogPluginsView.kt:216-283`): `installed && update_available`
+  → Update button; `installed` → installed badge; otherwise Install.
+- Catalog install (`installCatalogPlugin` `:668-707`): `POST
+  api/dashboard/agent-plugins/install` with `identifier = entry.repo ?: ""`,
+  `catalog_name = entry.name`, `force` (true for the Update path), `enable =
+  true`. Success → toast `Plugin "<displayName>" installed successfully` +
+  re-list installed + re-list catalog (`isRefresh = true`).
+- Catalog detail: mobile's `DetailDialog` over `toDetailRows()` (read-only;
+  `PluginsScreen.kt:364-370`).
+- URL install (`installPluginFromUrl` `:217-259`): `identifier` = trimmed
+  input (empty → toast `Please enter a plugin identifier`), `force`,
+  `enable` toggles; NO `catalog_name`. Success clears the input and re-lists.
+- Mobile puts the URL install inside a `ModalBottomSheet`; the desktop
+  renders it as an inline section on the Installed sub-view (layout delta).
+
+### Providers editor (REST `PUT api/dashboard/plugin-providers`)
+
+- `savePluginProviders` (`:269-300`): `memory_provider` = `""` when the
+  built-in sentinel is selected (`PluginsUiState.MEMORY_PROVIDER_BUILTIN`),
+  else the selected option; `context_engine` = selected engine (default
+  `compressor`). Both keys ride verbatim (`""` is NOT null). Success → toast
+  `Plugin providers saved` + re-list; failure → toast
+  `Failed to save providers: <error>`.
+- Options come from the hub's `providers.memory_options` /
+  `context_options` (empty options → the whole section is hidden on mobile,
+  `PluginsScreen.kt:271`).
+- Delta (recorded, NOT ported): the "Manage" button that opens
+  `MemoryProviderDetailKey` (`PluginsScreen.kt:422-437`) → the memory-provider
+  detail screen (`api/memory/providers/*`) is out of E3 scope (E3.3 delta).
+
+### Plugin settings (WS `plugins.manage`) + detail dialog
+
+- Open (`openPluginDetail` `:709-753`): ANY row opens the detail dialog
+  (installed, orphan) — mobile does not gate on `has_dashboard_manifest`.
+  The dialog calls WS `plugins.manage` action `list` (profile injected by
+  the WS layer) and matches `row.key == plugin.name || row.name == plugin.name`
+  (`:722`). Settings render only when the matched row carries a non-empty
+  `settings_schema` (`PluginDetailDialog.kt:144`); `has_dashboard_manifest`
+  governs ONLY the visibility button. Recorded: the locked D3 wording
+  ("settings dialog ONLY where the manifest shows a settings surface") is not
+  what the mobile source does — the desktop follows the mobile source.
+- Seed edits (`:723-734`): every NON-secret field →
+  `value ?: default` rendered as text (`JsonPrimitive.content` for
+  primitives, `toString()` for objects/arrays, `""` for null).
+- Save (`savePluginSettings` `:775-899`), per schema field in order:
+  - `SECRET`: NOT sent over WS. When the raw text is non-blank AND `env` is
+    set → `PUT api/env` `EnvVarUpdate {key: env, value: raw}` (no `profile`,
+    the E3.1 `update_env_var` client); a failing env write aborts the save with
+    `Failed to update secret <env>: <error>`. Secret values never log.
+  - `STRING`: `JsonPrimitive(raw)` (empty string IS sent).
+  - `NUMBER`: `raw.trim()` → long, else double; blank → field omitted; a
+    non-numeric non-blank value aborts with `<label>: expected a number`.
+  - `BOOLEAN`: `raw.trim().equals("true", ignoreCase)` → JSON bool (always
+    sent).
+  - `ENUM`: when `choices` non-empty, `raw.trim()` must be one of them, else
+    `<label>: must be one of <choices>`; sent as the trimmed string.
+  - `JSON`: blank → `JsonPrimitive("")`; else `Json.parseToJsonElement(raw)`
+    (parse error aborts the save with `Failed to save settings: <message>`).
+- Non-empty `values` → WS `plugins.manage` `{action: "settings", key:
+  canonicalKey (= row.key ?: name), values: {...}}` (`PluginManageRepository.
+  saveSettings` `:24-36`). Result `{ok, name?, written?, plugin?, error?}`;
+  `!ok` → `Failed to save settings: <error>`; a returned `plugin` replaces the
+  row and re-seeds edits (toast `Plugin settings saved`). With NO typed
+  values (secrets-only or empty schema) NO `settings` action is sent; the
+  edits drop the secret keys and the toast is `Plugin settings saved`.
+- `PluginSettingField` / `PluginSettingFieldType` / `AgentPluginRow` as
+  already typed by E3.3 (`src/params.rs`); the typed `list`/`settings`/`remove`
+  params for `plugins.manage` are the E3.3 `PluginsManageParams` (profile
+  EXCLUDED — WS-injected).
+- Server diagnostics: the row's `servers[]` render as one line per server
+  (`state` → fixed copy, `sentence` appended) (`PluginDetailDialog.kt:130-270`).
+  Mobile's copy table covers 7 states; the desktop covers the fixture's 9
+  (E3.3 drift) — the two extra states fall back to the `unknown` line.
+
+### Engine-layer decisions (locked D3 architecture, applied)
+
+- Section files: `crates/hermes-app/src/plugins.rs` (Qt-free engine + pure
+  fns), `plugins_bridge.rs` (QObject `Plugins`), `qml/settings/plugins.qml`;
+  one `SETTINGS_SECTIONS` row + the qrc-map row (`build.rs`); smoke check
+  appended to `settings_smoke.rs`; no new argv, no `run.sh` edit.
+- REST: own per-profile `RestClient` (config.rs `op_activate` shape).
+- WS: own `WsClient` per activated profile, used ONLY for `plugins.manage`
+  (`list`/`settings`/`remove`). No WS event arms.
+- Deltas recorded: SwrCache not ported (E3.4 precedent); the orphan rows are
+  read-only; the install sheet is inline; the memory-provider detail link is
+  out of scope; `auth_command` is displayed, never run.
+- Confirm gates: remove (dialog) and update-consent (dialog) only — exactly
+  the mobile gates. Enable/disable has NO confirm on mobile; the desktop
+  matches (no confirm) and says so in the QML.
