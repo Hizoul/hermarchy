@@ -4594,3 +4594,79 @@ GET `…/{id}/poll/{session_id}` · DELETE `api/providers/oauth/{id}` · DELETE
 - Pool/providers load failures are inline (mobile: silent for pool).
 - Desktop renders the add form's provider as a free TextField (mobile:
   same free text field) — no provider dropdown in either.
+
+## Plugins section (E3.10 — implementation facts, 2026-10-15)
+
+Landed as: `crates/hermes-app/src/plugins.rs` (Qt-free engine + pure fns +
+unit tests + `smoke_check`), `plugins_bridge.rs` (QObject `Plugins`),
+`qml/settings/plugins.qml`, one `SETTINGS_SECTIONS` row (`plugins`), qrc +
+bridge entries in `build.rs`, the smoke table row in `settings_smoke.rs`,
+and `Plugins {}` + `pumpPlugins()` in `qml/main.qml`.
+
+- Engine shape = config.rs: ops on an unbounded tokio channel, one serial
+  task, flushed `PluginsSnapshot` over mpsc, GUI-thread `pumpPlugins()` on the
+  app's 33 ms timer. Errors are typed-to-text and inline (`error`,
+  `catalog_error`, detail `error`) or toast; auth-expired sets
+  `error_auth_stale` and the connect copy.
+- Transport: REST via the E3.3 typed client on the engine's own per-profile
+  `RestClient` (config.rs ticket/token rules); WS `plugins.manage` via
+  `call_typed(&PLUGINS_MANAGE, ..)` on the engine's own `WsClient`, used ONLY
+  for `list` / `settings` / `remove`. The `WireAuth` recipe is a copy of
+  cron.rs/sessions.rs (deliberate, sibling-engine parity).
+- Settings env writes call E3.1's `update_env_var` (`PUT api/env`, no profile).
+- Lists cross the bridge as JSON text (`pluginsJson`, `catalogJson`,
+  `orphansJson`, `providersJson`, `consentJson`, `detailJson`); QML `JSON.parse`s
+  them and re-assigns a list only when its text changed. Delta vs config's
+  parallel QStringList shape: one property per card list keeps the bridge small
+  and the Repeaters stable.
+- Pure helpers (all unit-tested in plugins.rs): `is_enabled`, `is_installed`,
+  `is_removable`, `catalog_display_name`, `catalog_is_official`,
+  `catalog_matches`, `capability_delta_lines`, `install_body`,
+  `catalog_install_body`, `providers_body`, `settings_seed`, `coerce_setting`,
+  `plan_settings_save`, `manage_*_params`, `server_lines`, `match_row`,
+  `plugin_row`, `orphan_rows`.
+- `smoke_check` (registered in `settings_smoke.rs`) runs the SAME helpers over
+  a canned hub, catalog, consent result and `plugins.manage` list/settings
+  round-trip; asserts the exact visibility/providers/install REST bodies, the
+  exact WS `settings`/`remove` params, the secret→env route, the seed values,
+  and the remove gate. REST paths + methods are NOT re-asserted here (they are
+  pinned by hermes-proto's wiremock tests from E3.3).
+- Verified (clone at HEAD + this change, private podman volume): `container/run.sh
+  smoke` gate (fmt, clippy --all-targets -D warnings, cargo test, color-literals,
+  selftest, chat/sessions/logs/cron/kanban/settings smokes) — see the card
+  summary for the exact result. `qmllint` on plugins.qml: no syntax errors (only
+  the same unqualified-access/import warnings config.qml carries).
+- Gap (recorded, not hidden): the `--settingssmoke` QML driver checks the
+  registry row only; it does NOT load the plugins page or drive its dialogs at
+  runtime. Runtime exercise of plugins.qml is pending a QML smoke leg.
+
+Deltas vs mobile (each deliberate):
+- Enable/disable: no optimistic flip; the row shows busy and the list is
+  re-listed. Enable success toasts `Plugin enabled successfully`; disable is
+  silent (mobile toggle is silent).
+- Settings save validates EVERY field before any env write; mobile interleaves
+  (a late validation error there leaves earlier secrets written).
+- A failed `plugins.manage list` on detail open surfaces
+  `Failed to load plugin settings: <err>` in the dialog; mobile swallows it.
+- Settings form renders whenever the matched WS row carries a non-empty
+  `settings_schema` (mobile parity); the detail dialog opens for every row.
+  The D3 lock's wording ("only where the manifest shows a settings surface") is
+  NOT what the mobile source does; `has_dashboard_manifest` gates only the
+  visibility button here, exactly as on mobile.
+- Install: URL install is an inline card (mobile: modal sheet); its input is
+  cleared on success via the bridge's `installDoneSeq` (mobile parity).
+- Orphan dashboard plugins: read-only name + description rows.
+- Catalog `removed` entries are not rendered; the memory-provider "Manage"
+  link is not ported (E3.3 delta); SwrCache not ported (E3.4 precedent).
+- WS `plugins.manage` carries no profile key (WS injects only when a profile is
+  set; the desktop connection model has no profile scoping — config.rs delta).
+- Confirm gates: remove and update-consent only (mobile parity). Enable/disable
+  has no confirm.
+- `auth_command` is displayed as text, never executed.
+
+Collision hotspots (shared with sibling E3 cards in the same working tree):
+`build.rs`, `src/main.rs`, `src/settings_sections.rs`, `src/settings_smoke.rs`,
+`qml/main.qml`, `qml/SettingsSmoke.qml`. The plugins edits there are additive
+(one module line, one qml/bridge entry, one registry row between `skills` and
+`providers`, one smoke row, one `Plugins {}` + one pump line, one ordering
+assertion).

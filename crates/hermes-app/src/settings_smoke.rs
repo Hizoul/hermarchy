@@ -12,6 +12,7 @@
 //! section switch through the registry).
 
 use crate::config;
+use crate::plugins;
 
 /// One named, deterministic, Qt-free check.
 pub struct SmokeCheck {
@@ -20,10 +21,16 @@ pub struct SmokeCheck {
 }
 
 /// The whole table — one row per settings section, append-only.
-pub const CHECKS: &[SmokeCheck] = &[SmokeCheck {
-    name: "config section: flatten + changed-keys-only diff",
-    run: config::smoke_check,
-}];
+pub const CHECKS: &[SmokeCheck] = &[
+    SmokeCheck {
+        name: "config section: flatten + changed-keys-only diff",
+        run: config::smoke_check,
+    },
+    SmokeCheck {
+        name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
+        run: plugins::smoke_check,
+    },
+];
 
 /// Run every check, returning one report line per check plus a summary
 /// line (chatsmoke/cronsmoke report-line discipline).
@@ -60,7 +67,7 @@ mod tests {
         // the registry's one row must resolve through the SAME lookup the
         // bridge uses.
         use crate::settings_sections;
-        assert_eq!(settings_sections::sections().len(), 1);
+        assert_eq!(settings_sections::sections().len(), 2);
         assert_eq!(settings_sections::default_section_id(), "config");
     }
 }

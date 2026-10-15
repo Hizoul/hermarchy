@@ -90,7 +90,7 @@ ApplicationWindow {
         switch (root.step) {
         case -1: {
             // The shell registry: one row, "config", the default.
-            check(settings.sectionIds.length === 1 && settings.sectionIds[0] === "config",
+            check(settings.sectionIds.length === 2 && settings.sectionIds[0] === "config" && settings.sectionIds[1] === "plugins",
                   "section registry carries exactly the config row",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",

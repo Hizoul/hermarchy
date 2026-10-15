@@ -46,6 +46,8 @@ fn main() {
                 // Card E3.4 settings shell + config section:
                 "qml/settings/SettingsScreen.qml",
                 "qml/settings/config.qml",
+                // Card E3.10 plugins section:
+                "qml/settings/plugins.qml",
                 "qml/SettingsSmoke.qml",
             ]),
     )
@@ -63,6 +65,7 @@ fn main() {
         "src/kanban_bridge.rs",
         "src/settings_bridge.rs",
         "src/config_bridge.rs",
+        "src/plugins_bridge.rs",
     ])
     .build();
 }

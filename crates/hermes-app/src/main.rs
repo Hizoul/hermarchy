@@ -18,6 +18,8 @@ mod kanban_bridge;
 mod kanban_events;
 mod logs;
 mod logs_bridge;
+mod plugins;
+mod plugins_bridge;
 mod qobjects;
 mod sessions;
 mod sessions_bridge;

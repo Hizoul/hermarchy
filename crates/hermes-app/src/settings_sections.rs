@@ -27,13 +27,22 @@ pub struct Section {
     pub qml_path: &'static str,
 }
 
-/// The whole registry, append-only. E3.4 lands the first (and so far only)
-/// row: `config`.
-pub const SETTINGS_SECTIONS: [Section; 1] = [Section {
-    id: "config",
-    label: "Config",
-    qml_path: "qml/settings/config.qml",
-}];
+/// The whole registry, append-only. E3.4 landed `config`; E3.10 appends
+/// `plugins` (the locked order config, model, toolsets, skills, plugins,
+/// providers, keys — the other section rows land with their own cards and
+/// slot in before `plugins` / after it as the order dictates).
+pub const SETTINGS_SECTIONS: [Section; 2] = [
+    Section {
+        id: "config",
+        label: "Config",
+        qml_path: "qml/settings/config.qml",
+    },
+    Section {
+        id: "plugins",
+        label: "Plugins",
+        qml_path: "qml/settings/plugins.qml",
+    },
+];
 
 /// The registry as a slice.
 pub fn sections() -> &'static [Section] {
@@ -76,6 +85,15 @@ mod tests {
             section_by_id("config").map(|s| s.qml_path),
             Some("qml/settings/config.qml")
         );
+    }
+
+    #[test]
+    fn plugins_row_resolves_through_the_registry() {
+        assert_eq!(
+            section_by_id("plugins").map(|s| s.qml_path),
+            Some("qml/settings/plugins.qml")
+        );
+        assert_eq!(sections().len(), 2);
     }
 
     #[test]

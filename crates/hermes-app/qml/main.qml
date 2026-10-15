@@ -72,6 +72,12 @@ ApplicationWindow {
         id: config
     }
 
+    // Card E3.10 plugins section bridge: ONE instance for the whole app
+    // (chat parity); the settings/plugins.qml page binds to it.
+    Plugins {
+        id: plugins
+    }
+
     // Engine results arrive on an mpsc channel; the pump applies them to the
     // Rust properties on the GUI thread (all Qt mutations stay on this
     // thread — cxx-qt requires the owning thread).
@@ -87,6 +93,7 @@ ApplicationWindow {
             cron.pumpCron()
             kanban.pumpKanban()
             config.pumpConfig()
+            plugins.pumpPlugins()
         }
     }
 
