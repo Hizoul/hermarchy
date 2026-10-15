@@ -3785,3 +3785,297 @@ Mobile sources traced (read-only `../mobile/`):
   sole `config` row — proving the switch mechanics a second E3.x section
   card will exercise for real once it lands).
 
+## Skills section (E3.9 — decisions + traced facts before code, 2026-10-15)
+
+Traced sources (READ-ONLY, `../mobile/app/src/main/java/com/m57/hermescontrol/ui/skills/`):
+`SkillsViewModel.kt` (608 lines), `SkillsScreen.kt`, `SkillListFilter.kt`,
+`SkillScanPresentation.kt`, `components/{InstalledSkillsView,HubBrowseView,
+HubSkillCard,SkillCard,SkillEditorDialog,SkillPreviewDialog,SkillScanViews,
+SourceChip,SourceBadge}.kt`; strings in `../mobile/app/src/main/res/values/strings.xml`
+(`skills_*`, `detail_dialog_*`). REST tables are the E3.3 proto surface
+(`crates/hermes-proto/src/rest/skills.rs`, §"Skills + plugins typed surface"):
+
+Mobile facts (the port's semantics):
+- Installed list: `loadSkills` (SkillsViewModel.kt:126-149) GET `api/skills`,
+  error text "Failed to load skills: <msg>". Screen title/tabs: SkillsScreen.kt
+  (two segmented modes INSTALLED | HUB, `setViewMode` :151-159 lazily loads
+  installed or hub sources).
+- Filters (SkillListFilter.kt:1-39): query matches `name` OR `description`
+  (case-insensitive, blank = all); status ALL/ENABLED/DISABLED; category
+  (`CATEGORY_ALL = "All"` = no filter); source (exact match). Category and
+  source chips are the distinct sorted values (`extractCategories` /
+  `extractSources`). Desktop port: identical rules, pure Rust, unit-tested.
+- Card cues: toggle switch (SkillCard.kt:40); uninstall IconButton shown ONLY
+  for `source == "hub"` (InstalledSkillsView.kt:157-165); SourceBadge maps
+  `hub`→"hub"(INFO), `built-in`→"built-in", `optional`→"opt", other→raw
+  (NEUTRAL) (SourceBadge.kt).
+- Toggle (`toggleSkill` :434-473): OPTIMISTIC flip, PUT `api/skills/toggle`
+  body `{name, enabled}`; on failure revert + toast "Failed to toggle skill:
+  <msg>" (`revertSkillToggle` :475-489).
+  DESKTOP DELTA: no optimistic flip — PUT, then re-list on success (card
+  lock: every completed action re-lists); a failed toggle leaves the list
+  untouched and shows the error inline.
+- Content viewer/editor (`loadSkillContent` :491-526 GET `api/skills/content?name=`,
+  error toast "Failed to load skill content: <msg>"; `saveSkillContent`
+  :528-567 PUT `api/skills/content` body `{name, content}`, success toast
+  "Skill saved successfully", failure "Failed to save skill content: <msg>").
+  `SkillEditorDialog.kt:60-74` `hasChanges` = draft ≠ loaded text; cancel with
+  changes opens the discard confirm (`skills_discard_title/message`,
+  :160-181), cancel without changes closes. Desktop: same gate
+  (`editorDirty` in the snapshot).
+  DESKTOP DELTA: mobile does NOT re-list after a content save; the desktop
+  re-lists (card lock). Save/cancel semantics otherwise verbatim.
+- Hub search (`searchHub` :171-197): GET `api/skills/hub/search?q=` ONLY (no
+  source/limit). Blank query clears results. Error "Search failed: <msg>".
+  Results render as HubSkillCard (HubBrowseView.kt:140-160). Mobile ignores
+  the response's `installed` map, `source_counts` and `timed_out`.
+  DESKTOP DELTA (card semantics name them): the hub card shows an
+  "installed" cue from the `installed` map, a per-source count line from
+  `source_counts`, and a "timed out: <sources>" note from `timed_out`
+  (partial answers stay valid, nothing is hidden).
+- Landing (`loadHubSources` :215-241, GET `api/skills/hub/sources`): empty
+  search state shows the sources (SourceChip) + featured list
+  (HubBrowseView.kt:245-300; hint `skills_hub_landing_hint`). Error text
+  "Failed to load hub sources: <msg>".
+- SourceChip (SourceChip.kt): label = `label ?: id`, then suffix
+  " · rate limited" (rateLimited) / " · offline" (available==false) /
+  " · via index" (searchable==false), first match wins. Colour: rate-limited →
+  warning, offline → error, else primary.
+- Preview (`previewHubSkill` :304-343, GET `api/skills/hub/preview?identifier=`):
+  opened by clicking a hub card; shows `skill_md` as the description
+  (HubBrowseView.kt:175-190; falls back to the search snippet while loading).
+  Error text via `hubPreviewError`.
+- Scan (`scanHubSkill` :249-284, GET `api/skills/hub/scan?identifier=`): runs
+  WITHOUT installing; result shown inside the hub detail dialog
+  (HubBrowseView.kt:198-210, SkillScanSection). Presentation
+  (SkillScanPresentation.kt + SkillScanViews.kt:96-270):
+  * verdict label `Verdict: <verdict>`; verdict kind colour: safe→success,
+    dangerous→error, anything else→warning (`resolveVerdictKind`);
+  * policy chip: allow→"Install allowed" (success), ask→"Needs confirmation"
+    (warning), block→"Install blocked" (error), other→raw text (neutral);
+  * trust level line when non-blank; findings count plural "%d finding(s)";
+  * severity tally chips for critical/high/medium/low with count > 0;
+    "No risky patterns detected" when findings are empty;
+  * `policy_reason` line when non-blank;
+  * findings rows: severity chip, category, `file:line` (monospace), and the
+    description when present (the wire shape has no description in the
+    proto model — `SkillScanFinding` carries severity/category/file/line only;
+    desktop shows the four wire fields, description omitted, recorded).
+  Severity colour: critical/high→error, medium→warning, low/other→neutral.
+- Install (`installSkill` :347-383, POST `api/skills/hub/install` body
+  `{identifier}` — `profile` never populated): toast "Installed: <id>" or
+  "Failed to install <id>: <msg>"; SUCCESS → `loadSkills(forceRefresh=true)`
+  (the post-install re-list, :368-369). Install is NOT gated on the scan on
+  mobile (the scan is an informational pre-check; the install button stays
+  enabled). Desktop keeps that (scan = advisory, install not blocked by the
+  verdict) — recorded so a reviewer does not "fix" it into a gate.
+- Uninstall (`uninstallSkill` :385-420, POST `api/skills/hub/uninstall` body
+  `{name}`): NO confirm on mobile. Toast "Uninstalled: <name>" / "Failed to
+  uninstall <name>: <msg>"; success re-lists (:406).
+  DESKTOP DELTA (card lock): uninstall is gated by a confirm step in the
+  ENGINE (`request_uninstall` arms `pending_uninstall`, `confirm_uninstall`
+  performs the POST; `cancel_uninstall` clears) so no write can happen
+  without the explicit confirm, and the smoke asserts that.
+- Update all (`updateSkillsFromHub` :569-587, POST `api/skills/hub/update`
+  body `{}` — proto `update_skills_from_hub` sends the empty object): toast
+  "Updating skills from hub…" then "Skills updated" + re-list, or
+  "Update failed: <msg>". The result body (`ActionResponse`) is not parsed
+  on mobile; desktop shows `ok`/`message`/`error` from it when present,
+  else the mobile texts (recorded: nothing dropped, the body is advisory).
+- Mobile has NO change-push: every refresh is a user action (proto notes
+  §E3.3 — `x-notifications` carries no skills events).
+
+Desktop decisions (locked by the card unless noted):
+- Architecture: `skills.rs` (Qt-free engine: pure filter/cue/scan-presentation
+  core + one serial tokio inbox task, mpsc snapshot pump, own per-profile
+  `RestClient` attached through the profile store like `config.rs`),
+  `skills_bridge.rs` (QObject, parallel-list properties per view, explicit
+  `cxx_name` everywhere), `qml/settings/skills.qml` (Theme tokens only, dumb).
+  One app-wide `Skills { id: skills }` in `main.qml` (config precedent) and
+  one `skills.pumpSkills()` line in the 33 ms pump.
+- Registry: `SETTINGS_SECTIONS` gains exactly one row `skills` appended after
+  `config`. DELTA: `model` and `toolsets` (E3.6/E3.7) are still running in
+  parallel and not in the table yet; append-only landing order means the
+  final rail order is decided at merge (locked order config, model, toolsets,
+  skills, plugins, providers, keys). Flagged in the handoff so the integrator
+  can reorder the table if the siblings land after this one.
+- Smoke: one `SmokeCheck` row (`skills::smoke_check`, pure: request bodies +
+  paths + the confirm gate) and a skills phase appended to
+  `SettingsSmoke.qml` after the config steps; the section switch to `skills`
+  goes through the registry (`settings.setActiveSection("skills")`).
+- Fixture mode (`--settingssmoke` only, in-memory like config): canned
+  installed skills, one hub search result set, sources/featured, scan and
+  preview bodies; `last_write_call` mirrors the exact `METHOD path` string,
+  `last_write_body` the exact JSON body text, for the smoke's assertions.
+- Every completed action re-lists; the engine serialises ops (one inbox), so
+  a slow search delays a queued install (config precedent). Delta recorded.
+- Scan / preview are single-slot (one identifier at a time, the latest
+  request wins by identifier, mobile `hubPreviewIdentifier` parity).
+
+
+## Toolsets section (E3.7 — traces + decisions before code, 2026-10-15)
+
+Traced mobile sources (read-only): `ui/toolsets/ToolsetsViewModel.kt`
+(toggle `:61-100`, load `:44-59`), `ui/toolsets/ToolsetDetailViewModel.kt`
+(setToolset `:77`, loadConfig `:84`, selectProvider `:124`, saveEnvVar
+`:168`, clearEnvVar `:203`, reveal/hide `:229-250`, runPostSetup + poll
+`:258-317`, closePostSetup `:319`), `ui/toolsets/ToolsetsScreen.kt` (list rows, filter row
+`:140-180`), `ui/toolsets/ToolsetDetailScreen.kt` (delete confirm
+`:95-130`, provider card `:252-395`, env row `:396-530`, PostSetupRunner
+`:578-660`, status text/type `:681-730`), `data/model/ToolsetConfig.kt`,
+`data/remote/HermesApiService.kt:498-529,1010-1015`, `ui/common/
+SharedComponents.kt:295-310` (StatusFilter). One bullet per fact.
+
+### Toolset list (ToolsetsViewModel.kt)
+- Load: `GET api/tools/toolsets` → bare `List<Toolset>` (`:44-59`); SWR cache
+  per data scope. Desktop: no SWR (engine serial inbox, config/logs
+  precedent); the list loads on section activation, re-loads after every
+  completed toggle (see below).
+- Row title: `label ?: name.replaceFirstChar(uppercase)` (ToolsetsScreen.kt
+  `:150-152`). Body: `description?`, then `tools?` as a chip strip when
+  non-empty (`:170-200`).
+- Cues: the row's Switch is `enabled`; `available?` / `configured?` are
+  decoded (E3.2 `Toolset`) but NOT rendered by the mobile list — desktop
+  renders them as text cues in the list row (card brief asks for
+  enabled/available/configured cues; recorded as a desktop addition, not a
+  mobile behavior).
+- Search: client-side over `name`, `label`, `description`
+  (ToolsetsScreen.kt `:72-80`, case-insensitive contains).
+- Status filter: `StatusFilter {ALL, ENABLED, DISABLED}` on `enabled`
+  (SharedComponents.kt `:295-310`).
+- Toggle: `PUT api/tools/toolsets/{name}` body `{enabled: !current}`
+  (ToolsetsViewModel.kt `:61-100`, `ToolsetToggleRequest(targetEnabled)`).
+  OPTIMISTIC: the row flips before the call; on failure it reverts and shows
+  toast `Failed to toggle toolset: <msg>`. NO confirm dialog (non-destructive).
+  Mobile does NOT re-list after a toggle success (it only re-writes its own
+  cache); desktop re-loads the list after every completed toggle per the
+  card's locked rule ("every completed action re-loads its view") — a
+  delta that keeps the server as the source of truth.
+- Row click → drill-in to detail keyed by `name` (ToolsetsScreen.kt `:160-168`).
+
+### Toolset detail — config load (ToolsetDetailViewModel.kt `:55-100`)
+- `GET api/tools/toolsets/{name}/config` → `ToolsetConfigResponse` (E3.2
+  struct). `has_category`, `providers`, `active_provider?`,
+  `active_search_backend?`, `active_extract_backend?` (web toolset only).
+- Default expanded provider (claimed once per detail view; refreshes never
+  yank the user's open/collapsed choice): first provider where
+  `is_active || name == active_provider`, else the first provider
+  (`ToolsetDetailViewModel.kt:84-116`). Implemented as
+  `ToolsetConfigResponse::default_expanded_provider` (E3.2).
+- Web-toolset chips: when `active_search_backend` / `active_extract_backend`
+  are set, mobile shows `toolset_web_search_active` / `toolset_web_extract_active`
+  label chips above the provider list (ToolsetDetailScreen.kt `:200-215`).
+  Desktop renders the same two cues as text lines.
+- Switching toolsets: mobile `setToolset(name)` drops ALL prior state
+  (config, revealed secrets, running post-setup) so one toolset never bleeds
+  into another (`:70-76`). Desktop: `setToolset` = a fresh detail snapshot.
+
+### Provider select (`:124-166`)
+- `PUT api/tools/toolsets/{name}/provider` body `{provider}` (provider only;
+  `profile` never sent). Response `ToolsetProviderSelectResponse{ok, name?,
+  provider?, needs_nous_auth (def false), feature?}`.
+- Guard: a second select while one is in flight is ignored
+  (`selectingProvider != null`); the button is disabled while selecting.
+- Success toast: `needs_nous_auth` → `Backend set to <p> — needs Nous Portal
+  sign-in to activate`; else `Backend set to <p>`. Failure toast `Failed to
+  select backend: <msg>`.
+- Optimistic local patch on success: `activeProvider = p`, `isActive` flipped
+  per row (no reload). Desktop follows this and additionally re-loads the
+  config after success (locked rule; cheap, and it refreshes
+  `active_search_backend`).
+- Nous cue: a provider with `requires_nous_auth` shows the sign-in hint text
+  under the body (ToolsetDetailScreen.kt `:350-356`, `toolset_nous_signin_hint`).
+  The `needs_nous_auth` response cue is surfaced in the toast only (mobile
+  ToolsetConfig.kt comment: the keys are written but the row stays inactive
+  until Portal sign-in).
+- "Use this backend" button shown only when `!is_active` (`:344-348`).
+
+### Env editor (`:168-250`, ToolsetDetailScreen.kt `:396-530`)
+- Save: `PUT api/tools/toolsets/{name}/env` body `{env: {KEY: value}}` — ONE
+  pair per call (`:179`). Blank input is never sent (`saveEnvVar` returns on
+  `value.isBlank()`, `:172`). Blank = "leave unchanged" server-side
+  (ToolsetConfig.kt `:17`). Response `ToolsetEnvUpdateResponse{ok, name?,
+  saved [], skipped [], is_set {}}`.
+- Success: toast `Saved <KEY>`; the row's `isSet` is patched to `true`
+  (`patchEnvIsSet`). Failure: toast `Failed to save <KEY>: <msg>`.
+  Desktop delta: patch `isSet` from the response `is_set[KEY]` when present
+  (falls back to true), so a server-side skip is not shown as "set".
+- Allowlist: the category env-var allowlist is enforced SERVER-side (the
+  `skipped[]` answer). The mobile UI only offers the provider's declared
+  `env_vars` keys, so desktop does NOT duplicate the allowlist client-side
+  (no invented gate); the `skipped[]` list is shown in the toast.
+- Reveal: `POST api/env/reveal` via E3.1's shared `reveal_env_var`
+  (`EnvVarRevealRequest{key}`), NO confirm (`:229-240`). Enabled only when
+  `is_set`. Revealed value shown monospace until hide. Reveal failure toast
+  `Failed to reveal <KEY>: <msg>`. Secrets never logged.
+- Clear: `DELETE api/env` with body `{key}` via E3.1's shared
+  `delete_env_var` (`hasBody = true`). DESTRUCTIVE → CONFIRM dialog
+  (`toolset_delete_env_title/message`, confirm button in the error color,
+  cancel). Enabled only when `is_set`. On success: `isSet=false`, revealed
+  value dropped, toast `Cleared <KEY>`. Failure toast `Failed to clear <KEY>: <msg>`.
+- Edit row: a single-line field (`value` state) with save/cancel; visibility
+  follows the reveal state.
+
+### Post-setup runner (`:232-310`, ToolsetDetailScreen.kt `:578-660`)
+- Shown when the provider has a `post_setup` key. Hint copy differs when
+  `status == "ready"` (installed hint + badge `installed`).
+- Run: `POST api/tools/toolsets/{name}/post-setup` body `{key}` →
+  `ToolsetPostSetupResponse{ok, pid?, name?, key?}`. `ok != true` → toast
+  `Failed to start setup: spawn rejected`; transport failure → toast
+  `Failed to start setup: <msg>`; both clear the runner state.
+- Poll: action name = `spawn.name ?: "tools-post-setup"`; loop `while
+  isActive { delay(1200); GET api/actions/{name}/status }` (default
+  `lines=200`, E3.1 `get_action_status`). A failed poll is SKIPPED silently
+  and the loop continues (transient-failure tolerance). Each good answer
+  copies `lines` (kept if absent), `running = (running == true)` and
+  `exit_code`. TERMINAL = `running != true` (absent `running` counts as
+  done) → `loadConfig()` (readiness pills refresh) and the loop ends.
+- Exit cue: `exit_code == 0` → `toolset_post_setup_done_ok` (primary color),
+  else `toolset_post_setup_done_fail` (error color).
+- Re-entry: a second run while `running` is ignored; the Run button becomes a
+  disabled "running" button with a spinner while running; the log tail (max
+  180 dp, monospace, scroll) shows when running or lines exist.
+- `closePostSetup` cancels the poll job and clears the runner state.
+- Desktop: the poll is an engine-owned tokio task (ticks back into the engine
+  inbox); the cadence (1200 ms, delay-first) and the terminal test are
+  mirrored exactly. Desktop delta: none on the cadence. Like mobile, a failed poll tick is
+  skipped and there is no retry cap; the operator stops watching with
+  closePostSetup (which aborts the poll task).
+
+### Shared-state rules (mobile ToolsetDetailViewModel NOTE block)
+- The mobile VM is shared; the toolset name is set per entry (`setToolset`)
+  — desktop keys the engine's detail state by toolset name the same way
+  (switching the detail name resets the detail snapshot).
+
+### Desktop decisions locked for E3.7
+- Engine: `src/toolsets.rs` (Qt-free pure core + tokio engine task, the
+  config.rs/logs.rs split). Bridge: `src/toolsets_bridge.rs` (ONE QObject
+  `Toolsets` for both the list and the detail view — the detail page gets
+  the same instance from the list page via a Loader property, so there is
+  exactly one engine per section). QML: `qml/settings/toolsets.qml` (list +
+  Loader) and `qml/settings/toolsets_detail.qml` (detail page).
+- Rendering transport: a list of ROW JSON strings per view (`toolsetRows`,
+  `providerRows`), parsed by QML with `JSON.parse`. Desktop delta from the
+  config section's parallel-array precedent: provider → env-var is a
+  two-level tree, parallel arrays cannot carry it without QML-side joins.
+  QML parses; it does not filter, compute readiness, or validate.
+- Readiness cues computed in Rust (`provider_status_text` /
+  `provider_status_kind`): the `status` field (`ready` / `needs_keys` /
+  `needs_auth` / `needs_setup`) with the legacy fallback (no `status` →
+  ready iff no env vars or all set), mirroring `statusTextRes`/`statusType`.
+- Destructive gate: `RequestDeleteEnv` → `pending_delete_key`; the actual
+  DELETE only on `ConfirmDeleteEnv`; `CancelDeleteEnv` clears it. Reveal
+  needs no gate (mobile parity).
+- Post-setup poll: engine-owned tokio task holding an `Arc<RestClient>`;
+  ticks are internal ops (`PostSetupTick`) into the engine inbox so the
+  engine stays responsive while an install runs (mobile runs it on a
+  separate coroutine too).
+- No WS event arms (no change-push events exist — see E3.2 section).
+- Smoke: canned in-memory fixture (two toolsets, one with providers + a
+  post-setup key); the fixture records `last_write_call` / `last_write_body`
+  exactly like the config fixture (path + method + body assertions); the
+  Rust check table row asserts the pure math (env blank-skip body, toggle /
+  provider / post-setup request JSON shapes, the poll terminal rule).
+- Out of scope (recorded): the mobile `ToolsetDetailScreen` edit-row keyboard
+  shortcuts and Compose animations; the `profile` scoping members (never set
+  by mobile — desktop sends none).
