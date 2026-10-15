@@ -16,6 +16,7 @@ use crate::keys;
 use crate::model;
 use crate::plugins;
 use crate::providers;
+use crate::skills;
 use crate::toolsets;
 
 /// One named, deterministic, Qt-free check.
@@ -49,6 +50,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "keys section: exact env REST bodies + confirm gates + reveal/restart",
         run: keys::smoke_check,
+    },
+    SmokeCheck {
+        name: "skills section: request bodies, filters, uninstall gate, scan view",
+        run: skills::smoke_check,
     },
 ];
 

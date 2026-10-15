@@ -35,6 +35,8 @@ mod settings_sections;
 mod settings_smoke;
 mod shell;
 mod shortcuts;
+mod skills;
+mod skills_bridge;
 mod theme;
 mod toolsets;
 mod toolsets_bridge;

@@ -55,6 +55,8 @@ fn main() {
                 "qml/settings/plugins.qml",
                 // Card E3.8 providers + credentials section:
                 "qml/settings/providers.qml",
+                // Card E3.9 skills section:
+                "qml/settings/skills.qml",
                 // Card E3.5 keys section:
                 "qml/settings/keys.qml",
                 "qml/SettingsSmoke.qml",
@@ -78,6 +80,7 @@ fn main() {
         "src/model_bridge.rs",
         "src/plugins_bridge.rs",
         "src/providers_bridge.rs",
+        "src/skills_bridge.rs",
         "src/keys_bridge.rs",
     ])
     .build();

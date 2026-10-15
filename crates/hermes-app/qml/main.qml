@@ -98,6 +98,12 @@ ApplicationWindow {
         id: providers
     }
 
+    // Card E3.9 skills bridge: ONE instance for the whole app (config
+    // parity); the settings/skills.qml page binds to it.
+    Skills {
+        id: skills
+    }
+
     // Card E3.5 keys bridge: ONE instance for the whole app (chat parity);
     // the settings/keys.qml page binds to it. `EnvKeys` (not `Keys`, which
     // collides with QtQuick's Keys attached property).
@@ -124,6 +130,7 @@ ApplicationWindow {
             modelSettings.pumpModelSettings()
             plugins.pumpPlugins()
             providers.pumpProviders()
+            skills.pumpSkills()
             envKeys.pumpKeys()
         }
     }

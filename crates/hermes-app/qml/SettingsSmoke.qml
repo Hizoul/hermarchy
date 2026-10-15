@@ -51,6 +51,11 @@ ApplicationWindow {
         id: providers
     }
 
+    // Card E3.9 skills bridge (the page's `skills` resolves to this one).
+    Skills {
+        id: skills
+    }
+
     // Card E3.5 keys bridge (the page's `envKeys` resolves to this one).
     EnvKeys {
         id: envKeys
@@ -76,6 +81,7 @@ ApplicationWindow {
         config.startConfigFixture()
         toolsets.startToolsetsFixture()
         providers.startProvidersFixture()
+        skills.startSkillsFixture()
         envKeys.startKeysFixture()
         modelSettings.startModelFixture()
         // The fixtures are armed BEFORE the page instantiates: the page's
@@ -108,6 +114,7 @@ ApplicationWindow {
             toolsets.pumpToolsets()
             modelSettings.pumpModelSettings()
             providers.pumpProviders()
+            skills.pumpSkills()
             envKeys.pumpKeys()
             root.advance()
         }
@@ -120,11 +127,11 @@ ApplicationWindow {
             check(settings.sectionIds.length === 6
                   && settings.sectionIds[0] === "config"
                   && settings.sectionIds[1] === "model"
-                  && settings.sectionIds[2] === "toolsets"
+                  && settings.sectionIds[2] === "skills"
                   && settings.sectionIds[3] === "plugins"
                   && settings.sectionIds[4] === "providers"
                   && settings.sectionIds[5] === "keys",
-                  "section registry carries the locked order with toolsets",
+                  "section registry carries config, model, skills, plugins, providers, keys in order",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)
@@ -762,7 +769,299 @@ ApplicationWindow {
                 return
             check(settings.sectionPage.indexOf("qml/settings/config.qml") !== -1,
                   "switching back resolves the config page", settings.sectionPage)
-            root.step = 39
+            root.step = 108
+            return
+        }
+        // ── skills section (E3.9): the registry row, the real page, then
+        // every flow against the canned skills fixture. Each leg waits on
+        // the bridge's own snapshot (no timing guesses).
+        case 108: {
+            settings.setActiveSection("skills")
+            check(settings.activeSection === "skills",
+                  "the skills row selects through the registry", settings.activeSection)
+            check(settings.sectionPage.indexOf("qml/settings/skills.qml") !== -1,
+                  "the skills page resolves through the registry", settings.sectionPage)
+            root.step = 109
+            return
+        }
+        case 109: {
+            // The page instantiated; its activate + refresh ran on the fixture.
+            if (skills.refreshSeq < 1 || skills.skillNames.length === 0)
+                return
+            check(skills.skillNames.join(",") === "nowcast,kanban-triage,weather-alerts",
+                  "installed skills render in wire order", skills.skillNames.join(","))
+            check(skills.totalInstalled === 3, "the total counts every installed skill",
+                  String(skills.totalInstalled))
+            check(skills.categories.join(",") === "All,productivity,weather",
+                  "category chips: All first, then sorted", skills.categories.join(","))
+            check(skills.sources.join(",") === "built-in,hub,optional",
+                  "source chips are distinct and sorted", skills.sources.join(","))
+            check(skills.skillSourceLabels[1] === "hub" && skills.skillSourceTones[1] === "accent",
+                  "the hub source cue maps to the accent tone",
+                  skills.skillSourceLabels[1] + "/" + skills.skillSourceTones[1])
+            check(skills.skillUninstallable.join(",") === "false,true,false",
+                  "uninstall is offered only for hub skills", skills.skillUninstallable.join(","))
+            skills.setStatusFilter("disabled")
+            root.step = 110
+            return
+        }
+        case 110: {
+            if (skills.skillNames.length !== 1)
+                return
+            check(skills.skillNames[0] === "kanban-triage",
+                  "the disabled status keeps only kanban-triage", skills.skillNames.join(","))
+            skills.setStatusFilter("all")
+            skills.setSearchQuery("rain")
+            root.step = 111
+            return
+        }
+        case 111: {
+            if (skills.skillNames.length !== 1)
+                return
+            check(skills.skillNames[0] === "nowcast",
+                  "the search matches a description (\"rain\")", skills.skillNames.join(","))
+            skills.setSearchQuery("")
+            root.step = 112
+            return
+        }
+        case 112: {
+            if (skills.skillNames.length !== 3)
+                return
+            skills.setCategoryFilter("weather")
+            root.step = 113
+            return
+        }
+        case 113: {
+            if (skills.skillNames.length !== 2)
+                return
+            check(skills.skillNames.join(",") === "nowcast,weather-alerts",
+                  "the weather category keeps its two skills", skills.skillNames.join(","))
+            skills.setCategoryFilter("All")
+            root.step = 114
+            return
+        }
+        case 114: {
+            if (skills.skillNames.length !== 3)
+                return
+            skills.toggle("kanban-triage", true)
+            root.step = 115
+            return
+        }
+        case 115: {
+            // The toggle PUTs {name, enabled}; the re-list shows the new state.
+            const idx = skills.skillNames.indexOf("kanban-triage")
+            if (idx < 0 || skills.skillEnabled[idx] !== "true" || skills.toggling !== "")
+                return
+            check(skills.lastWriteCall === "PUT api/skills/toggle",
+                  "toggle PUTs the exact toggle path", skills.lastWriteCall)
+            check(skills.lastWriteBody === "{\"name\":\"kanban-triage\",\"enabled\":true}",
+                  "toggle body is exactly {name, enabled}", skills.lastWriteBody)
+            skills.openEditor("nowcast")
+            root.step = 116
+            return
+        }
+        case 116: {
+            // The editor reads the content first (read → edit → save).
+            if (!skills.editorOpen || skills.editorLoading || skills.editorText === "")
+                return
+            check(skills.editorName === "nowcast" && skills.editorText.indexOf("# nowcast") === 0,
+                  "the content editor loads the skill body", skills.editorText)
+            check(!skills.editorDirty, "a freshly loaded editor is clean", String(skills.editorDirty))
+            skills.editorSetText("# saved by smoke")
+            root.step = 117
+            return
+        }
+        case 117: {
+            if (!skills.editorDirty)
+                return
+            check(skills.editorDirty, "an edit makes the editor dirty")
+            skills.closeEditor() // cancel: the draft is discarded
+            root.step = 118
+            return
+        }
+        case 118: {
+            if (skills.editorOpen)
+                return
+            check(!skills.editorOpen, "cancel closes the editor")
+            skills.openEditor("nowcast")
+            root.step = 119
+            return
+        }
+        case 119: {
+            if (!skills.editorOpen || skills.editorLoading || skills.editorText === "")
+                return
+            check(skills.editorText.indexOf("# nowcast") === 0,
+                  "cancel discarded the draft: a reopen shows the saved body", skills.editorText)
+            skills.editorSetText("# saved by smoke")
+            skills.saveEditor()
+            root.step = 120
+            return
+        }
+        case 120: {
+            if (skills.editorSaving || skills.lastWriteCall !== "PUT api/skills/content")
+                return
+            check(skills.lastWriteBody === "{\"name\":\"nowcast\",\"content\":\"# saved by smoke\"}",
+                  "save PUTs exactly {name, content}", skills.lastWriteBody)
+            check(!skills.editorDirty, "a successful save clears the dirty flag")
+            check(skills.toast === "Skill saved successfully", "the save toast confirms", skills.toast)
+            skills.closeEditor()
+            root.step = 121
+            return
+        }
+        case 121: {
+            if (skills.editorOpen)
+                return
+            // Uninstall gate 1: a built-in skill is refused before any write.
+            skills.requestUninstall("nowcast")
+            root.step = 122
+            return
+        }
+        case 122: {
+            if (skills.toast.indexOf("not a hub skill") === -1)
+                return
+            check(skills.uninstallPending === "", "a non-hub skill never arms the confirm")
+            skills.requestUninstall("kanban-triage")
+            root.step = 123
+            return
+        }
+        case 123: {
+            if (skills.uninstallPending !== "kanban-triage")
+                return
+            check(skills.lastWriteCall === "PUT api/skills/content",
+                  "arming the uninstall confirm writes nothing", skills.lastWriteCall)
+            skills.cancelUninstall()
+            root.step = 124
+            return
+        }
+        case 124: {
+            if (skills.uninstallPending !== "")
+                return
+            check(skills.skillNames.indexOf("kanban-triage") !== -1,
+                  "cancelling the confirm keeps the skill installed")
+            skills.requestUninstall("kanban-triage")
+            root.step = 125
+            return
+        }
+        case 125: {
+            if (skills.uninstallPending !== "kanban-triage")
+                return
+            skills.confirmUninstall()
+            root.step = 126
+            return
+        }
+        case 126: {
+            if (skills.skillNames.indexOf("kanban-triage") !== -1 || skills.uninstalling !== "")
+                return
+            check(skills.lastWriteCall === "POST api/skills/hub/uninstall",
+                  "confirmed uninstall POSTs the uninstall path", skills.lastWriteCall)
+            check(skills.lastWriteBody === "{\"name\":\"kanban-triage\"}",
+                  "uninstall body is exactly {name}", skills.lastWriteBody)
+            check(skills.totalInstalled === 2 && skills.toast === "Uninstalled: kanban-triage",
+                  "the re-list drops the skill and the toast confirms", skills.toast)
+            skills.setView("hub")
+            root.step = 127
+            return
+        }
+        case 127: {
+            // The hub landing: sources + featured (loaded on the view switch).
+            if (skills.hubSourceLabels.length !== 2 || skills.hubFeaturedNames.length !== 1)
+                return
+            check(skills.hubSourceLabels[0] === "Hermes Hub" && skills.hubSourceTones[0] === "accent",
+                  "the hub source chip renders with its label and accent tone",
+                  skills.hubSourceLabels[0])
+            check(skills.hubSourceLabels[1] === "MCP index · rate limited"
+                  && skills.hubSourceTones[1] === "warning",
+                  "a rate-limited source chip carries the suffix and warning tone",
+                  skills.hubSourceLabels[1])
+            check(skills.hubFeaturedNames[0] === "kanban", "featured skills render",
+                  skills.hubFeaturedNames.join(","))
+            check(skills.hubLanding, "the landing shows before any search")
+            skills.hubSearch("weather")
+            root.step = 128
+            return
+        }
+        case 128: {
+            if (skills.hubNames.length !== 2 || skills.hubSearching)
+                return
+            check(skills.hubNames.join(",") === "weather-radar,nowcast",
+                  "hub search results render in wire order", skills.hubNames.join(","))
+            check(skills.hubInstalled.join(",") === "false,true",
+                  "the installed map marks already-installed hub skills",
+                  skills.hubInstalled.join(","))
+            check(skills.hubSourceCues[0] === "hub" && skills.hubSourceCueTones[0] === "accent",
+                  "hub result cards carry the source-badge cue")
+            check(skills.hubSourceCounts === "hub 2 · mcp 0", "the per-source counts line",
+                  skills.hubSourceCounts)
+            check(skills.hubTimedOut === "mcp", "timed-out sources are shown", skills.hubTimedOut)
+            check(!skills.hubLanding, "a non-empty query leaves the landing")
+            skills.install("org/hub/weather-radar")
+            root.step = 129
+            return
+        }
+        case 129: {
+            if (skills.installing !== "" || skills.lastWriteCall !== "POST api/skills/hub/install"
+                    || skills.skillNames.indexOf("weather-radar") === -1)
+                return
+            check(skills.lastWriteBody === "{\"identifier\":\"org/hub/weather-radar\"}",
+                  "install body is exactly {identifier}", skills.lastWriteBody)
+            check(skills.toast === "Installed: org/hub/weather-radar", "the install toast confirms",
+                  skills.toast)
+            check(skills.totalInstalled === 3, "the post-install re-list adds the skill",
+                  String(skills.totalInstalled))
+            check(skills.hubInstalled[0] === "true", "the hub card flips to installed")
+            skills.preview("org/hub/weather-radar")
+            root.step = 130
+            return
+        }
+        case 130: {
+            if (skills.previewIdentifier !== "org/hub/weather-radar" || skills.previewLoading
+                    || skills.previewText === "")
+                return
+            check(skills.previewText.indexOf("# org/hub/weather-radar") === 0,
+                  "the preview shows the full skill body", skills.previewText)
+            skills.scan("org/hub/weather-radar")
+            root.step = 131
+            return
+        }
+        case 131: {
+            if (!skills.scanPresent || skills.scanLoading)
+                return
+            check(skills.scanVerdict === "warn" && skills.scanVerdictTone === "warning",
+                  "the scan verdict renders with its tone",
+                  skills.scanVerdict + "/" + skills.scanVerdictTone)
+            check(skills.scanPolicyLabel === "Needs confirmation" && skills.scanPolicyTone === "warning",
+                  "the scan policy renders as its label", skills.scanPolicyLabel)
+            check(skills.scanLines.indexOf("[medium] network — SKILL.md:12") !== -1,
+                  "the finding renders as file:line", skills.scanLines.join(" | "))
+            check(skills.lastWriteCall === "POST api/skills/hub/install",
+                  "the scan is advisory: it writes nothing", skills.lastWriteCall)
+            skills.clearPreview()
+            skills.clearScan()
+            root.step = 132
+            return
+        }
+        case 132: {
+            if (skills.previewIdentifier !== "" || skills.scanPresent)
+                return
+            skills.updateAll()
+            root.step = 133
+            return
+        }
+        case 133: {
+            if (skills.updating || skills.lastWriteCall !== "POST api/skills/hub/update")
+                return
+            check(skills.lastWriteBody === "{}", "update sends the empty object", skills.lastWriteBody)
+            check(skills.toast === "Skills updated", "the update toast confirms", skills.toast)
+            skills.setView("installed")
+            root.step = 134
+            return
+        }
+        case 134: {
+            if (skills.view !== "installed" || skills.skillNames.length !== 3)
+                return
+            check(skills.skillNames.join(",") === "nowcast,weather-alerts,weather-radar",
+                  "the installed view re-lists after every action", skills.skillNames.join(","))
+            root.step = 135
             root.finish()
             return
         }

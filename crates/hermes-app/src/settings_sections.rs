@@ -31,7 +31,7 @@ pub struct Section {
 /// `plugins` (the locked order config, model, toolsets, skills, plugins,
 /// providers, keys — the other section rows land with their own cards and
 /// slot in before `plugins` / after it as the order dictates).
-pub const SETTINGS_SECTIONS: [Section; 6] = [
+pub const SETTINGS_SECTIONS: [Section; 7] = [
     Section {
         id: "config",
         label: "Config",
@@ -49,6 +49,14 @@ pub const SETTINGS_SECTIONS: [Section; 6] = [
         id: "toolsets",
         label: "Toolsets",
         qml_path: "qml/settings/toolsets.qml",
+    },
+    // Card E3.9: `skills` follows config/model/toolsets and precedes
+    // plugins (the locked order config, model, toolsets, skills,
+    // plugins, providers, keys).
+    Section {
+        id: "skills",
+        label: "Skills",
+        qml_path: "qml/settings/skills.qml",
     },
     Section {
         id: "plugins",
@@ -116,7 +124,18 @@ mod tests {
             section_by_id("plugins").map(|s| s.qml_path),
             Some("qml/settings/plugins.qml")
         );
-        assert_eq!(sections().len(), 6);
+        assert_eq!(sections().len(), 7);
+    }
+
+    #[test]
+    fn skills_row_resolves_before_plugins() {
+        let pos = |id: &str| sections().iter().position(|s| s.id == id).unwrap();
+        assert!(pos("config") < pos("skills"));
+        assert!(pos("skills") < pos("plugins"));
+        assert_eq!(
+            section_by_id("skills").map(|s| s.qml_path),
+            Some("qml/settings/skills.qml")
+        );
     }
 
     #[test]
