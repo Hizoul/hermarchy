@@ -27,6 +27,10 @@ const OPS_METHODS: &[&str] = &[
 /// notifications table).
 const SCHEDULING_METHODS: &[&str] = &["cron.manage"];
 
+/// E3.1 typed config methods, re-pinned with exact param tables (T3
+/// descriptors; profile is wire-only — subtracted, see the config gate).
+const CONFIG_METHODS: &[&str] = &["config.get", "config.set"];
+
 fn contract() -> ContractIndex {
     ContractIndex::parse(FIXTURE).expect("vendored openrpc.json parses as the gateway contract")
 }
@@ -357,6 +361,105 @@ fn ops_profile_scope_matches_the_mobile_allowlist() {
         assert!(
             !scoped.contains(&name),
             "{name} must NOT be profile-scoped (absent from mobile's allowlist)"
+        );
+    }
+}
+
+// ── E3.1: config-surface pins ───────────────────────────────────────────────
+
+#[test]
+fn contract_still_exposes_the_config_surface() {
+    // config.get/config.set stay TYPED (T3 descriptors, profile-scoped) and
+    // are re-pinned here; config.show + reload.env are contract-PRESENT but
+    // UNCONSUMED by mobile (no WsMethods constant, no caller) → PIN-ONLY per
+    // the E3.1 card: presence gate only, deliberately NOT typed. Do not
+    // convert them to descriptors without a consuming screen card.
+    let idx = contract();
+    for name in ["config.get", "config.set", "config.show", "reload.env"] {
+        assert!(
+            idx.is_method(name),
+            "contract dropped config-surface method '{name}'"
+        );
+    }
+}
+
+#[test]
+fn config_param_tables_match_the_fixture_exactly() {
+    // E1.1-style exact gate for the two TYPED config methods (E3.1 drift
+    // pin): the declared (key, required) table must EXACTLY equal the
+    // fixture's params properties minus the wire-only `profile` — config.get
+    // and config.set are both in mobile's PROFILE_SCOPED_METHODS
+    // (WsMethods.kt:204-205), so the WS layer injects profile and the typed
+    // params must never carry it as a field (T3 decision, re-pinned).
+    //
+    // ONE documented client-strict delta is allowed: the fixture marks
+    // `config.set.value` OPTIONAL (default "") while the typed client
+    // requires it — mobile `ConfigModel.kt:6-17` ALWAYS ENCODES
+    // `key`/`value`, and `config_set_value_required_rust_side` pins the
+    // over-strictness (a client that requires more can never send an
+    // illegal frame). REQUIRED flags may never go the other way.
+    let idx = contract();
+    for name in CONFIG_METHODS {
+        let schema = idx
+            .params_schema(name)
+            .unwrap_or_else(|| panic!("{name}: no params schema"));
+        let mut expected: Vec<(String, bool)> = schema
+            .properties
+            .iter()
+            .filter(|key| key.as_str() != "profile")
+            .map(|key| (key.clone(), schema.required.contains(key)))
+            .collect();
+        expected.sort();
+        // Apply the one allowed client-strict override, so a plain
+        // comparison stays meaningful.
+        if *name == "config.set" {
+            let value = expected
+                .iter_mut()
+                .find(|(key, _)| key == "value")
+                .unwrap_or_else(|| panic!("config.set: fixture lost the `value` param"));
+            assert!(
+                !value.1,
+                "config.set: the fixture grew a REQUIRED `value` — drop config_set's \
+                 client-strict override and the config_set_value_required_rust_side pin together"
+            );
+            value.1 = true;
+        }
+        let mut declared: Vec<(String, bool)> = hermes_proto::methods::typed_methods()
+            .into_iter()
+            .find(|m| m.name() == *name)
+            .unwrap_or_else(|| panic!("{name}: not a typed method"))
+            .params_keys()
+            .iter()
+            .map(|(k, r)| (k.to_string(), *r))
+            .collect();
+        declared.sort();
+        assert_eq!(
+            declared, expected,
+            "{name}: declared params table drifted from the fixture"
+        );
+    }
+}
+
+#[test]
+fn config_surface_has_no_change_notifications() {
+    // Deliberate NEGATIVE pin (E3.1): the fixture's x-notifications carries
+    // NO change-push event for any config/env/skills/plugins/toolsets
+    // surface — every E3 REST family is manual-refresh with post-action
+    // re-list, and desktop clients must not invent consumers for pushes
+    // that do not exist. If upstream ADDS one of these this test trips:
+    // re-evaluate the manual-refresh decision on the relevant screen cards
+    // FIRST (mobile-conservative), then update this pin deliberately.
+    let idx = contract();
+    for name in [
+        "config.changed",
+        "env.changed",
+        "skills.changed",
+        "plugins.changed",
+        "toolsets.changed",
+    ] {
+        assert!(
+            !idx.notifications().any(|n| n == name),
+            "upstream added '{name}' — re-evaluate the E3 manual-refresh decision before consuming it"
         );
     }
 }

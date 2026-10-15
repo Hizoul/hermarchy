@@ -1254,3 +1254,556 @@ async fn kanban_patch_401_is_typed_auth_expired_never_retried() {
         if message.contains("session token expired")));
     server.verify().await;
 }
+
+// ── E3.1: REST config core (config / env / credentials / restart / status) ──
+
+use hermes_proto::rest::{
+    ActionResponse, ActionStatusResponse, ConfigSchemaResponse, ConfigUpdateRequest,
+    CredentialPoolAddRequest, EnvVarConfig, EnvVarDeleteRequest, EnvVarRevealRequest,
+    EnvVarRevealResponse, EnvVarUpdate, RawConfigResponse, UpdateRawConfigRequest,
+};
+
+/// Closure matcher for a query param's ABSENCE — the `absent_header` pattern
+/// over the url query (`get_config` omits the `profile` pair when None).
+fn absent_query_param(name: &'static str) -> impl Fn(&Request) -> bool + Send + Sync + Copy {
+    move |request: &Request| !request.url.query_pairs().any(|(k, _)| k == name)
+}
+
+#[tokio::test]
+async fn get_config_cookie_mode_sends_the_profile_pair_and_get_config_omits_it() {
+    let server = MockServer::start().await;
+    // profile pair present (getSavedConfig shape, HermesApiService.kt:558).
+    Mock::given(method("GET"))
+        .and(path("/api/config"))
+        .and(query_param("profile", "work"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt",
+            "display_key": {"deep": [1, 2]}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // No profile at all (plain getConfig shape) — profile must be absent.
+    Mock::given(method("GET"))
+        .and(path("/api/config"))
+        .and(absent_query_param("profile"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"yolo": "off"})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let scoped = client.get_config(Some("work")).await.expect("scoped map");
+    // Arbitrary-JSON values decode as raw JsonElement values.
+    assert_eq!(scoped.get("model").and_then(Value::as_str), Some("gpt"));
+    assert_eq!(
+        scoped["display_key"],
+        json!({"deep": [1, 2]}),
+        "Map<String, JsonElement> values stay raw JSON"
+    );
+    let plain = client.get_config(None).await.expect("plain map");
+    assert_eq!(plain.get("yolo").and_then(Value::as_str), Some("off"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn update_config_puts_the_config_map_and_accepts_any_2xx_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/api/config"))
+        .and(body_json(json!({
+            "config": {"model": "gpt", "reasoning": {"depth": "high"}},
+            "profile": "work"
+        })))
+        .respond_with(ResponseTemplate::new(200)) // EMPTY 200 (Response<Unit>)
+        .expect(1)
+        .mount(&server)
+        .await;
+    // No profile → the profile key is simply absent from the body.
+    Mock::given(method("PUT"))
+        .and(path("/api/config"))
+        .and(body_json(json!({"config": {"yolo": "on"}})))
+        .respond_with(ResponseTemplate::new(200).set_body_string("junk ignored"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let mut config = serde_json::Map::new();
+    config.insert("model".into(), json!("gpt"));
+    config.insert("reasoning".into(), json!({"depth": "high"}));
+    let mut plain = serde_json::Map::new();
+    plain.insert("yolo".into(), json!("on"));
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    client
+        .update_config(ConfigUpdateRequest {
+            config,
+            profile: Some("work".into()),
+        })
+        .await
+        .expect("scoped update");
+    client
+        .update_config(ConfigUpdateRequest {
+            config: plain,
+            profile: None,
+        })
+        .await
+        .expect("plain update");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_raw_config_and_update_raw_config_yaml_round_trip() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/config/raw"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "path": "/home/me/.hermes/config.yaml",
+            "yaml": "model: gpt\n"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/config/raw"))
+        .and(body_json(json!({"yaml_text": "model: claude\n"})))
+        .respond_with(ResponseTemplate::new(200)) // empty 200
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let raw: RawConfigResponse = client.get_raw_config().await.expect("raw");
+    assert_eq!(raw.yaml.as_deref(), Some("model: gpt\n"));
+    client
+        .update_raw_config(UpdateRawConfigRequest {
+            yaml_text: "model: claude\n".into(),
+            profile: None,
+        })
+        .await
+        .expect("raw update");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_config_schema_decodes_fields_and_category_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/config/schema"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "fields": {
+                "model": {"type": "string", "category": "models",
+                          "description": "default model", "clearable": true},
+                "yolo": {"type": "boolean", "searchable": true}
+            },
+            "category_order": ["models", "misc"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let schema: ConfigSchemaResponse = client.get_config_schema().await.expect("schema");
+    assert_eq!(schema.category_order, vec!["models", "misc"]);
+    let model = &schema.fields["model"];
+    assert_eq!(model.field_type, "string", "wire key `type`");
+    assert_eq!(model.description.as_deref(), Some("default model"));
+    assert!(model.clearable && !model.searchable);
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_config_defaults_decodes_the_map_of_json_elements() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/config/defaults"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "model": "gpt",
+            "yolo": false,
+            "toolsets": ["desktop", "terminal"],
+            "nested": {"a": 1}
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let defaults = client.get_config_defaults().await.expect("defaults");
+    assert_eq!(defaults.get("model").and_then(Value::as_str), Some("gpt"));
+    assert_eq!(defaults.get("yolo").and_then(Value::as_bool), Some(false));
+    assert_eq!(
+        defaults
+            .get("toolsets")
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_env_vars_cookie_mode_decodes_the_map() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/env"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ANTHROPIC_API_KEY": {
+                "is_set": true, "redacted_value": "…ab12", "is_password": true,
+                "description": "Anthropic", "url": "https://console.anthropic.com"
+            },
+            "HERMES_TIMEZONE": {
+                "is_set": false, "is_password": false, "category": "misc"
+            }
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let vars = client.get_env_vars().await.expect("env map");
+    let anthropic: &EnvVarConfig = vars.get("ANTHROPIC_API_KEY").expect("anthropic row");
+    assert!(anthropic.is_set && anthropic.is_password);
+    assert_eq!(anthropic.redacted_value.as_deref(), Some("…ab12"));
+    let tz: &EnvVarConfig = vars.get("HERMES_TIMEZONE").expect("tz row");
+    assert!(!tz.is_set && !tz.is_password);
+    assert!(tz.redacted_value.is_none() && tz.description.is_none());
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn update_env_var_puts_the_body_and_accepts_any_2xx_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .and(path("/api/env"))
+        .and(body_json(json!({
+            "key": "ANTHROPIC_API_KEY",
+            "value": "sk-example-not-a-secret",
+            "profile": "work"
+        })))
+        .respond_with(ResponseTemplate::new(200)) // EMPTY 200 (Response<Unit>)
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/env"))
+        .and(body_json(json!({"key": "TZ", "value": "Europe/Berlin"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ignored": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    client
+        .update_env_var(EnvVarUpdate {
+            key: "ANTHROPIC_API_KEY".into(),
+            value: "sk-example-not-a-secret".into(),
+            profile: Some("work".into()),
+        })
+        .await
+        .expect("set with profile");
+    client
+        .update_env_var(EnvVarUpdate {
+            key: "TZ".into(),
+            value: "Europe/Berlin".into(),
+            profile: None,
+        })
+        .await
+        .expect("set without profile");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn delete_env_var_sends_a_bodied_delete() {
+    let server = MockServer::start().await;
+    // ONLY a body_json mock is mounted: a bodyless DELETE would fail to
+    // match (5xx + call error) — the success path with expect(1) PROVES the
+    // DELETE carried the JSON body (mobile @HTTP hasBody = true).
+    Mock::given(method("DELETE"))
+        .and(path("/api/env"))
+        .and(body_json(
+            json!({"key": "ANTHROPIC_API_KEY", "profile": "work"}),
+        ))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    client
+        .delete_env_var(EnvVarDeleteRequest {
+            key: "ANTHROPIC_API_KEY".into(),
+            profile: Some("work".into()),
+        })
+        .await
+        .expect("bodied delete");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn reveal_env_var_posts_and_decodes_the_value() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/api/env/reveal"))
+        .and(body_json(json!({"key": "ANTHROPIC_API_KEY"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "key": "ANTHROPIC_API_KEY", "value": "sk-example-not-a-secret"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let revealed: EnvVarRevealResponse = client
+        .reveal_env_var(EnvVarRevealRequest {
+            key: "ANTHROPIC_API_KEY".into(),
+            profile: None,
+        })
+        .await
+        .expect("reveal");
+    // Example value only (fixture rule) — the typed decode is the assertion.
+    assert_eq!(revealed.key, "ANTHROPIC_API_KEY");
+    assert_eq!(revealed.value, "sk-example-not-a-secret");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn credential_pool_round_trip_get_add_remove() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/credentials/pool"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "providers": [{
+                "provider": "openrouter",
+                "entries": [{"index": 0, "label": "work",
+                             "token_preview": "…ab12", "auth_type": "api_key",
+                             "last_status": "ok"}]
+            }]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // Exact body: the credential rides the `api_key` wire name.
+    Mock::given(method("POST"))
+        .and(path("/api/credentials/pool"))
+        .and(body_json(json!({
+            "provider": "openrouter",
+            "api_key": "sk-example-not-a-secret",
+            "label": "work"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "name": "credentials-pool-add"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/credentials/pool/openrouter/0"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ok": true})))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let pool = client.get_credential_pool().await.expect("pool");
+    let provider = &pool.providers.unwrap()[0];
+    assert_eq!(provider.provider.as_deref(), Some("openrouter"));
+    let entry = &provider.entries.clone().unwrap()[0];
+    assert_eq!(entry.index, Some(0));
+    assert_eq!(entry.token_preview.as_deref(), Some("…ab12"));
+
+    let added: ActionResponse = client
+        .add_credential_pool_entry(CredentialPoolAddRequest {
+            provider: "openrouter".into(),
+            api_key: "sk-example-not-a-secret".into(),
+            label: Some("work".into()),
+        })
+        .await
+        .expect("add");
+    assert_eq!(added.ok, Some(true));
+
+    let removed: ActionResponse = client
+        .remove_credential_pool_entry("openrouter", 0)
+        .await
+        .expect("remove");
+    assert_eq!(removed.ok, Some(true));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn restart_gateway_sends_the_explicit_empty_body_in_cookie_mode() {
+    let server = MockServer::start().await;
+    // Cookie mode (a gated restart): NO Authorization header ever. ONLY a
+    // body_json({}) mock is mounted, so a BODYLESS POST fails to match —
+    // this pins the explicit `{}` body the card mandates, the union-safe
+    // shape both backend revisions accept (protocol-notes restart bullet).
+    Mock::given(method("POST"))
+        .and(path("/api/gateway/restart"))
+        .and(header("cookie", "hermes_session_at=sess-1"))
+        .and(absent_header("authorization"))
+        .and(body_json(json!({})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "ok": true, "pid": 4242, "name": "gateway-restart"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Basic {
+            username: "admin".into(),
+            password: String::new(),
+        },
+    );
+    client.set_session_cookie(Some("sess-1"));
+    let restarted: ActionResponse = client.restart_gateway().await.expect("restart");
+    assert_eq!(restarted.ok, Some(true));
+    assert_eq!(restarted.pid, Some(4242));
+    assert_eq!(restarted.name.as_deref(), Some("gateway-restart"));
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn get_action_status_sends_the_default_lines_query_and_decodes() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/actions/gateway-restart/status"))
+        .and(query_param("lines", "200")) // mobile's always-sent default
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "exit_code": 0, "lines": ["spawning gateway restart"],
+            "name": "gateway-restart", "pid": 4242, "running": false
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/actions/setup/status"))
+        .and(query_param("lines", "50")) // override arm (E3.7 post-setup)
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "running": true
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "tok-1".into(),
+        },
+    );
+    let status: ActionStatusResponse = client
+        .get_action_status("gateway-restart", None)
+        .await
+        .expect("status");
+    assert_eq!(status.exit_code, Some(0));
+    assert_eq!(status.running, Some(false));
+    assert_eq!(
+        status.lines.as_deref(),
+        Some(["spawning gateway restart".to_owned()].as_slice())
+    );
+    let overridden: ActionStatusResponse = client
+        .get_action_status("setup", Some(50))
+        .await
+        .expect("override");
+    assert_eq!(overridden.running, Some(true));
+    assert!(overridden.exit_code.is_none(), "tolerant decode");
+    server.verify().await;
+}
+
+#[tokio::test]
+async fn config_and_env_delete_401_are_typed_auth_expired_never_retried() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/config"))
+        .and(header("authorization", "Bearer stale-tok"))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "detail": "session token expired"
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    // The bodied DELETE classifies too (non-2xx → typed, detail-less body).
+    Mock::given(method("DELETE"))
+        .and(path("/api/env"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("expired"))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: "stale-tok".into(),
+        },
+    );
+    let err = client.get_config(None).await.expect_err("401 must fail");
+    assert!(matches!(err, RestError::AuthExpired { ref message }
+        if message.contains("session token expired")));
+    let err = client
+        .delete_env_var(EnvVarDeleteRequest {
+            key: "K".into(),
+            profile: None,
+        })
+        .await
+        .expect_err("401 must fail");
+    assert!(matches!(err, RestError::AuthExpired { .. }));
+    server.verify().await;
+}
