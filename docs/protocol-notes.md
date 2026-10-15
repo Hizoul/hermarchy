@@ -4243,3 +4243,98 @@ the bullets below record only what the E3.10 engine/UI consume.
 - Confirm gates: remove (dialog) and update-consent (dialog) only — exactly
   the mobile gates. Enable/disable has NO confirm on mobile; the desktop
   matches (no confirm) and says so in the QML.
+
+## E3.6 settings model section (2026-10-15)
+
+Mobile sources traced (read-only `../mobile/`): `app/src/main/java/com/m57/hermescontrol/ui/model/ModelScreen.kt`,
+`ui/model/ModelViewModel.kt`, and the three dialogs/cards the card named, which live under
+`ui/model/components/` (card paths `ModelPickerDialog.kt`/`MoaConfigDialog.kt`/`ModelCapabilitySummary.kt`
+are correct by filename only; the directory is `components/`). Engine wire shapes are E3.2's
+`crates/hermes-proto/src/rest/model.rs` (table above, not repeated).
+
+### Screen anatomy and what each control actually calls
+- Settings card (`ModelScreen.kt` `ModelSettingsSection` :320-430): three rows — MAIN model
+  (`Change` → `openMainModelPicker`), AUXILIARY tasks (`Configure` → `AuxTasksDialog`), MOA
+  (`Configure`, enabled only once the MoA config loaded, value `"N ref · agg/short-model"`).
+- Provider catalog (`ModelScreen.kt` `ProviderCard` :715+, `PinnedSectionCard` :579+): a model click
+  calls `viewModel.selectModel(slug, model)` (:195, :230). The active profile is shown in the cards
+  (`activeProfile?.provider == slug && activeProfile.model == model` :830) — "current" highlighting.
+- Model picker (`components/ModelPickerDialog.kt`): reusable, used by the MAIN row (`:263-276`),
+  the AUX change (`:289-300`); provider expansion + free-text search over provider name/slug/model
+  (`filteredProvidersWithModels`); capability cue per row via `ModelCapabilitySummary`.
+- Aux dialog (`ModelScreen.kt` `AuxTasksDialog` :478-575): six fixed tasks (`AUX_TASKS`,
+  `ModelViewModel.kt:40-48`: vision, session_search, summarizer, code_exec, computer_use, web_search).
+  Each row shows `auto (use main model)` or `provider · model|(provider default)`; `Change` →
+  aux picker; footer `Reset all to auto` (`__reset__`).
+- MoA dialog (`components/MoaConfigDialog.kt` :46-210 editor, :395-492 slot picker): preset chips
+  (select), `Set default` / `Delete` (only when >1 preset), new-preset name + add (seeds from the
+  current preset, else from the top-level config), reference list (`Change` per slot, `Remove` when
+  >1), `Add reference` (appends a copy of the AGGREGATOR slot), aggregator `Change`; `Save` →
+  `saveMoaConfig(draft)`; Cancel dismisses. Inline slot picker = provider/model search + `Back`.
+
+### The five write call sites (what each user intent maps to)
+- `ModelViewModel.kt:340` MAIN picker → `POST api/model/set {scope:"main", provider, model}`.
+- `ModelViewModel.kt:402` MAIN confirm-resend → same request with `confirm_expensive_model: true`.
+  Trigger: `:352` `confirm_required == true` → dialog (`modelPickerConfirmMessage`) → Continue
+  re-POSTs; Cancel drops it (`dismissModelPickerConfirm`).
+- `ModelViewModel.kt:478` AUX change → `POST api/model/set {scope:"auxiliary", task, provider, model}`.
+- `ModelViewModel.kt:518` AUX reset-all → `POST api/model/set {scope:"auxiliary", task:"__reset__",
+  provider:"", model:""}`.
+- `ModelViewModel.kt:627` PROFILE model (the catalog click, `selectModel`) →
+  `PUT api/profiles/{activeName}/model {provider, model}`; the active name is the cached
+  `uiState.activeProfile.name` or a fresh `GET api/profiles/active` when uncached (:598-622).
+- MoA save (`saveMoaConfig`, :558-589) → `PUT api/model/moa` with the WHOLE config (not a preset).
+  No wire op for MoA preset selection/default/delete — those are draft-only (local to the dialog).
+
+### Load and post-action reloads
+- `loadAll` (:120-222): GET `api/profiles/active`, `api/profiles`, `api/model/auxiliary`,
+  `api/model/moa` concurrently (phase 1, rendered as soon as they land), then the catalog
+  (`ModelCatalogStore.ensureLoaded(forceRefresh = refresh)`, phase 2).
+- `loadQuick` (:225-280, after every assignment/profile write): active profile + profiles +
+  aux (NOT moa, NOT catalog). The MoA save does not re-list — it replaces `moaConfig` from the PUT
+  response (:568-576).
+- `loadModelCapabilities` (:282-319): `GET api/model/info` (`?profile=` when a scope is pinned).
+  Its ONLY use on mobile is enrichment: `withModelInfoCapabilities` merges the canonical row into
+  the matching provider's per-model capability map (:306-313). The screen never RENDERS
+  `modelInfo` (grep-verified: no `modelInfo` reference in `ModelScreen.kt`).
+
+### Delta — catalog transport (recorded, card-locked)
+- Mobile's catalog is WS `model.options` through `ModelCatalogStore` + `ModelOptionsRepository`
+  (`data/ws/ModelOptionsRepository.kt:22`, `ModelCatalogStore.kt:161-205`). The E3.6 card locks
+  the desktop catalog to REST `GET api/model/options` (`refresh` + `include_unconfigured` both sent).
+  The result shape is the same `ModelOptionsResponse` (E3.2 `rest/model.rs`), so the desktop never
+  consumes the WS result here. WS is not used by the desktop Model section.
+- Writes on mobile never go over WS config.set / model.* — the ViewModel's only write channel is REST
+  (grep: no `WsClient`/`config.set` call in `ui/model/`). So the chat composer's model switch
+  (session-scoped `/model`, mobile `ModelPickerDialog` reuse for in-session hot-swap, #589) stays
+  out of this section (T8/chat territory, locked).
+
+### Delta — card-spec items the mobile screen does not have
+- "Worker-profile picker": mobile has NO profile picker on the model screen. `GET api/profiles` is
+  read only to find the ACTIVE profile's row (`ModelViewModel.kt:160-165`); the profile SWITCH
+  (`POST api/profiles/active`, `ProfileSwitchCoordinator.kt:60`) is a separate, app-wide flow not
+  on this screen. Desktop shows the active profile's name + its model/provider and writes that
+  profile's model (`:627`); no profile switching here (recorded, not dropped).
+- "Info header with context lengths": mobile renders no `api/model/info` header (see above). The
+  card's step-3 header is kept as a desktop addition: active main model + `effective_context_length`
+  (plus the auto/config values); no new REST call (the same GET feeds the enrichment).
+- Pinned models (`AuthManager.getPinnedModels`, `PinnedModel`, pin/unpin, 15-cap): mobile-local
+  preference store with no wire surface (`ModelViewModel.kt:658-698`, the E3.2 "out of scope"
+  recorded delta). Not ported here; the picker shows the full catalog only.
+- Component paths: the card's three dialog/summary files are `ui/model/components/*.kt`.
+
+### Desktop decisions locked for E3.6
+- Engine `crates/hermes-app/src/model.rs` (Qt-free, serial inbox loop like config.rs); bridge
+  `model_bridge.rs` (QObject `ModelSettings`, property/invokable names explicit `cxx_name`); QML
+  `qml/settings/model.qml`. Section row `{id: "model", label: "Model", qml_path:
+  "qml/settings/model.qml"}` appended after `config`.
+- Write requests are built by PURE descriptors (`WriteCall`: method + path + JSON body) so the
+  wire shape is asserted without sockets: `settings_smoke.rs` row `model section: write descriptors`.
+- Picker target is an explicit engine state (`main | profile | aux:<task> | moa-ref:<i> | moa-agg`);
+  every catalog click dispatches on it. The default target is `profile` (mobile's card click).
+- MoA is an engine-owned DRAFT (`moa_saved` vs `moa_draft`). Preset/slot/default/delete edits never
+  touch the wire; only Save PUTs the whole config. Numeric text inputs are parsed in the engine and
+  surface a typed inline error (no silent coercion); Kotlin defaults (`loud`, 4096, enabled true)
+  come from the proto types.
+- No writes on load: `activate` + `refresh` issue only GETs (the load plan has no WriteCall).
+- Fixture mode (`--settingssmoke` only) is in-memory canned REST, like config.rs.
