@@ -180,6 +180,8 @@ struct EngineState {
     store: Option<ProfileStore>,
     store_error: Option<String>,
     probe: Option<ProbeState>,
+    /// Profile-store dir override (tests). `None` = the XDG-managed default.
+    profiles_dir: Option<std::path::PathBuf>,
 }
 
 /// Handle the qobject owns; methods enqueue ops, results arrive as events.
@@ -193,10 +195,25 @@ pub struct ConnectEngine {
 }
 
 impl ConnectEngine {
+    /// Engine on the default profile store. Publishes the saved list right
+    /// away: nothing else triggers the first load on a fresh launch, and the
+    /// Connect screen stays on its loading state until a `Profiles` event
+    /// arrives (E4.7 follow-up: "Loading saved connections…" forever).
     pub fn new() -> Self {
+        Self::build(None)
+    }
+
+    /// Engine rooted at an explicit profile-store dir (tests; same override
+    /// pattern as `logs.rs` / `sessions.rs`).
+    #[cfg(test)]
+    pub fn with_profiles_dir(dir: std::path::PathBuf) -> Self {
+        Self::build(Some(dir))
+    }
+
+    fn build(profiles_dir: Option<std::path::PathBuf>) -> Self {
         let (tx, rx) = mpsc::channel();
         let inert = std::env::args().any(|arg| arg == "--selftest");
-        Self {
+        let engine = Self {
             rt: Runtime::new().expect("tokio runtime for the connect engine"),
             tx,
             rx: Arc::new(Mutex::new(rx)),
@@ -204,9 +221,12 @@ impl ConnectEngine {
                 store: None,
                 store_error: None,
                 probe: None,
+                profiles_dir,
             })),
             inert,
-        }
+        };
+        engine.reload();
+        engine
     }
 
     /// Drained by the qobject pump on the GUI thread.
@@ -334,13 +354,18 @@ fn send(tx: &Sender<EngineEvent>, event: EngineEvent) {
 /// read/write; it runs inline on background runtime threads, never the Qt
 /// thread (the PLAN.md dedicated-thread rule targets the GUI's store access).
 async fn ensure_store(state: &Arc<Mutex<EngineState>>) -> Result<ProfileStore, String> {
-    {
+    let dir = {
         let st = state.lock().expect("engine state poisoned");
         if let Some(store) = &st.store {
             return Ok(store.clone());
         }
-    }
-    match ProfileStore::open_default() {
+        st.profiles_dir.clone()
+    };
+    let opened = match &dir {
+        Some(dir) => ProfileStore::open(dir),
+        None => ProfileStore::open_default(),
+    };
+    match opened {
         Ok(store) => {
             let mut st = state.lock().expect("engine state poisoned");
             st.store = Some(store.clone());
@@ -769,5 +794,94 @@ async fn finish_connect(
             send(tx, done);
         }
         Err(error) => send(tx, EngineEvent::fail(kind, error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn temp_profiles(tag: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "hermes-connect-test-{tag}-{seq}-{}",
+            std::process::id()
+        ));
+        // The override dir pre-exists; the store contract expects that.
+        std::fs::create_dir_all(&dir).expect("profiles dir");
+        dir
+    }
+
+    fn seed(dir: &std::path::Path, id: &str, port: u16) {
+        let store = ProfileStore::open(dir).expect("open seed profiles");
+        store
+            .upsert(
+                ConnectionProfile {
+                    id: id.to_owned(),
+                    name: format!("127.0.0.1:{port}"),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    base_url: format!("http://127.0.0.1:{port}/"),
+                    auth_mode: ProfileAuthMode::Token,
+                },
+                Some(ProfileSecrets {
+                    token: Some("seed-token".to_owned()),
+                    session_cookie: None,
+                }),
+            )
+            .expect("seed profile");
+    }
+
+    /// E4.7 follow-up regression: with saved profiles on disk, a fresh engine
+    /// publishes both without any caller invoking `reload()`. Before the fix
+    /// nothing triggered the first load, so the Connect screen stayed on
+    /// "Loading saved connections…" forever.
+    #[test]
+    fn fresh_engine_publishes_saved_profiles_without_a_caller() {
+        let dir = temp_profiles("fresh-launch");
+        seed(&dir, "p-one", 9219);
+        seed(&dir, "p-two", 9220);
+
+        let engine = ConnectEngine::with_profiles_dir(dir.clone());
+        let rx = engine.receiver();
+        let event = rx
+            .lock()
+            .expect("receiver")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("Profiles event without an explicit reload");
+
+        assert!(matches!(event.kind, EventKind::Profiles));
+        let payload = event.profiles.expect("profiles payload");
+        let ids: Vec<&str> = payload.profiles.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["p-one", "p-two"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The store cached by the startup load is reused: an explicit reload
+    /// after it still answers (no store-mutex deadlock, no stale list).
+    #[test]
+    fn reload_after_startup_still_answers() {
+        let dir = temp_profiles("reload-after-start");
+        seed(&dir, "p-only", 9219);
+
+        let engine = ConnectEngine::with_profiles_dir(dir.clone());
+        let rx = engine.receiver();
+        let _startup = rx
+            .lock()
+            .expect("receiver")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("startup Profiles event");
+
+        engine.reload();
+        let event = rx
+            .lock()
+            .expect("receiver")
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second Profiles event");
+        assert!(matches!(event.kind, EventKind::Profiles));
+        assert_eq!(event.profiles.expect("payload").profiles.len(), 1);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
