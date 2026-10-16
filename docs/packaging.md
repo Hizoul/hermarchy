@@ -110,3 +110,17 @@ Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apa
 - No `makepkg` run and no build. This is docs-only per the card.
 - No file under `container/`, `scripts/`, `Cargo.*`, or `crates/` was changed.
 - The `omarchy.org` manual pages were not read (web_extract backend unavailable). The `omacom/omarchy` repo tree and raw files were read instead.
+
+## E5.6 outcome
+
+Branch taken: documented no-op. No install adapter, no `packaging/omarchy/` files, no `omarchy-adapter` subcommand in `container/run.sh`.
+
+Why: the E5.1 decision table (above) sets "Omarchy install-time hook: None. Keep runtime detection (T10 theme adapter)." and "Omarchy launcher: no Omarchy-side step needed." Nothing in the package needs install-time wiring on Omarchy hosts. The task card's own rule says a "no hook" decision completes as a documented no-op with no code.
+
+Consequences for the package:
+- The PKGBUILD (E5.5) installs only `/usr/bin/hermes-app`, the desktop file in `/usr/share/applications`, the hicolor icon, and the LICENSE. It has no Omarchy-specific install step.
+- The runtime theme adapter (T10) reads `~/.local/state/omarchy/current/theme/colors.toml` at run time. Its parsing and fallback are unchanged.
+- The package never writes under `~/.config/omarchy`, `~/.local/state/omarchy`, or `~/.config`/`~/.local/state` in general.
+- Reopen this decision only if T10 polling proves insufficient. The mechanism would then be a user-installed `theme-set.d` hook, not a package-time write.
+
+Not verified: the desktop file being picked up by Omarchy's menu on a live Omarchy host. This rests on XDG menu behaviour (see the Omarchy launcher row above) and is still unverified.
