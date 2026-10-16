@@ -21,6 +21,17 @@
 #                                + unit tests + color-literal guard + selftest
 #                                + chatsmoke + sessionsmoke + logssmoke
 #                                + cronsmoke + kanbansmoke + settingssmoke
+#   container/run.sh release  -> E5.2 release build of the app binary
+#                                (cargo build --release -p hermes-app, same
+#                                image). Prints the binary path + sha256 and
+#                                copies it to target/release-dist/hermes-app
+#                                in the repo (gitignored). Then checks ldd
+#                                (no resolved lib outside /usr or /lib64) and
+#                                runs the release binary with
+#                                QT_QPA_PLATFORM=offscreen --selftest. Uses
+#                                its own cache volume (HERMES_RELEASE_CACHE,
+#                                default hermes-desktop-release-cache) so it
+#                                never contends with the dev cache.
 #   container/run.sh hostnet CMD... -> same image/paths with --network host,
 #                                for the LIVE-dashboard legs (live-gw, live-e2e):
 #                                the podman bridge cannot reach a host-bound
@@ -37,8 +48,12 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 net=()
+cache_vol=hermes-desktop-cache
 case "${1:-bash}" in
   hostnet) net+=("--network" "host"); shift ;;
+  release)
+    cache_vol="${HERMES_RELEASE_CACHE:-hermes-desktop-release-cache}"
+    set -- bash container/release-inside.sh ;;
   test)    set -- cargo test --workspace ;;
   build)   set -- cargo build --workspace ;;
   clippy)  set -- cargo clippy --workspace --all-targets -- -D warnings ;;
@@ -73,6 +88,6 @@ exec podman run --rm -i \
   ${net[@]+"${net[@]}"} \
   --userns=keep-id \
   -v "$root":/work:z \
-  -v hermes-desktop-cache:/cache \
+  -v "$cache_vol":/cache \
   -w /work \
   localhost/hermes-desktop-dev:latest "$@"
