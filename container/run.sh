@@ -39,6 +39,14 @@
 #                                and dist/SHA256SUMS (both gitignored). The
 #                                archive is reproducible and its file set is
 #                                asserted by the script.
+#   container/run.sh pkgbuild -> E5.5 Arch package. Runs `tarball` first, then
+#                                makepkg -s inside the Arch image
+#                                (Containerfile.arch, built on demand by
+#                                build-arch.sh) as an unprivileged builder.
+#                                Writes dist/rusty-hermes-desktop-<ver>-<rel>-
+#                                x86_64.pkg.tar.zst and namcap logs to dist/.
+#                                Asserts the payload file list and .SRCINFO sync.
+#                                Private build volume: rusty-hermes-arch-build.
 #   container/run.sh hostnet CMD... -> same image/paths with --network host,
 #                                for the LIVE-dashboard legs (live-gw, live-e2e):
 #                                the podman bridge cannot reach a host-bound
@@ -56,6 +64,9 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 net=()
 cache_vol=hermes-desktop-cache
+cache_mount=/cache
+image=localhost/hermes-desktop-dev:latest
+workdir=/work
 case "${1:-bash}" in
   hostnet) net+=("--network" "host"); shift ;;
   release)
@@ -65,6 +76,16 @@ case "${1:-bash}" in
     cache_vol="${HERMES_RELEASE_CACHE:-hermes-desktop-release-cache}"
     "$root/container/run.sh" release
     set -- bash scripts/package-tarball.sh ;;
+  pkgbuild)
+    # E5.5: makepkg in the Arch image on top of the E5.3 tarball. Runs the
+    # tarball step first so dist/ holds the archive the PKGBUILD pins.
+    "$root/container/run.sh" tarball
+    image=localhost/rusty-hermes-arch:latest
+    cache_vol=rusty-hermes-arch-build
+    cache_mount=/build
+    workdir=/work/packaging/arch
+    podman image exists "$image" || "$root/container/build-arch.sh"
+    set -- bash /work/container/pkgbuild-inside.sh ;;
   test)    set -- cargo test --workspace ;;
   build)   set -- cargo build --workspace ;;
   clippy)  set -- cargo clippy --workspace --all-targets -- -D warnings ;;
@@ -99,6 +120,6 @@ exec podman run --rm -i \
   ${net[@]+"${net[@]}"} \
   --userns=keep-id \
   -v "$root":/work:z \
-  -v "$cache_vol":/cache \
-  -w /work \
-  localhost/hermes-desktop-dev:latest "$@"
+  -v "$cache_vol":"$cache_mount" \
+  -w "$workdir" \
+  "$image" "$@"

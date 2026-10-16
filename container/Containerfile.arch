@@ -1,0 +1,31 @@
+# Arch Linux build image for the Arch PKGBUILD (packaging/arch/).
+#
+# Used only by `container/run.sh pkgbuild`. makepkg refuses to run as root,
+# so the image has an unprivileged `builder` user at uid 1000 (same uid as
+# the host user; run.sh passes --userns=keep-id). makepkg -s installs the
+# PKGBUILD's dependencies through sudo, which is allowed for pacman only.
+#
+# Base: docker.io/library/archlinux:latest (E5.1 decision, docs/packaging.md).
+# Build with container/build-arch.sh.
+
+FROM docker.io/library/archlinux:latest
+
+RUN pacman -Syu --noconfirm && \
+    pacman -S --noconfirm --needed \
+      base-devel \
+      sudo \
+      namcap \
+      git \
+      desktop-file-utils \
+      libxml2 \
+    && pacman -Scc --noconfirm
+
+# uid/gid 1000 matches the host user under --userns=keep-id.
+RUN useradd -m -u 1000 builder \
+ && echo 'builder ALL=(root) NOPASSWD: /usr/bin/pacman' > /etc/sudoers.d/builder \
+ && chmod 0440 /etc/sudoers.d/builder \
+ && mkdir -p /build \
+ && chown builder:builder /build
+
+USER builder
+WORKDIR /work/packaging/arch
