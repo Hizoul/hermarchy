@@ -32,6 +32,13 @@
 #                                its own cache volume (HERMES_RELEASE_CACHE,
 #                                default hermes-desktop-release-cache) so it
 #                                never contends with the dev cache.
+#   container/run.sh tarball  -> E5.3 relocatable release tarball. Runs
+#                                `release` first, then scripts/package-tarball.sh
+#                                inside the image: writes
+#                                dist/rusty-hermes-desktop-<ver>-linux-x86_64.tar.gz
+#                                and dist/SHA256SUMS (both gitignored). The
+#                                archive is reproducible and its file set is
+#                                asserted by the script.
 #   container/run.sh hostnet CMD... -> same image/paths with --network host,
 #                                for the LIVE-dashboard legs (live-gw, live-e2e):
 #                                the podman bridge cannot reach a host-bound
@@ -54,6 +61,10 @@ case "${1:-bash}" in
   release)
     cache_vol="${HERMES_RELEASE_CACHE:-hermes-desktop-release-cache}"
     set -- bash container/release-inside.sh ;;
+  tarball)
+    cache_vol="${HERMES_RELEASE_CACHE:-hermes-desktop-release-cache}"
+    "$root/container/run.sh" release
+    set -- bash scripts/package-tarball.sh ;;
   test)    set -- cargo test --workspace ;;
   build)   set -- cargo build --workspace ;;
   clippy)  set -- cargo clippy --workspace --all-targets -- -D warnings ;;
