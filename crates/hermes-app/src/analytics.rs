@@ -745,17 +745,19 @@ impl EngineTask {
         if self.rest.is_some() && self.wired_profile_id.as_deref() == Some(profile_id.as_str()) {
             return;
         }
-        if self.profiles.is_none() {
-            let opened = match &self.cfg.profiles_dir {
-                Some(dir) => ProfileStore::open(dir),
-                None => ProfileStore::open_default(),
-            };
-            match opened {
-                Ok(profiles) => self.profiles = Some(profiles),
-                Err(e) => {
-                    self.activation_error = format!("profile store unavailable: {e}");
-                    return;
-                }
+        // Re-open on every activation: the selected profile is written by
+        // other stores (the Connect screen). A store cached from an earlier
+        // activation keeps the old selection in memory, so a profile switch
+        // would stay wired to the previous server (E4.7 step 1d).
+        let opened = match &self.cfg.profiles_dir {
+            Some(dir) => ProfileStore::open(dir),
+            None => ProfileStore::open_default(),
+        };
+        match opened {
+            Ok(profiles) => self.profiles = Some(profiles),
+            Err(e) => {
+                self.activation_error = format!("profile store unavailable: {e}");
+                return;
             }
         }
         let profiles = self.profiles.as_ref().expect("profiles opened");
