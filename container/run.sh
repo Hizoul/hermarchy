@@ -39,6 +39,13 @@
 #                                and dist/SHA256SUMS (both gitignored). The
 #                                archive is reproducible and its file set is
 #                                asserted by the script.
+#   container/run.sh release-dry-run -> E5.7 release chain, dry-run only:
+#                                scripts/release.sh --self-check, then
+#                                scripts/release.sh <Cargo version>. Chains
+#                                release, tarball, SHA256SUMS, the planned
+#                                PKGBUILD/.SRCINFO in dist/release/ and prints
+#                                the diff. Never tags, commits, pushes, or
+#                                uploads; packaging/arch/ is left unchanged.
 #   container/run.sh pkgbuild -> E5.5 Arch package. Runs `tarball` first, then
 #                                makepkg -s inside the Arch image
 #                                (Containerfile.arch, built on demand by
@@ -47,6 +54,19 @@
 #                                x86_64.pkg.tar.zst and namcap logs to dist/.
 #                                Asserts the payload file list and .SRCINFO sync.
 #                                Private build volume: rusty-hermes-arch-build.
+#   container/run.sh install-smoke -> E5.8 install/run/uninstall smoke. Runs
+#                                `pkgbuild`, then two legs, each in its own
+#                                throwaway container with HOME/XDG/TMPDIR in a
+#                                temp root: (a) install-smoke-tarball extracts
+#                                the E5.3 archive into a temp prefix, runs the
+#                                installed binary offscreen, validates the
+#                                .desktop, uninstalls by manifest; (b)
+#                                install-smoke-pacman pacman -U's the E5.5
+#                                package in the Arch image, runs it, pacman -R,
+#                                and diffs /usr + /etc against a pre-install
+#                                snapshot. Both assert no residue and no writes
+#                                outside the temp root. The Omarchy adapter leg
+#                                is n/a (E5.6 no-op: no adapter code exists).
 #   container/run.sh hostnet CMD... -> same image/paths with --network host,
 #                                for the LIVE-dashboard legs (live-gw, live-e2e):
 #                                the podman bridge cannot reach a host-bound
@@ -76,6 +96,13 @@ case "${1:-bash}" in
     cache_vol="${HERMES_RELEASE_CACHE:-hermes-desktop-release-cache}"
     "$root/container/run.sh" release
     set -- bash scripts/package-tarball.sh ;;
+  release-dry-run)
+    # E5.7: the self-check (mismatch + dirty-tree refusals), then the full
+    # chain at the Cargo.toml version. Dry-run: no tag, push, or upload, and
+    # packaging/arch/ stays unchanged. Runs on the host and calls podman itself.
+    "$root/scripts/release.sh" --self-check
+    exec "$root/scripts/release.sh" \
+      "$(awk -F'"' '/^version *=/ {print $2; exit}' "$root/Cargo.toml")" ;;
   pkgbuild)
     # E5.5: makepkg in the Arch image on top of the E5.3 tarball. Runs the
     # tarball step first so dist/ holds the archive the PKGBUILD pins.
@@ -86,6 +113,24 @@ case "${1:-bash}" in
     workdir=/work/packaging/arch
     podman image exists "$image" || "$root/container/build-arch.sh"
     set -- bash /work/container/pkgbuild-inside.sh ;;
+  install-smoke)
+    # E5.8: install/run/uninstall smoke for the packaged app. Runs `pkgbuild`
+    # first (tarball + .pkg.tar.zst), then both legs. Each leg is its own
+    # container, so a failure in one is reported as that leg's failure. A leg
+    # that does not run is a failure too, never a silent skip.
+    "$root/container/run.sh" pkgbuild
+    "$root/container/run.sh" install-smoke-tarball
+    "$root/container/run.sh" install-smoke-pacman
+    echo "install-smoke ok: tarball leg + pacman leg"
+    exit 0 ;;
+  install-smoke-tarball)
+    set -- bash container/install-smoke-tarball.sh ;;
+  install-smoke-pacman)
+    image=localhost/rusty-hermes-arch:latest
+    cache_vol=rusty-hermes-arch-build
+    cache_mount=/build
+    podman image exists "$image" || "$root/container/build-arch.sh"
+    set -- bash /work/container/install-smoke-pacman.sh ;;
   test)    set -- cargo test --workspace ;;
   build)   set -- cargo build --workspace ;;
   clippy)  set -- cargo clippy --workspace --all-targets -- -D warnings ;;
