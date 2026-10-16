@@ -798,6 +798,16 @@ Traced mobile sources (read-only): `data/config/ConnectionProfile.kt`,
   GUI thread (cxx-qt owning-thread rule); properties share ONE explicit
   `NOTIFY = state_changed` signal; typed `probeFinished`/`connectFinished`/
   `profilesChanged` signals carry transitions.
+- Startup load (E4.7 follow-up): `ConnectEngine::new()` publishes the saved
+  list itself. Nothing in QML calls `app.reload()` on a fresh launch (only the
+  ErrorState Retry does), so before this fix the Connect screen stayed on
+  "Loading saved connections…" forever. Regression: connect.rs
+  `fresh_engine_publishes_saved_profiles_without_a_caller`.
+- Known gap (follow-up): after a saved-profile connect fails with the stale
+  token, the "Refresh session token" button calls `refreshSaved(selectedConnection)`,
+  i.e. the currently selected profile, not the profile the user clicked. Seen in
+  the GUI: clicking "Enter as 9219" (stale) then Refresh reported a failure for
+  9220, the selected profile.
 - cxx-qt 0.10 gotcha recorded for T8: `#[qproperty]` keeps the RUST field
   name as the QML property name unless `cxx_name = "…"` is passed
   (`busy_label` leaks into QML verbatim) and `CxxQtType::rust_mut()` returns

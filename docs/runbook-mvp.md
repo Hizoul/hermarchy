@@ -274,6 +274,14 @@ Per-step results:
   (`GET /api/analytics/usage?days=90` on 9219 in the UI error). The post-fix
   switch leg was NOT RUN in the GUI: the Connect screen stayed on "Loading saved
   connections…" (see protocol-notes).
+  Re-run after the Connect-screen fix (t_11103f0d): PASS. Fresh launch listed
+  both profiles; a form connect to 9220 (via the logging proxy, which forwards to
+  9219) made 9220 the selected connection; opening Analytics then sent
+  `GET /api/analytics/models` ×3 and `GET /api/analytics/usage` ×3 to 9220 and
+  the screen showed data. Caveat: the dashboard does not log requests, so
+  "no traffic to 9219 after the switch" is inferred, not observed. The WS
+  insights stream is refused by the proxy, so the banner "Failed to load
+  insights: Connection lost" shows; that is a proxy artifact, not the switch.
 - 1e chat meter: PASS (headless live, round 1).
 - 1f unavailable endpoint: PASS. With the dashboard stopped, the screen shows
   "Failed to load analytics: connection failure: error sending request for url
