@@ -104,9 +104,9 @@ case "${1:-bash}" in
     exec "$root/scripts/release.sh" \
       "$(awk -F'"' '/^version *=/ {print $2; exit}' "$root/Cargo.toml")" ;;
   pkgbuild)
-    # E5.5: makepkg in the Arch image on top of the E5.3 tarball. Runs the
-    # tarball step first so dist/ holds the archive the PKGBUILD pins.
-    "$root/container/run.sh" tarball
+    # E5.5: makepkg in the Arch image. The package compiles hermes-app from
+    # the working-tree source against Arch's qt6-base; the E5.3 tarball is not
+    # an input (no Fedora-built binary is repackaged).
     image=localhost/rusty-hermes-arch:latest
     cache_vol=rusty-hermes-arch-build
     cache_mount=/build
@@ -114,10 +114,11 @@ case "${1:-bash}" in
     podman image exists "$image" || "$root/container/build-arch.sh"
     set -- bash /work/container/pkgbuild-inside.sh ;;
   install-smoke)
-    # E5.8: install/run/uninstall smoke for the packaged app. Runs `pkgbuild`
-    # first (tarball + .pkg.tar.zst), then both legs. Each leg is its own
-    # container, so a failure in one is reported as that leg's failure. A leg
-    # that does not run is a failure too, never a silent skip.
+    # E5.8: install/run/uninstall smoke for the packaged app. Runs `tarball`
+    # (leg a input) and `pkgbuild` (leg b input), then both legs. Each leg is
+    # its own container, so a failure in one is reported as that leg's
+    # failure. A leg that does not run is a failure too, never a silent skip.
+    "$root/container/run.sh" tarball
     "$root/container/run.sh" pkgbuild
     "$root/container/run.sh" install-smoke-tarball
     "$root/container/run.sh" install-smoke-pacman

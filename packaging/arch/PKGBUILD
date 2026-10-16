@@ -1,8 +1,12 @@
 # Maintainer: local build only (not published to AUR)
 #
-# Repackages the E5.3 release tarball (container/run.sh tarball). No compile
-# happens here: the tarball is built and stripped by the release pipeline,
-# and makepkg only lays its files out under /usr.
+# Builds hermes-app from source inside the Arch image, against Arch's own Qt
+# (qt6-base 6.12). Nothing is repackaged from the Fedora-built E5.2/E5.3 binary.
+#
+# The source is the working tree. container/pkgbuild-inside.sh archives it into
+# packaging/arch/ next to this file (makepkg only resolves local sources by
+# name) and removes the archive on exit. The archive is regenerated on every
+# run, so its checksum is not pinned: sha256sums=('SKIP').
 #
 # Build inside podman: container/run.sh pkgbuild
 
@@ -16,25 +20,44 @@ license=('Apache-2.0')
 # Hermes Agent project this client talks to. Change if a project URL exists.
 url='https://hermes-agent.nousresearch.com'
 depends=('hicolor-icon-theme' 'openssl' 'qt6-base' 'qt6-declarative' 'qt6-wayland')
-options=('!debug')
-# Local file: makepkg only resolves local sources by name next to the PKGBUILD,
-# so pkgbuild-inside.sh copies the E5.3 archive here for the build and removes
-# the copy on exit. No remote URL.
-source=("rusty-hermes-desktop-${pkgver}-linux-x86_64.tar.gz")
-sha256sums=('88e5b060b9426e08b7f03b000499083fb57293bfc54a85ff72e6d58703c5b119')
+# clang and lld: cxx-qt codegen and the lld link requirement (the Fedora image
+# in container/Containerfile installs the same pair).
+makedepends=('rust' 'clang' 'lld' 'pkgconf')
+# !lto: makepkg's lto option adds -flto to CFLAGS/CXXFLAGS, so the C and C++
+# objects built by the -sys and cxx-qt crates are GCC LTO bytecode that lld
+# cannot resolve (undefined sqlite3_errstr / cxxqt bridge symbols at link).
+# !debug: makepkg otherwise emits an empty -debug split package from the
+# already-stripped binary.
+options=('!debug' '!lto')
+# Local file: makepkg only resolves local sources by name next to the PKGBUILD.
+source=("${pkgname}-${pkgver}-src.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+  # qt6-base ships qmake6 only (there is no /usr/bin/qmake); build.rs reads QMAKE.
+  export QMAKE=/usr/bin/qmake6
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --frozen --release -p hermes-app
+}
 
 package() {
   local top="$srcdir/${pkgname}-${pkgver}"
 
-  install -Dm755 "$top/bin/hermes-app" \
+  install -Dm755 "$srcdir/target/release/hermes-app" \
     "$pkgdir/usr/bin/hermes-app"
-  install -Dm644 "$top/share/applications/com.m57.rustyhermes.desktop" \
+  install -Dm644 "$top/packaging/com.m57.rustyhermes.desktop" \
     "$pkgdir/usr/share/applications/com.m57.rustyhermes.desktop"
-  install -Dm644 "$top/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg" \
+  install -Dm644 "$top/packaging/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg" \
     "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg"
-  install -Dm644 "$top/share/doc/$pkgname/README.md" \
+  install -Dm644 "$top/README.md" \
     "$pkgdir/usr/share/doc/$pkgname/README.md"
   # Arch convention: the license text goes under /usr/share/licenses.
-  install -Dm644 "$top/share/doc/$pkgname/LICENSE" \
+  install -Dm644 "$top/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

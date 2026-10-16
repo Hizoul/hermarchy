@@ -3,27 +3,42 @@
 # `container/run.sh pkgbuild`) as the unprivileged `builder` user, in
 # /work/packaging/arch.
 #
-#   input : dist/rusty-hermes-desktop-<ver>-linux-x86_64.tar.gz  (E5.3)
+#   input : the working tree at /work (tracked + untracked, not ignored)
 #   output: dist/rusty-hermes-desktop-<ver>-<rel>-x86_64.pkg.tar.zst
 #           dist/namcap-PKGBUILD.txt, dist/namcap-package.txt
 #           (dist/ is gitignored; nothing is written to the repo except
 #           .SRCINFO, which is only checked here, never regenerated)
 #
-# makepkg work dirs live in the private volume at /build, never in the repo.
+# The package compiles hermes-app from this source inside the Arch image,
+# against Arch's qt6-base. No binary from another build is used.
+#
+# makepkg work dirs and the cargo home live in the private volume at /build,
+# never in the repo.
 set -euo pipefail
 cd /work/packaging/arch
 
 export BUILDDIR=/build/makepkg
 export SRCDEST=/build/srcdest
 export PKGDEST=/work/dist
-mkdir -p "$BUILDDIR" "$SRCDEST" "$PKGDEST"
+export CARGO_HOME=/build/cargo
+mkdir -p "$BUILDDIR" "$SRCDEST" "$PKGDEST" "$CARGO_HOME"
 
 # makepkg resolves a local source by name in the PKGBUILD directory, so the
-# E5.3 archive is copied next to the PKGBUILD for the build only.
-tarball=$(ls /work/dist/rusty-hermes-desktop-*-linux-x86_64.tar.gz)
-src_copy="$PWD/$(basename "$tarball")"
-cp -f "$tarball" "$src_copy"
+# source archive is written next to the PKGBUILD for the build only. Its top
+# directory is rusty-hermes-desktop-<pkgver>/, the layout the PKGBUILD expects.
+pkgver=$(awk -F= '/^pkgver=/ {print $2; exit}' PKGBUILD)
+top="rusty-hermes-desktop-${pkgver}"
+src_name="${top}-src.tar.gz"
+src_copy="$PWD/$src_name"
 trap 'rm -f "$src_copy"' EXIT
+(
+  cd /work
+  git ls-files -z --cached --others --exclude-standard \
+    | tar --null -T - --transform "s,^,$top/," \
+        --owner=0 --group=0 --numeric-owner \
+        -czf "$src_copy"
+)
+echo "--- source archive: $src_name ($(tar -tzf "$src_copy" | wc -l) entries)"
 
 # 1. Build. -s installs makedepends/depends via sudo pacman (see Containerfile.arch).
 # Old packages are removed first so the single-package check below is exact.
