@@ -251,3 +251,35 @@ Known pre-existing noise (not an E4 regression): `--cronsmoke` prints
 `FAIL watchdog timeout — the cron smoke never finished (step 22)` after
 `40 cron smoke checks, 0 failed`; the smoke verdict is still exit 0. Reported
 in E4.4 and E4.7; not changed here.
+### E4.7 round 2: GUI legs (2026-10-16)
+
+Setup: isolated dashboard on 127.0.0.1:9219 (gate down, `auth_required: false`,
+`overall: ok`); a logging pass-through proxy (scratch `e47-proxy.py`, port 9220,
+REST only, WS refused, no credentials logged) so request counts can be read from
+the wire; `hermes-app` launched on the host Wayland session. Operator 9119 untouched.
+
+Per-step results:
+
+- 1a 7/30/90 switch: PASS for re-fetch count. One `models?days=N` and one
+  `usage?days=N` per selection. Cache-hit-on-return: NOT as worded. Returning to
+  a window re-fetches once (revalidation is the designed behaviour, see
+  protocol-notes). The cache is populated by the first-visit prefetch, so no empty
+  placeholder shows. Placeholder-before-usage ordering: not seen on screen;
+  covered by `analytics::tests::models_land_before_slow_usage_over_rest`.
+- 1b totals/daily/normalised: PASS (headless live, round 1).
+- 1c UI model table sort and tools/skills top entries: NOT RUN in the GUI.
+  Headless row count matched (round 1).
+- 1d profile switch invalidation: DEFECT FOUND AND FIXED (42938a4). Before the fix,
+  after selecting the 9220 connection, analytics kept calling 9219
+  (`GET /api/analytics/usage?days=90` on 9219 in the UI error). The post-fix
+  switch leg was NOT RUN in the GUI: the Connect screen stayed on "Loading saved
+  connections…" (see protocol-notes).
+- 1e chat meter: PASS (headless live, round 1).
+- 1f unavailable endpoint: PASS. With the dashboard stopped, the screen shows
+  "Failed to load analytics: connection failure: error sending request for url
+  (http://127.0.0.1:9219/api/analytics/usage?days=90)" as a state message. No
+  crash, no RPC banner. Not a 404 route; an unreachable host.
+
+Cleanup: hermes-app, the proxy and the 9219 dashboard were stopped. The 9220
+connection profile created for the proxy remains in the app's profile store;
+remove it from the Connect screen (or leave it, it points at a dead port).

@@ -5137,3 +5137,25 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   (step 22)` after `40 cron smoke checks, 0 failed`; the process still exits 0.
   Pre-existing; noted here so the verdict is read from the exit code and the
   check count.
+- E4.7 round 2 (GUI legs, host Wayland): `ProfileStore::open_default()` passed
+  `None, None` to `paths::resolve_config_dir`, so every profile-backed screen
+  (connect, logs, cron, kanban, config, keys, skills, plugins, providers,
+  toolsets, analytics) reported "profile store unavailable: cannot resolve config
+  dir". Fixed in d285b4a (`hermes-store/src/profiles.rs`): reads `XDG_CONFIG_HOME`
+  / `HOME` like `store.rs::open_default`. Desktop sessions export an empty
+  `XDG_CONFIG_HOME`; the resolver ignores non-absolute values per XDG.
+- E4.7 round 2: the analytics engine cached its `ProfileStore` snapshot at first
+  activation, so a profile selected later on the Connect screen was never seen
+  (`analytics.rs` `op_activate`, `profiles.rs` `snapshot` is in-memory). Fixed in
+  42938a4: the store is re-opened on each activation. Pages are recreated on every
+  nav (`main.qml` StackView `replace`), so `AnalyticsScreen.qml` `onCompleted` →
+  `activate("")` re-wires to the selected profile.
+- E4.7 round 2: `select_window` revalidates the selected window (front of both
+  lanes, `analytics.rs` `AnalyticsCore::select_window`) and prefetches the other
+  windows only when their sections are empty. Observed on the wire through a
+  logging proxy: first visit = 3 models + 3 usage (30/7/90), each 7d or 30d click =
+  one `models?days=N` + one `usage?days=N` even when N is cached.
+- E4.7 round 2: the Connect screen stayed on "Loading saved connections…" after a
+  relaunch with saved profiles present (`ConnectScreen.qml` LoadingState visible
+  while `profilesLoaded` is false; `connect.rs` `reload` → `ensure_store`). Not
+  traced further; the card's GUI profile-switch leg could not be driven through it.
