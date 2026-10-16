@@ -67,6 +67,9 @@ pub mod qobject {
         // ── form error (the stale flag drives the re-auth affordance) ──
         #[qproperty(QString, form_error, cxx_name = "formError", READ, NOTIFY = state_changed)]
         #[qproperty(bool, form_error_auth, cxx_name = "formErrorAuth", READ, NOTIFY = state_changed)]
+        /// Saved profile the last failed Connect/Refresh targeted; the stale-token
+        /// Refresh button acts on this id (empty = no saved target).
+        #[qproperty(QString, failed_connection, cxx_name = "failedConnection", READ, NOTIFY = state_changed)]
         // ── connected state ──
         #[qproperty(bool, connected, READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_connection, cxx_name = "connectedConnection", READ, NOTIFY = state_changed)]
@@ -179,6 +182,7 @@ pub struct AppRust {
     suggested_token: QString,
     form_error: QString,
     form_error_auth: bool,
+    failed_connection: QString,
     connected: bool,
     connected_connection: QString,
     connected_name: QString,
@@ -213,6 +217,7 @@ impl Default for AppRust {
             suggested_token: QString::from(""),
             form_error: QString::from(""),
             form_error_auth: false,
+            failed_connection: QString::from(""),
             connected: false,
             connected_connection: QString::from(""),
             connected_name: QString::from(""),
@@ -447,14 +452,17 @@ impl qobject::App {
                         rust.connected_auth = QString::from(profile.auth_label);
                         rust.form_error = QString::from("");
                         rust.form_error_auth = false;
+                        rust.failed_connection = QString::from("");
                     });
                     self.as_mut().connect_finished(true, QString::from(""));
                 } else {
                     let (message, stale) = error_parts(event.error.as_ref());
+                    let target = QString::from(event.target_id.clone().unwrap_or_default());
                     self.as_mut().rust_set(|rust| {
                         rust.connected = false;
                         rust.form_error = QString::from(message.clone());
                         rust.form_error_auth = stale;
+                        rust.failed_connection = target;
                     });
                     self.as_mut()
                         .connect_finished(false, QString::from(message));

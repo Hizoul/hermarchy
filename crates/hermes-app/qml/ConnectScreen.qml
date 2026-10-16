@@ -253,9 +253,9 @@ Item {
 
                 Button {
                     text: qsTr("Refresh session token")
-                    visible: app.formErrorAuth && app.selectedConnection !== ""
+                    visible: app.formErrorAuth && app.failedConnection !== ""
                     enabled: !app.busy
-                    onClicked: app.refreshSaved(app.selectedConnection)
+                    onClicked: app.refreshSaved(app.failedConnection)
                 }
             }
 

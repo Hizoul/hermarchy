@@ -133,6 +133,10 @@ pub struct EngineEvent {
     pub profile: Option<ProfileView>,
     /// Removed connection-profile id on `Removed`.
     pub removed_id: Option<String>,
+    /// Saved profile a failed `Connect`/`Refresh` targeted (the id the user
+    /// clicked). Lets the stale-token Refresh act on that profile instead of
+    /// the store's selected one. `None` for new-connection attempts.
+    pub target_id: Option<String>,
 }
 
 impl EngineEvent {
@@ -145,6 +149,7 @@ impl EngineEvent {
             probe: None,
             profile: None,
             removed_id: None,
+            target_id: None,
         }
     }
 
@@ -157,6 +162,7 @@ impl EngineEvent {
             probe: None,
             profile: None,
             removed_id: None,
+            target_id: None,
         }
     }
 }
@@ -289,7 +295,7 @@ impl ConnectEngine {
         let provider = provider.to_owned();
         self.spawn(move |state, tx| async move {
             let result = connect_flow(&state, name, token, username, password, provider).await;
-            finish_connect(&tx, EventKind::Connect, result).await;
+            finish_connect(&tx, EventKind::Connect, None, result).await;
         });
     }
 
@@ -297,8 +303,9 @@ impl ConnectEngine {
     pub fn connect_saved(&self, id: &str) {
         let id = id.to_owned();
         self.spawn(move |state, tx| async move {
+            let target = id.clone();
             let result = connect_saved_flow(&state, id).await;
-            finish_connect(&tx, EventKind::Connect, result).await;
+            finish_connect(&tx, EventKind::Connect, Some(target), result).await;
         });
     }
 
@@ -309,8 +316,9 @@ impl ConnectEngine {
     pub fn refresh_saved(&self, id: &str) {
         let id = id.to_owned();
         self.spawn(move |state, tx| async move {
+            let target = id.clone();
             let result = refresh_saved_flow(&state, id).await;
-            finish_connect(&tx, EventKind::Refresh, result).await;
+            finish_connect(&tx, EventKind::Refresh, Some(target), result).await;
         });
     }
 
@@ -393,6 +401,7 @@ fn profiles_event(store: &ProfileStore) -> EngineEvent {
         probe: None,
         profile: None,
         removed_id: None,
+        target_id: None,
     }
 }
 
@@ -783,6 +792,7 @@ async fn refresh_saved_flow(
 async fn finish_connect(
     tx: &Sender<EngineEvent>,
     kind: EventKind,
+    target_id: Option<String>,
     result: Result<(ProfileStore, ConnectionProfile), UiError>,
 ) {
     match result {
@@ -793,7 +803,11 @@ async fn finish_connect(
             done.profile = Some(view);
             send(tx, done);
         }
-        Err(error) => send(tx, EngineEvent::fail(kind, error)),
+        Err(error) => {
+            let mut failed = EngineEvent::fail(kind, error);
+            failed.target_id = target_id;
+            send(tx, failed);
+        }
     }
 }
 
@@ -856,6 +870,38 @@ mod tests {
         let payload = event.profiles.expect("profiles payload");
         let ids: Vec<&str> = payload.profiles.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["p-one", "p-two"]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Stale-token Refresh must target the profile whose connect FAILED, not
+    /// the store's selected profile. The failing Connect event carries the
+    /// clicked profile id so the Refresh button can use it.
+    #[test]
+    fn failed_connect_saved_reports_clicked_profile_not_selected() {
+        let dir = temp_profiles("failed-target");
+        // Dead ports: the connect fails at the transport layer.
+        seed(&dir, "p-selected", 1);
+        seed(&dir, "p-clicked", 2);
+        ProfileStore::open(&dir)
+            .expect("open store")
+            .set_selected(Some("p-selected"))
+            .expect("select");
+
+        let engine = ConnectEngine::with_profiles_dir(dir.clone());
+        let rx = engine.receiver();
+        engine.connect_saved("p-clicked");
+
+        let rx = rx.lock().expect("receiver");
+        let failed = loop {
+            let event = rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("connect failure event");
+            if matches!(event.kind, EventKind::Connect) {
+                break event;
+            }
+        };
+        assert!(!failed.ok, "connect to a dead port must fail");
+        assert_eq!(failed.target_id.as_deref(), Some("p-clicked"));
         std::fs::remove_dir_all(&dir).ok();
     }
 
