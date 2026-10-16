@@ -92,10 +92,12 @@ if ! diff "$T/before.txt" "$T/after.txt" > "$T/residue.txt"; then
 fi
 echo "residue in /usr and /etc after pacman -R: none"
 
-# 9. Nothing written outside the temp root in the real home or /tmp.
+# 9. Nothing written outside the temp root in the real home or /tmp. Only
+#    regular files count: pacman's own scratch churn changes the mtime of
+#    /tmp itself, and that is not a write by the app.
 roots=(/tmp /var/tmp)
 [ -n "$orig_home" ] && [ "$orig_home" != / ] && [ -d "$orig_home" ] && roots+=("$orig_home")
-outside=$(find "${roots[@]}" -xdev -newer "$T/marker" -not -path "$T" -not -path "$T/*" 2>/dev/null || true)
+outside=$(find "${roots[@]}" -xdev -type f -newer "$T/marker" -not -path "$T" -not -path "$T/*" 2>/dev/null || true)
 if [ -n "$outside" ]; then
   echo "$outside" >&2
   fail "files written outside the temp root"
