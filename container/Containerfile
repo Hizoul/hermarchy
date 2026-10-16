@@ -17,9 +17,11 @@ FROM registry.fedoraproject.org/fedora:latest
 RUN dnf -y install \
       ca-certificates \
       clang \
+      desktop-file-utils \
       gcc \
       gcc-c++ \
       git-core \
+      libxml2 \
       lld \
       make \
       pkgconf \

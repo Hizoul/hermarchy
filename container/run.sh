@@ -14,6 +14,9 @@
 #                                verdict)
 #   container/run.sh analyticssmoke -> E4.3 analytics screen offscreen smoke
 #                                (scripts/smoke-analytics.sh wraps it)
+#   container/run.sh packaging-check -> E5.4 freedesktop assets: validates
+#                                packaging/*.desktop (desktop-file-validate)
+#                                and the hicolor SVG (xmllint --noout)
 #   container/run.sh smoke    -> card gate scoped to hermes-app: fmt + clippy
 #                                + unit tests + color-literal guard + selftest
 #                                + chatsmoke + sessionsmoke + logssmoke
@@ -48,6 +51,10 @@ case "${1:-bash}" in
   kanbansmoke) set -- cargo run -q -p hermes-app -- --kanbansmoke ;;
   settingssmoke) set -- cargo run -q -p hermes-app -- --settingssmoke ;;
   analyticssmoke) set -- cargo run -q -p hermes-app -- --analyticssmoke ;;
+  packaging-check) set -- bash -c "
+       desktop-file-validate packaging/com.m57.rustyhermes.desktop &&
+       xmllint --noout packaging/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg &&
+       echo 'packaging-check ok'" ;;
   smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
        cargo clippy -p hermes-app --all-targets -- -D warnings &&
        cargo test -p hermes-app &&
