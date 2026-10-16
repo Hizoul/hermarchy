@@ -1,0 +1,40 @@
+# Maintainer: local build only (not published to AUR)
+#
+# Repackages the E5.3 release tarball (container/run.sh tarball). No compile
+# happens here: the tarball is built and stripped by the release pipeline,
+# and makepkg only lays its files out under /usr.
+#
+# Build inside podman: container/run.sh pkgbuild
+
+pkgname=rusty-hermes-desktop
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Keyboard-first Qt desktop client for Hermes Agent"
+arch=('x86_64')
+license=('Apache-2.0')
+# No git remote and no published homepage for this repo; url points at the
+# Hermes Agent project this client talks to. Change if a project URL exists.
+url='https://hermes-agent.nousresearch.com'
+depends=('hicolor-icon-theme' 'openssl' 'qt6-base' 'qt6-declarative' 'qt6-wayland')
+options=('!debug')
+# Local file: makepkg only resolves local sources by name next to the PKGBUILD,
+# so pkgbuild-inside.sh copies the E5.3 archive here for the build and removes
+# the copy on exit. No remote URL.
+source=("rusty-hermes-desktop-${pkgver}-linux-x86_64.tar.gz")
+sha256sums=('88e5b060b9426e08b7f03b000499083fb57293bfc54a85ff72e6d58703c5b119')
+
+package() {
+  local top="$srcdir/${pkgname}-${pkgver}"
+
+  install -Dm755 "$top/bin/hermes-app" \
+    "$pkgdir/usr/bin/hermes-app"
+  install -Dm644 "$top/share/applications/com.m57.rustyhermes.desktop" \
+    "$pkgdir/usr/share/applications/com.m57.rustyhermes.desktop"
+  install -Dm644 "$top/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg"
+  install -Dm644 "$top/share/doc/$pkgname/README.md" \
+    "$pkgdir/usr/share/doc/$pkgname/README.md"
+  # Arch convention: the license text goes under /usr/share/licenses.
+  install -Dm644 "$top/share/doc/$pkgname/LICENSE" \
+    "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
