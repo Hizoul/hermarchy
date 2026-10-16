@@ -124,3 +124,24 @@ Consequences for the package:
 - Reopen this decision only if T10 polling proves insufficient. The mechanism would then be a user-installed `theme-set.d` hook, not a package-time write.
 
 Not verified: the desktop file being picked up by Omarchy's menu on a live Omarchy host. This rests on XDG menu behaviour (see the Omarchy launcher row above) and is still unverified.
+
+## E5.7 release chain
+
+One entry point chains the packaging steps and stops before any publication.
+
+    container/run.sh release-dry-run     # self-check, then the chain at the Cargo.toml version
+    scripts/release.sh <version>         # the same chain, version must equal Cargo.toml
+    scripts/release.sh <version> --write # also copies the planned files into packaging/arch/
+    scripts/release.sh --self-check      # proves the mismatch and dirty-tree refusals
+
+Steps: release build and tarball (`container/run.sh tarball`, podman) ->
+`sha256sum -c dist/SHA256SUMS` -> planned PKGBUILD in `dist/release/PKGBUILD`
+(pkgver, pkgrel reset to 1 on a version change, sha256sums from the tarball) ->
+planned `.SRCINFO` from `makepkg --printsrcinfo` in the Arch image
+(`dist/release/.SRCINFO`) -> diff printed.
+
+Guarantees: dry-run is the default. The script never creates git tags, commits,
+pushes, uploads, or writes to a remote. The only repo file it can touch is
+`packaging/arch/` and only with `--write`; nothing is committed. A dirty tree is
+refused unless `--allow-dirty`, because the sha256 must match a commit.
+Outputs are under `dist/` (gitignored).
