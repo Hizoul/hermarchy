@@ -17,10 +17,12 @@ omarchy.org manual pages were not read directly.
 
 ## Decisions (E5.2 to E5.8 must not re-decide these)
 
+Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apache-2.0`. Rows below carry the updated values.
+
 | Topic | Decision | Basis |
 |---|---|---|
-| Artifact | Local `makepkg` output `hermes-desktop-<ver>-<rel>-x86_64.pkg.tar.zst`. No AUR submission and no online publishing. | User rule: never publish deliverables online. AUR is not needed for a local install. |
-| pkgname | `hermes-desktop` | Matches the repo name. |
+| Artifact | Local `makepkg` output `rusty-hermes-desktop-<ver>-<rel>-x86_64.pkg.tar.zst`. No AUR submission and no online publishing. | User rule: never publish deliverables online. AUR is not needed for a local install. |
+| pkgname | `rusty-hermes-desktop` | User decision 2026-10-16. Overrides the original `hermes-desktop`; the tarball and PKGBUILD names follow it. |
 | Installed binary | `/usr/bin/hermes-app` | LOCAL: `crates/hermes-app/Cargo.toml` has no `[[bin]]`, so the binary name is the package name `hermes-app`. Omarchy also puts its own binaries in `/usr/bin` (OM `default/bash/envs`). |
 | Read-only app data | `/usr/share/hermes-app/` (only if something needs it; none planned) | OM: Omarchy keeps its data under `/usr/share/omarchy` (OM `default/bash/env-bootstrap`). |
 | User config and state | Unchanged from the code. The package never writes under `~/.config` or `~/.local/state`. | OM `default/themed` and `~/.config/omarchy` are user-owned locations. Package install scripts must not touch user config. |
@@ -39,7 +41,7 @@ omarchy.org manual pages were not read directly.
 | arch | `x86_64` only | OM `install/helpers/pacman.sh` lists aarch64 platforms that Omarchy supports. The app has only been tested on x86_64. aarch64 is an open question. |
 | Omarchy install-time hook | None. Keep runtime detection (T10 theme adapter). Do not add a `theme-set.d` hook or a `themed/*.tpl` template at install time. | See the Omarchy facts below. |
 | Omarchy launcher | No Omarchy-side step needed. A file in `/usr/share/applications` is found by XDG menus. (Inference: unverified on a live Omarchy box.) | OM `bin/omarchy-refresh-applications` copies only `$OMARCHY_PATH/applications/*.desktop`. |
-| License field | Not decided. `license=()` stays unset (makepkg warns). See open question 1. | LOCAL: no LICENSE file. |
+| License field | `Apache-2.0`. Ship a `LICENSE` file with the package, copied from `../mobile/LICENSE` (read-only). User decision 2026-10-16. | User answer; mobile repo is Apache-2.0. |
 
 ## Facts with sources
 
@@ -92,12 +94,13 @@ omarchy.org manual pages were not read directly.
 
 ### Q5. License
 
-- `desktop/` has no LICENSE or COPYING file (LOCAL `find` and `git log --all -- LICENSE` returned nothing).
-- The sibling repo `../mobile/` is Apache-2.0 (`mobile/LICENSE`, `mobile/README.md` License section). This is evidence about the mobile repo only. It does not license the desktop app. Do not copy it.
+- Resolved 2026-10-16: Apache-2.0, same as the mobile repo. The LICENSE file is still to be added to `desktop/` by the E5.5 card (copied read-only from `../mobile/LICENSE`).
+- At E5.1 time `desktop/` had no LICENSE or COPYING file (LOCAL `find` and `git log --all -- LICENSE` returned nothing).
+- The sibling repo `../mobile/` is Apache-2.0 (`mobile/LICENSE`, `mobile/README.md` License section). This is evidence about the mobile repo only. It did not license the desktop app; the 2026-10-16 decision now applies Apache-2.0 to the desktop app, and the LICENSE text may be copied from it verbatim.
 
 ## Open questions (for the user)
 
-1. License for the desktop app. The PKGBUILD `license=` needs an SPDX identifier (or `custom:<name>`) plus a license file in the package. Should the desktop app be Apache-2.0 like the mobile repo, or something else? Until this is decided, the PKGBUILD must leave `license=` unset and makepkg will warn.
+1. RESOLVED 2026-10-16: license is Apache-2.0 (see the decisions table). The PKGBUILD sets `license=('Apache-2.0')` and ships the LICENSE file.
 2. Icon asset. No icon exists. Who supplies the SVG (and PNG fallback sizes if needed), or should E5 use a placeholder?
 3. aarch64. Omarchy supports aarch64 platforms. Is the desktop app in scope for aarch64, or x86_64 only for now?
 4. Binary name. This card proposes `/usr/bin/hermes-app`. Confirm, or rename the Cargo package (`hermes-desktop`?) before the first build.
