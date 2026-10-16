@@ -262,7 +262,18 @@ impl ProfileStore {
     /// Open the store in the default config location
     /// (`XDG_CONFIG_HOME` / `HOME/.config`, see `paths::resolve_config_dir`).
     pub fn open_default() -> Result<Self, StoreError> {
-        let dir = crate::paths::resolve_config_dir(None, None)?;
+        let xdg = std::env::var_os("XDG_CONFIG_HOME");
+        let home = std::env::var_os("HOME");
+        Self::open_from_env(xdg.as_deref(), home.as_deref())
+    }
+
+    /// Testable twin of [`ProfileStore::open_default`]: resolves the config dir
+    /// from explicit `XDG_CONFIG_HOME` / `HOME` values instead of the process env.
+    fn open_from_env(
+        xdg: Option<&std::ffi::OsStr>,
+        home: Option<&std::ffi::OsStr>,
+    ) -> Result<Self, StoreError> {
+        let dir = crate::paths::resolve_config_dir(xdg, home)?;
         Self::open(&dir)
     }
 
@@ -476,4 +487,36 @@ fn atomic_write(path: &Path, body: &[u8]) -> Result<(), StoreError> {
         let _ = dir.sync_all();
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod open_default_tests {
+    use super::ProfileStore;
+    use std::ffi::OsStr;
+
+    /// Regression: `open_default` once passed `None, None` to the path
+    /// resolver, so every profile-backed screen reported "profile store
+    /// unavailable". With a real HOME (and an empty XDG_CONFIG_HOME, as on
+    /// the desktop session) the store must open under `HOME/.config`.
+    #[test]
+    fn open_from_env_uses_home_when_xdg_is_empty() {
+        let home = std::env::temp_dir().join(format!(
+            "hermes-profiles-home-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&home).unwrap();
+        let store = ProfileStore::open_from_env(Some(OsStr::new("")), Some(home.as_os_str()));
+        assert!(store.is_ok(), "open failed: {:?}", store.err());
+        assert!(home.join(".config").join("rusty-hermes").is_dir());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn open_from_env_without_home_or_xdg_is_an_error() {
+        assert!(ProfileStore::open_from_env(None, None).is_err());
+    }
 }
