@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Rusty Hermes
+GenericName=Hermes agent client
+Comment=Keyboard-first desktop client for Hermes
+Exec=hermes-app
+Icon=com.m57.rustyhermes
+Terminal=false
+Categories=Utility;Network;
+Keywords=hermes;agent;chat;
+StartupNotify=true
+StartupWMClass=hermes-app
