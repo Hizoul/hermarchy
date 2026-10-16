@@ -291,3 +291,38 @@ Per-step results:
 Cleanup: hermes-app, the proxy and the 9219 dashboard were stopped. The 9220
 connection profile created for the proxy remains in the app's profile store;
 remove it from the Connect screen (or leave it, it points at a dead port).
+
+### E4.7 round 3: orchestrator verdict (2026-10-16)
+
+Supersedes the open items of round 2 (the round 2 text above is kept as the record).
+
+Acceptance criterion 1a is reworded to the revalidate design, as decided by the
+orchestrator: selecting a window, or returning to it, triggers exactly one
+`models?days=N` and one `usage?days=N` re-fetch, and the previous data stays on
+screen while it refreshes (stale-while-revalidate, as in mobile
+`AnalyticsViewModel.kt`). The "cache hit on return" wording is dropped. No
+serve-from-cache feature card is created.
+
+Step status, as recorded:
+
+- 1a 7/30/90 switch, re-fetch count: PASS (GUI round 2, one re-fetch pair per
+  selection). Placeholder-before-usage on screen: CAVEAT, not observed on screen;
+  ordering covered by `analytics::tests::models_land_before_slow_usage_over_rest`.
+- 1b totals, daily chart, normalised figures: PASS (headless live).
+- 1c model table row count: PASS (headless live). 1c UI sort and tools/skills top
+  entries: CAVEAT, not run in the GUI; covered by `analyticssmoke` and unit tests.
+- 1d profile switch invalidates the old window: PASS in GUI after the fix
+  (42938a4) and the Connect-screen fix (t_11103f0d). Caveat: the dashboard does
+  not log requests, so "no traffic to the old profile" is inferred from the proxy.
+- 1e chat meter matches an independent `session.usage` read: PASS (headless live).
+- 1f unavailable endpoint: PASS in GUI (state message, no crash, no RPC banner).
+
+Caveats accepted in place of GUI runs (orchestrator decision, 2026-10-16): the
+placeholder-before-usage visual and the 1c UI sort / tools-skills top-entry
+checks were not run on screen. Their logic is covered by the headless and unit
+tests listed above. They are recorded as caveats here, not as passes.
+
+Cleanup: the leftover `127.0.0.1:9220` connection profile was removed from the
+app profile store (`~/.config/rusty-hermes/profiles.toml`, and its token entry in
+`secrets.toml`, both mode 0600). The selection was cleared, which matches
+`ProfileStore::delete`. The `127.0.0.1:9219` profile was left in place.
