@@ -9,7 +9,7 @@
 #
 # The binary is copied into a staging tree and stripped there, so the E5.2
 # release binary is never modified. The archive is reproducible: fixed mtime
-# (SOURCE_DATE_EPOCH = HEAD commit time), sorted entries, root:root numeric
+# (SOURCE_DATE_EPOCH = last commit touching the shipped inputs), sorted entries, root:root numeric
 # owners, gzip without name/timestamp. The file set is asserted exactly.
 set -euo pipefail
 cd /work
@@ -30,8 +30,19 @@ if [ ! -x "$bin_src" ]; then
   exit 1
 fi
 
+# Timestamp = last commit that touches a shipped input, not HEAD. A HEAD-based
+# epoch changes the archive (and the PKGBUILD sha256sums that pin it) on every
+# commit, including packaging-only commits. Paths: everything that feeds the
+# binary, the desktop entry, the icon, README and LICENSE, plus this script.
+# packaging/arch/ is deliberately not listed: the PKGBUILD pins this archive.
 export SOURCE_DATE_EPOCH
-SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD)
+SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD -- \
+  Cargo.toml Cargo.lock crates README.md LICENSE scripts/package-tarball.sh \
+  packaging/com.m57.rustyhermes.desktop packaging/icons)
+if [ -z "$SOURCE_DATE_EPOCH" ]; then
+  echo "tarball: cannot derive SOURCE_DATE_EPOCH from git history" >&2
+  exit 1
+fi
 
 out=dist
 stage=$out/.stage
