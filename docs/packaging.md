@@ -136,7 +136,8 @@ One entry point chains the packaging steps and stops before any publication.
 
 Steps: release build and tarball (`container/run.sh tarball`, podman) ->
 `sha256sum -c dist/SHA256SUMS` -> planned PKGBUILD in `dist/release/PKGBUILD`
-(pkgver, pkgrel reset to 1 on a version change, sha256sums from the tarball) ->
+(pkgver, pkgrel reset to 1 on a version change; sha256sums stays `SKIP`, see
+E5.5 rework below) ->
 planned `.SRCINFO` from `makepkg --printsrcinfo` in the Arch image
 (`dist/release/.SRCINFO`) -> diff printed.
 
@@ -145,3 +146,52 @@ pushes, uploads, or writes to a remote. The only repo file it can touch is
 `packaging/arch/` and only with `--write`; nothing is committed. A dirty tree is
 refused unless `--allow-dirty`, because the sha256 must match a commit.
 Outputs are under `dist/` (gitignored).
+
+## E5.5 rework: Arch package builds from source
+
+The first E5.5 package repackaged the E5.3 tarball, whose binary was built
+against Fedora Qt 6.11.2. Arch's qt6-base is 6.12.0 and the binary does not
+start there, so the package now compiles hermes-app inside the Arch image.
+
+    container/run.sh pkgbuild      # makepkg -s in the Arch image, then namcap
+    container/run.sh install-smoke # tarball leg, then pacman leg
+
+How the build works:
+- `container/pkgbuild-inside.sh` archives the working tree (`git ls-files
+  --cached --others --exclude-standard`) into `packaging/arch/`
+  `rusty-hermes-desktop-<pkgver>-src.tar.gz`, which makepkg picks up by name.
+  The archive is removed on exit (gitignored).
+- PKGBUILD `prepare()`: `cargo fetch --locked`. `build()`: `QMAKE=/usr/bin/qmake6
+  cargo build --frozen --release -p hermes-app`. Cargo home is `/build/cargo`
+  and the target dir is inside the makepkg srcdir, both in the private volume
+  `rusty-hermes-arch-build`.
+- `sha256sums=('SKIP')`: the source archive is regenerated per run, so it has
+  no stable checksum. The release chain therefore no longer pins a sha.
+- The payload is unchanged (5 files). `options=('!debug' '!lto')`.
+
+Pitfall found on the rework: makepkg's `lto` option adds `-flto` to
+CFLAGS/CXXFLAGS. The sqlite and cxx-qt C/C++ objects then become GCC LTO
+bytecode (`.gnu.lto_*` sections), which lld cannot resolve. The link fails
+with undefined `sqlite3_errstr` and `rust$cxxqtlib1$...` symbols, even though
+both archives are present in the rlibs. Hence `!lto`. Arch's rust packaging
+guidance has the same advice for crates with C deps.
+
+Verified in podman, 2026-10-16:
+- `container/run.sh pkgbuild` green: cargo compiled hermes-app from source
+  (log: "Compiling hermes-app"), the payload is the 5 expected files, namcap
+  has 0 E: lines, and `.SRCINFO` matches `makepkg --printsrcinfo`.
+- `container/run.sh install-smoke-pacman` green: the installed
+  `/usr/bin/hermes-app --selftest` exits 0 on Arch qt6-base (62 checks);
+  desktop-file-validate passes; `pacman -R` leaves no residue.
+
+Also changed in this rework:
+- `install-smoke-pacman.sh` step 9 now checks regular files only. Pacman's own
+  scratch activity changes the mtime of `/tmp` itself, which the old check
+  reported as a write outside the temp root. No file was written.
+- `scripts/release.sh` plans `sha256sums=('SKIP')` and no longer greps for the
+  tarball sha. The tarball step still runs and `SHA256SUMS` is still checked.
+
+Not verified: a live Arch or Omarchy desktop session (only the offscreen
+selftest ran). The desktop file reports `Categories=Utility;Network;`, which
+validates with a hint that the app may appear twice in menus.
+
