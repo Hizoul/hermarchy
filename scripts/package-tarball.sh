@@ -34,7 +34,8 @@ fi
 # epoch changes the archive (and the PKGBUILD sha256sums that pin it) on every
 # commit, including packaging-only commits. Paths: everything that feeds the
 # binary, the desktop entry, the icon, README and LICENSE, plus this script.
-# packaging/arch/ is deliberately not listed: the PKGBUILD pins this archive.
+# packaging/arch/ is deliberately not listed: the Arch package builds from
+# source and does not use this archive (E5.5 rework).
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD -- \
   Cargo.toml Cargo.lock crates README.md LICENSE scripts/package-tarball.sh \
