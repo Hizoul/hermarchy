@@ -82,6 +82,17 @@ pub enum ActionId {
     SwitcherMoveDown,
     SwitcherCommit,
     SwitcherCancel,
+    /// Q7 shell: cycle the rail screens forward / backward (wraps).
+    ShellNextScreen,
+    ShellPrevScreen,
+    /// Q7 shell: zoom the whole UI one step in / out, or back to 100%.
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+    /// Q7 shell: collapse / expand the nav rail to its initials strip.
+    ToggleRail,
+    /// Q7 shell: refresh the current screen (QML runs the page's reload).
+    AppRefresh,
 }
 
 /// Screens exposed by the nav rail. The registry derives their nav actions
@@ -178,8 +189,16 @@ pub mod qt {
     pub const KEY_DOWN: i32 = 0x0100_0015;
     /// Kanban refresh alias (Q3); function keys are otherwise unbound.
     pub const KEY_F5: i32 = 0x0100_0034;
+    /// Q7: F1 is the palette alias; Tab / Backtab cycle the rail screens.
+    pub const KEY_F1: i32 = 0x0100_0030;
+    pub const KEY_TAB: i32 = 0x0100_0001;
+    pub const KEY_BACKTAB: i32 = 0x0100_0002;
     /// ASCII-range keys share their character codes in Qt::Key.
     pub const KEY_QUESTION: i32 = 0x3f;
+    pub const KEY_EQUAL: i32 = 0x3d;
+    pub const KEY_PLUS: i32 = 0x2b;
+    pub const KEY_MINUS: i32 = 0x2d;
+    pub const KEY_COMMA: i32 = 0x2c;
     pub const fn key_ascii(c: u8) -> i32 {
         c as i32
     }
@@ -280,7 +299,35 @@ const KEYS_CTRL_SHIFT_P: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'P'), CTR
 const KEYS_ALT_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, ALT)];
 const KEYS_ALT_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_DOWN, ALT)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
-const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
+// Q7 shell keys. F1 is the palette alias of `?` (same row, second combo).
+const KEYS_PALETTE: [KeyCombo; 2] = [
+    KeyCombo::text(qt::KEY_QUESTION, "?"),
+    KeyCombo::key(qt::KEY_F1, 0),
+];
+const KEYS_CTRL_TAB: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_TAB, CTRL),
+    KeyCombo::key(qt::KEY_PAGE_DOWN, CTRL),
+];
+// Qt reports Ctrl+Shift+Tab as Backtab (or Tab with Shift); both are listed.
+const KEYS_CTRL_SHIFT_TAB: [KeyCombo; 4] = [
+    KeyCombo::key(qt::KEY_BACKTAB, CTRL | qt::MOD_SHIFT),
+    KeyCombo::key(qt::KEY_TAB, CTRL | qt::MOD_SHIFT),
+    KeyCombo::key(qt::KEY_BACKTAB, CTRL),
+    KeyCombo::key(qt::KEY_PAGE_UP, CTRL),
+];
+const KEYS_ZOOM_IN: [KeyCombo; 3] = [
+    KeyCombo::key(qt::KEY_EQUAL, CTRL),
+    KeyCombo::key(qt::KEY_PLUS, CTRL),
+    KeyCombo::key(qt::KEY_PLUS, CTRL | qt::MOD_SHIFT),
+];
+const KEYS_ZOOM_OUT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_MINUS, CTRL)];
+const KEYS_ZOOM_RESET: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'0'), CTRL)];
+const KEYS_CTRL_B: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'B'), CTRL)];
+const KEYS_CTRL_COMMA: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_COMMA, CTRL)];
+const KEYS_REFRESH: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_F5, 0),
+    KeyCombo::key(qt::key_ascii(b'R'), CTRL),
+];
 const KEYS_CTRL_Q: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Q'), CTRL)];
 const KEYS_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, 0)];
 const KEYS_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_DOWN, 0)];
@@ -345,7 +392,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 60] = [
+pub static REGISTRY: [ShortcutAction; 68] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -414,6 +461,64 @@ pub static REGISTRY: [ShortcutAction; 60] = [
         keys: &KEYS_CTRL_8,
         scopes: &SCOPE_MAIN,
     },
+    // Q7 shell rows: screen cycling, zoom, rail, settings. Main scope, so
+    // they never fire over the palette or the switcher.
+    ShortcutAction {
+        id: "shell.screen_next",
+        action_id: ActionId::ShellNextScreen,
+        label: "Next screen (Ctrl+PgDn also)",
+        sequence: "Ctrl+Tab",
+        keys: &KEYS_CTRL_TAB,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "shell.screen_prev",
+        action_id: ActionId::ShellPrevScreen,
+        label: "Previous screen (Ctrl+PgUp also)",
+        sequence: "Ctrl+Shift+Tab",
+        keys: &KEYS_CTRL_SHIFT_TAB,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "app.zoom_in",
+        action_id: ActionId::ZoomIn,
+        label: "Zoom in",
+        sequence: "Ctrl+=",
+        keys: &KEYS_ZOOM_IN,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "app.zoom_out",
+        action_id: ActionId::ZoomOut,
+        label: "Zoom out",
+        sequence: "Ctrl+-",
+        keys: &KEYS_ZOOM_OUT,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "app.zoom_reset",
+        action_id: ActionId::ZoomReset,
+        label: "Reset zoom to 100%",
+        sequence: "Ctrl+0",
+        keys: &KEYS_ZOOM_RESET,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "app.toggle_rail",
+        action_id: ActionId::ToggleRail,
+        label: "Hide or show the nav rail",
+        sequence: "Ctrl+B",
+        keys: &KEYS_CTRL_B,
+        scopes: &SCOPE_MAIN,
+    },
+    ShortcutAction {
+        id: "app.settings",
+        action_id: ActionId::NavSettings,
+        label: "Open settings",
+        sequence: "Ctrl+,",
+        keys: &KEYS_CTRL_COMMA,
+        scopes: &SCOPE_MAIN,
+    },
     // E4.3 day selector (analytics screen only; palette lists them there).
     ShortcutAction {
         id: "analytics.range_7",
@@ -476,8 +581,8 @@ pub static REGISTRY: [ShortcutAction; 60] = [
         id: "app.open_palette",
         action_id: ActionId::OpenPalette,
         label: "Open command palette",
-        sequence: "?",
-        keys: &KEYS_QUESTION,
+        sequence: "? / F1",
+        keys: &KEYS_PALETTE,
         scopes: &SCOPE_ALWAYS,
     },
     ShortcutAction {
@@ -841,6 +946,16 @@ pub static REGISTRY: [ShortcutAction; 60] = [
         sequence: "Esc",
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_SWITCHER,
+    },
+    // Q7: F5 / Ctrl+R refresh the current screen. Listed LAST on purpose:
+    // screen-scoped rows earlier in the table (kanban.refresh on F5) win.
+    ShortcutAction {
+        id: "app.refresh",
+        action_id: ActionId::AppRefresh,
+        label: "Refresh this screen",
+        sequence: "F5 / Ctrl+R",
+        keys: &KEYS_REFRESH,
+        scopes: &SCOPE_MAIN,
     },
 ];
 
@@ -1241,14 +1356,14 @@ mod tests {
         let kanban = listed_actions("kanban");
         let settings = listed_actions("settings");
         let analytics = listed_actions("analytics");
-        assert_eq!(chat.len(), 26); // 8 nav + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + palette + quit
-        assert_eq!(sessions.len(), 12); // 8 nav + Ctrl+N + focus_search + palette + quit
-        assert_eq!(connect.len(), 11); // 8 nav + Ctrl+N + palette + quit
-        assert_eq!(logs.len(), 11); // E1.4: 8 nav + Ctrl+N + palette + quit (no screen action)
-        assert_eq!(cron.len(), 11); // E2.2: 8 nav + Ctrl+N + palette + quit
-        assert_eq!(kanban.len(), 31); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N
-        assert_eq!(settings.len(), 11); // E3.4: 8 nav + Ctrl+N + palette + quit
-        assert_eq!(analytics.len(), 16); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N
+        assert_eq!(chat.len(), 34); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + palette + quit
+        assert_eq!(sessions.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit
+        assert_eq!(connect.len(), 19); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit
+        assert_eq!(logs.len(), 19); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action)
+        assert_eq!(cron.len(), 19); // E2.2: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit
+        assert_eq!(kanban.len(), 39); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell
+        assert_eq!(settings.len(), 19); // E3.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit
+        assert_eq!(analytics.len(), 24); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N; Q7: + 8 shell
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
@@ -1271,9 +1386,17 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "shell.screen_next",
+                "shell.screen_prev",
+                "app.zoom_in",
+                "app.zoom_out",
+                "app.zoom_reset",
+                "app.toggle_rail",
+                "app.settings",
                 "app.open_palette",
                 "app.quit",
                 "app.new_chat",
+                "app.refresh",
             ],
             "the logs screen lists the full nav row + shell actions"
         );
@@ -1360,7 +1483,10 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "app.toggle_rail",
+                "shell.screen_next",
                 "app.new_chat",
+                "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
                 "chat.copy_last_agent",
@@ -1369,7 +1495,7 @@ mod tests {
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
-                "chat.escape"
+                "chat.escape",
             ]
         );
         assert_eq!(ids("zzz"), Vec::<&'static str>::new());

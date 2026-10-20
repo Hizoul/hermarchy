@@ -22,7 +22,8 @@ use cxx_qt_lib::{QString, QStringList};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::shortcuts::{self, ActionId, KeyEvent};
+use crate::chrome;
+use crate::shortcuts::{self, ActionId, KeyEvent, SCREENS};
 use crate::switcher::{self, SessionItem};
 
 /// Set by the QML replay driver's `finish_selftest` (also a watchdog no-op
@@ -65,7 +66,10 @@ enum Effect {
     NewChat,
     /// Q6: the switcher (or Alt+Up/Down) picked a stored session id.
     OpenSession(String),
+    /// Quit / selftest verdict.
     Quit,
+    /// Q7: `app.refresh` ran — QML reloads the current screen.
+    Refresh,
 }
 
 /// The bridge definition for the shell's root QObject.
@@ -107,7 +111,19 @@ pub mod qobject {
         #[qproperty(i32, search_focus_seq, cxx_name = "searchFocusSeq", READ, NOTIFY = state_changed)]
         // ── offscreen selftest mode (the QML replay driver attaches on it) ──
         #[qproperty(bool, selftest, READ, NOTIFY = state_changed)]
+        // ── Q7 shell chrome: zoom, rail, window title, nav hints ──
+        #[qproperty(i32, zoom_percent, cxx_name = "zoomPercent", READ, NOTIFY = state_changed)]
+        #[qproperty(bool, rail_collapsed, cxx_name = "railCollapsed", READ, NOTIFY = state_changed)]
+        #[qproperty(QStringList, screen_hints, cxx_name = "screenHints", READ, NOTIFY = state_changed)]
+        #[qproperty(QStringList, screen_short_labels, cxx_name = "screenShortLabels", READ, NOTIFY = state_changed)]
+        #[qproperty(QString, current_label, cxx_name = "currentLabel", READ, NOTIFY = state_changed)]
         type Shell = super::ShellRust;
+
+        /// Q7: a screen refresh was requested (F5 / Ctrl+R). QML runs the
+        /// current page's reload through its bridge (the page is in QML).
+        #[qsignal]
+        #[cxx_name = "refreshRequested"]
+        fn refresh_requested(self: Pin<&mut Self>);
 
         /// Shared property-change notification for every property above.
         #[qsignal]
@@ -220,6 +236,31 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setSwitcherSessions"]
         fn set_switcher_sessions(self: Pin<&mut Self>, json: &QString, current: &QString);
+
+        /// Q7: the rail's collapse button runs the SAME registry action as
+        /// Ctrl+B (`app.toggle_rail`).
+        #[qinvokable]
+        #[cxx_name = "toggleRail"]
+        fn toggle_rail(self: Pin<&mut Self>);
+
+        /// Q7: the saved window geometry as JSON
+        /// (`{"x","y","width","height","maximized"}`, x/y omitted when
+        /// unknown), or "" when no state was saved. Read once at startup.
+        #[qinvokable]
+        #[cxx_name = "savedGeometryJson"]
+        fn saved_geometry_json(&self) -> QString;
+
+        /// Q7: persist the window geometry (JSON as above) together with the
+        /// current zoom, rail state and screen. A no-op in selftest mode.
+        #[qinvokable]
+        #[cxx_name = "persistWindowGeometry"]
+        fn persist_window_geometry(self: Pin<&mut Self>, json: &QString);
+
+        /// Q7: the rail's status word for the chat gateway label
+        /// (connected / reconnecting / offline).
+        #[qinvokable]
+        #[cxx_name = "connectionState"]
+        fn connection_state(&self, gateway_label: &QString) -> QString;
     }
 }
 
@@ -253,15 +294,35 @@ pub struct ShellRust {
     switcher_raw: String,
     switcher_current: String,
     switcher_filtered: Vec<usize>,
+    /// Q7 chrome: the saved geometry (None until a state file was read or a
+    /// geometry was persisted) and the rail's static hint/short-label rows.
+    geometry: Option<chrome::SavedWindow>,
+    zoom_percent: i32,
+    rail_collapsed: bool,
+    screen_hints: QStringList,
+    screen_short_labels: QStringList,
+    current_label: QString,
 }
 
 impl Default for ShellRust {
     fn default() -> Self {
+        // Selftest and unit tests never read the user's file, so the replay
+        // and the test fixtures stay deterministic.
+        let selftest = std::env::args().any(|arg| arg == "--selftest");
+        let saved = if selftest || cfg!(test) {
+            None
+        } else {
+            chrome::default_window_path().and_then(|path| chrome::load_from(&path))
+        };
+        let landing = saved
+            .as_ref()
+            .and_then(|s| SCREENS.iter().find(|screen| screen.id == s.screen))
+            .unwrap_or(&SCREENS[0]);
         Self {
-            // First registry screen is the landing screen.
-            current_screen: QString::from(shortcuts::SCREENS[0].id),
-            screen_ids: qsl(shortcuts::SCREENS.iter().map(|s| s.id)),
-            screen_labels: qsl(shortcuts::SCREENS.iter().map(|s| s.label)),
+            // First registry screen is the landing screen (unless restored).
+            current_screen: QString::from(landing.id),
+            screen_ids: qsl(SCREENS.iter().map(|s| s.id)),
+            screen_labels: qsl(SCREENS.iter().map(|s| s.label)),
             palette_open: false,
             palette_query: QString::default(),
             palette_index: 0,
@@ -275,12 +336,23 @@ impl Default for ShellRust {
             switcher_meta: QStringList::default(),
             composer_focus_seq: 0,
             search_focus_seq: 0,
-            selftest: std::env::args().any(|arg| arg == "--selftest"),
+            selftest,
             filtered: Vec::new(),
             switcher_items: Vec::new(),
             switcher_raw: String::new(),
             switcher_current: String::new(),
             switcher_filtered: Vec::new(),
+            geometry: saved.as_ref().map(|s| chrome::SavedWindow {
+                screen: String::new(),
+                ..s.clone()
+            }),
+            zoom_percent: saved
+                .as_ref()
+                .map_or(chrome::ZOOM_DEFAULT, |s| s.zoom_percent),
+            rail_collapsed: saved.as_ref().is_some_and(|s| s.rail_collapsed),
+            screen_hints: qsl_owned(SCREENS.iter().map(|s| chrome::rail_hint(s.id))),
+            screen_short_labels: qsl(SCREENS.iter().map(|s| chrome::screen_short_label(s.id))),
+            current_label: QString::from(landing.label),
         }
     }
 }
@@ -325,6 +397,23 @@ impl ShellRust {
     fn set_screen(&mut self, screen: &'static str) {
         if self.current_screen.to_string() != screen {
             self.current_screen = QString::from(screen);
+            let label = SCREENS
+                .iter()
+                .find(|s| s.id == screen)
+                .map_or(screen, |s| s.label);
+            self.current_label = QString::from(label);
+        }
+    }
+
+    /// The persisted view of the shell: geometry (when known) plus the zoom,
+    /// rail state and the current screen.
+    fn snapshot(&self) -> chrome::SavedWindow {
+        let geometry = self.geometry.clone().unwrap_or_default();
+        chrome::SavedWindow {
+            zoom_percent: self.zoom_percent,
+            rail_collapsed: self.rail_collapsed,
+            screen: self.current_screen.to_string(),
+            ..geometry
         }
     }
 
@@ -517,6 +606,33 @@ impl ShellRust {
             ActionId::FocusSearch => {
                 self.search_focus_seq += 1;
                 vec![Effect::SearchFocus]
+            }
+            ActionId::AppRefresh => vec![Effect::Refresh],
+            ActionId::ShellNextScreen | ActionId::ShellPrevScreen => {
+                let delta = if id == ActionId::ShellNextScreen {
+                    1
+                } else {
+                    -1
+                };
+                let next = chrome::cycle_screen(&self.current_screen.to_string(), delta);
+                self.set_screen(next);
+                Vec::new()
+            }
+            ActionId::ZoomIn => {
+                self.zoom_percent = chrome::zoom_step(self.zoom_percent, 1);
+                Vec::new()
+            }
+            ActionId::ZoomOut => {
+                self.zoom_percent = chrome::zoom_step(self.zoom_percent, -1);
+                Vec::new()
+            }
+            ActionId::ZoomReset => {
+                self.zoom_percent = chrome::zoom_step(self.zoom_percent, 0);
+                Vec::new()
+            }
+            ActionId::ToggleRail => {
+                self.rail_collapsed = !self.rail_collapsed;
+                Vec::new()
             }
             ActionId::OpenPalette => {
                 self.open_palette();
@@ -722,6 +838,48 @@ impl qobject::Shell {
         true
     }
 
+    /// Q7: the rail's collapse button — the same registry action as Ctrl+B.
+    pub fn toggle_rail(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_mut()
+            .get_mut()
+            .execute_action(ActionId::ToggleRail);
+        self.as_mut().state_changed();
+    }
+
+    pub fn saved_geometry_json(&self) -> QString {
+        QString::from(
+            self.rust()
+                .geometry
+                .as_ref()
+                .map(chrome::geometry_json)
+                .unwrap_or_default()
+                .as_str(),
+        )
+    }
+
+    pub fn connection_state(&self, gateway_label: &QString) -> QString {
+        QString::from(chrome::connection_state(&gateway_label.to_string()))
+    }
+
+    /// Q7: QML reports the window geometry; Rust merges it with the zoom, rail
+    /// state and screen and writes the state file. Selftest never writes.
+    pub fn persist_window_geometry(mut self: Pin<&mut Self>, json: &QString) {
+        let reported = chrome::parse(&json.to_string());
+        let shell = self.as_mut().rust_mut().get_mut();
+        shell.geometry = Some(reported);
+        if shell.selftest {
+            return;
+        }
+        let Some(path) = chrome::default_window_path() else {
+            return;
+        };
+        if let Err(err) = chrome::save_to(&path, &shell.snapshot()) {
+            // The failure carries the path only, never any state content.
+            eprintln!("window state not saved to {}: {err}", path.display());
+        }
+    }
+
     pub fn debug_match_action(&self, key: i32, mods: i32, text: &QString) -> QString {
         QString::from(self.rust().debug_match(key, mods, &text.to_string()))
     }
@@ -756,6 +914,7 @@ impl qobject::Shell {
                     self.as_mut().analytics_sort_direction_requested()
                 }
                 Effect::Quit => self.as_mut().quit_requested(),
+                Effect::Refresh => self.as_mut().refresh_requested(),
                 Effect::Kanban(command) => self
                     .as_mut()
                     .kanban_command_requested(&QString::from(command)),
@@ -841,6 +1000,13 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "shell.screen_next",
+                "shell.screen_prev",
+                "app.zoom_in",
+                "app.zoom_out",
+                "app.zoom_reset",
+                "app.toggle_rail",
+                "app.settings",
                 "chat.focus_composer",
                 "app.open_palette",
                 "app.quit",
@@ -859,6 +1025,7 @@ mod tests {
                 "chat.toggle_processes",
                 "chat.switch_prev",
                 "chat.switch_next",
+                "app.refresh",
             ]
         );
     }
@@ -883,7 +1050,10 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "app.toggle_rail",
+                "shell.screen_next",
                 "app.new_chat",
+                "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
                 "chat.copy_last_agent",
@@ -909,9 +1079,14 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "shell.screen_next",
+                "app.toggle_rail",
                 "app.new_chat",
                 "chat.recall_next",
                 "chat.switch_next",
+                "shell.screen_prev",
+                "app.zoom_in",
+                "app.settings",
                 "app.open_palette",
                 "chat.page_up",
                 "chat.page_down",
@@ -922,7 +1097,8 @@ mod tests {
                 "chat.send",
                 "chat.escape",
                 "chat.interrupt",
-                "chat.switch_prev"
+                "chat.switch_prev",
+                "app.refresh",
             ]
         );
     }
@@ -969,12 +1145,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 26 rows on the chat screen (Q6 added 10)
-        for _ in 0..26 {
+        let mut shell = shell_open(); // 34 rows on the chat screen (Q7 added 8)
+        for _ in 0..34 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 25);
-        for _ in 0..26 {
+        assert_eq!(shell.palette_index, 33);
+        for _ in 0..34 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -1327,5 +1503,122 @@ mod tests {
         let mut shell = ShellRust::default();
         shell.open_palette();
         shell
+    }
+
+    /// Q7 shell keys: screen cycling, zoom bounds, rail collapse, settings,
+    /// refresh and the F1 palette alias all go through the registry.
+    #[test]
+    fn q7_shell_keys_route_through_the_registry() {
+        let mut shell = ShellRust::default();
+        shell.set_screen("chat");
+        // Ctrl+Tab / Ctrl+PgDn walk forward; Ctrl+Shift+Tab walks back.
+        let (step, _) = press(&mut shell, qt::KEY_TAB, CTRL, "");
+        assert_eq!(step, Step::Do(ActionId::ShellNextScreen));
+        assert_eq!(shell.current_screen.to_string(), "sessions");
+        assert_eq!(shell.current_label.to_string(), "Sessions");
+        press(&mut shell, qt::KEY_PAGE_DOWN, CTRL, "");
+        assert_eq!(shell.current_screen.to_string(), "connect");
+        press(&mut shell, qt::KEY_BACKTAB, CTRL | SHIFT, "");
+        assert_eq!(shell.current_screen.to_string(), "sessions");
+        press(&mut shell, qt::KEY_TAB, CTRL | SHIFT, "");
+        assert_eq!(shell.current_screen.to_string(), "chat");
+        press(&mut shell, qt::KEY_PAGE_UP, CTRL, "");
+        assert_eq!(
+            shell.current_screen.to_string(),
+            "analytics",
+            "backward wraps"
+        );
+
+        // Ctrl+= / Ctrl+- step the zoom; Ctrl+0 resets; bounds hold at 70/200.
+        assert_eq!(shell.zoom_percent, 100);
+        press(&mut shell, qt::KEY_EQUAL, CTRL, "=");
+        assert_eq!(shell.zoom_percent, 110);
+        press(&mut shell, qt::KEY_PLUS, CTRL | SHIFT, "+");
+        assert_eq!(shell.zoom_percent, 125);
+        press(&mut shell, qt::KEY_MINUS, CTRL, "-");
+        assert_eq!(shell.zoom_percent, 110);
+        press(&mut shell, qt::key_ascii(b'0'), CTRL, "0");
+        assert_eq!(shell.zoom_percent, 100, "Ctrl+0 resets");
+        for _ in 0..20 {
+            press(&mut shell, qt::KEY_EQUAL, CTRL, "=");
+        }
+        assert_eq!(shell.zoom_percent, chrome::ZOOM_MAX, "zoom stops at 200%");
+        for _ in 0..20 {
+            press(&mut shell, qt::KEY_MINUS, CTRL, "-");
+        }
+        assert_eq!(shell.zoom_percent, chrome::ZOOM_MIN, "zoom stops at 70%");
+
+        // Ctrl+B collapses the rail; the state is what the snapshot persists.
+        assert!(!shell.rail_collapsed);
+        press(&mut shell, qt::key_ascii(b'B'), CTRL, "b");
+        assert!(shell.rail_collapsed);
+
+        // Ctrl+, opens settings; F5 refreshes the current screen (app.refresh).
+        press(&mut shell, qt::key_ascii(b','), CTRL, ",");
+        assert_eq!(shell.current_screen.to_string(), "settings");
+        let (step, effects) = press(&mut shell, qt::KEY_F5, 0, "");
+        assert_eq!(step, Step::Do(ActionId::AppRefresh));
+        assert_eq!(effects, vec![Effect::Refresh]);
+
+        // F1 is the palette alias of `?`.
+        let (step, _) = press(&mut shell, qt::KEY_F1, 0, "");
+        assert_eq!(step, Step::Do(ActionId::OpenPalette));
+        assert!(shell.palette_open);
+    }
+
+    #[test]
+    fn shell_chrome_is_main_scoped_and_stays_off_popups() {
+        let mut shell = ShellRust::default();
+        shell.open_palette();
+        // Ctrl+B / zoom / cycling are Main-scoped: unbound over the palette.
+        assert_eq!(
+            shell.key_step(&ev(qt::key_ascii(b'B'), CTRL, "b")),
+            Step::Pass,
+            "rail toggle is unbound while the palette is open"
+        );
+        assert_eq!(
+            shell.key_step(&ev(qt::key_ascii(b'='), CTRL, "=")),
+            Step::Pass,
+            "zoom is unbound while the palette is open"
+        );
+        assert_eq!(
+            shell.key_step(&ev(qt::KEY_TAB, CTRL, "")),
+            Step::Pass,
+            "screen cycling is unbound while the palette is open"
+        );
+    }
+
+    #[test]
+    fn saved_chrome_restores_and_snapshots_roundtrip() {
+        // A fresh shell (no file under the test) holds the defaults.
+        let mut shell = ShellRust::default();
+        assert_eq!(shell.zoom_percent, chrome::ZOOM_DEFAULT);
+        assert!(!shell.rail_collapsed);
+        // Geometry + zoom + rail + screen survive the persisted snapshot.
+        shell.set_screen("logs");
+        shell.zoom_percent = 150;
+        shell.rail_collapsed = true;
+        shell.geometry = Some(chrome::SavedWindow {
+            x: Some(10),
+            y: Some(20),
+            width: 1200,
+            height: 800,
+            maximized: false,
+            ..chrome::SavedWindow::default()
+        });
+        let saved = shell.snapshot();
+        assert_eq!(chrome::parse(&chrome::to_json(&saved)), saved);
+        assert_eq!(saved.screen, "logs");
+        assert_eq!(saved.zoom_percent, 150);
+        assert!(saved.rail_collapsed);
+        assert_eq!((saved.width, saved.height), (1200, 800));
+    }
+
+    #[test]
+    fn rail_hints_and_short_labels_are_one_row_per_screen() {
+        let shell = ShellRust::default();
+        assert_eq!(shell.screen_hints.len(), SCREENS.len() as isize);
+        assert_eq!(shell.screen_short_labels.len(), SCREENS.len() as isize);
+        assert_eq!(chrome::rail_hint("chat"), "^1");
     }
 }

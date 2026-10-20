@@ -61,8 +61,8 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,app.new_chat,chat.open_switcher,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.toggle_processes,chat.switch_prev,chat.switch_next",
-                "registry order before filtering")
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,shell.screen_next,shell.screen_prev,app.zoom_in,app.zoom_out,app.zoom_reset,app.toggle_rail,app.settings,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,app.new_chat,chat.open_switcher,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.toggle_processes,chat.switch_prev,chat.switch_next,app.refresh",
+                "registry order before filtering (Q7: 8 shell rows added)")
         },
         // ── typing edits the Rust-owned buffer and filters ──
         function() {
@@ -93,8 +93,8 @@ Item {
         // ── the palette listing is screen-scoped ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            driver.expect(shell.paletteIds.length === 11,
-                          "connect screen lists 11 commands (E4.3: 8 nav rows; Q6: Ctrl+N)",
+            driver.expect(shell.paletteIds.length === 19,
+                          "connect screen lists 19 commands (E4.3: 8 nav rows; Q6: Ctrl+N; Q7: 8 shell rows)",
                           shell.paletteIds.length)
             driver.expect(shell.paletteIds.indexOf("chat.focus_composer") === -1,
                           "chat-scoped composer action is absent on connect")
@@ -133,12 +133,12 @@ Item {
         // ── selection clamps at both ends; no rows keeps the palette sane ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            for (var i = 0; i < 27; i++)
+            for (var i = 0; i < 35; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 25,
-                          "Down clamps at the last of 26 chat rows (Q6 table)",
+            driver.expect(shell.paletteIndex === 33,
+                          "Down clamps at the last of 34 chat rows (Q7 table)",
                           shell.paletteIndex)
-            for (var j = 0; j < 25; j++)
+            for (var j = 0; j < 33; j++)
                 shell.handleKey(driver.keyUp, 0, "")
             driver.expect(shell.paletteIndex === 0,
                           "Up clamps back at the first row",
@@ -173,7 +173,8 @@ Item {
                 shell.composerFocusSeq)
         },
         function() {
-            var ran = shell.handleKey(driver.keyF5, 0, "")
+            // Q7 bound F5 (app.refresh); F7 stays unbound for this probe.
+            var ran = shell.handleKey(0x01000036 /* Qt.Key_F7 */, 0, "")
             driver.expect(ran === false, "unbound keys fall through")
         },
         // ── quit is verified by MATCHING only (never executed) ──
@@ -185,8 +186,8 @@ Item {
                 shell.debugMatchAction(driver.keyQuestion, driver.modShift, "?") === "app.open_palette",
                 "? matches app.open_palette (match-only)")
             driver.expect(
-                shell.debugMatchAction(driver.keyF5, 0, "") === "",
-                "unbound keys match nothing")
+                shell.debugMatchAction(0x01000036 /* Qt.Key_F7 */, 0, "") === "",
+                "unbound keys match nothing (F7; F5 is app.refresh since Q7)")
         },
         // ── T10: the seeded Omarchy fixture applied ALREADY AT LOAD ──
         function() {
