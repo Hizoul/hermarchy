@@ -173,6 +173,10 @@ ApplicationWindow {
             check(finalRow !== -1, "final agent row renders", finals + " agent rows")
             check(chat.rowTexts[finalRow].indexOf("<b>final</b>") !== -1,
                   "**bold** renders as <b>", chat.rowTexts[finalRow])
+            check(chat.rowTexts[finalRow].indexOf("<a href=\"https://example.com/disk\">") !== -1,
+                  "Q4: an https link renders as an anchor", chat.rowTexts[finalRow])
+            check(JSON.stringify(JSON.parse(chat.rowCodeBlocks[finalRow])) === "[\"uptime && df -h /\"]",
+                  "Q4: the fenced block is listed in rowCodeBlocks", chat.rowCodeBlocks[finalRow])
             check(chat.rowTexts[finalRow].indexOf("I'll check the system state") === -1,
                   "#842: sealed narration not repeated in the final row")
             check(root.findRow(function(kind, text, status) {

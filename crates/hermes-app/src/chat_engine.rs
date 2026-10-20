@@ -1801,6 +1801,26 @@ fn fixture_process_registry() -> Vec<ProcessEntry> {
     ]
 }
 
+/// Canned agent reply after the tool run. Keeps the bold sentence the smokes
+/// check, then a list, a link, a fenced block with a language and a small
+/// table — the Q4 renderer's visual fixture.
+const FIXTURE_FINAL: &str = "The answer is **final**.\n\
+\n\
+Three things to check:\n\
+\n\
+- disk usage, see [the report](https://example.com/disk)\n\
+- nested: a `<b>` tag in code, and raw <script>x</script> stays text\n\
+\x20\x20- the `ls -la` output\n\
+\n\
+```bash\n\
+uptime && df -h /\n\
+```\n\
+\n\
+| service | state |\n\
+|:--|--:|\n\
+| api | up |\n\
+| db | up |\n";
+
 /// Deterministic canned fixture turn: stream an interim narration, run a
 /// tool, then complete with the FULL text (which repeats the sealed
 /// narration) — pinning the #842 strip — plus usage stats.
@@ -1833,7 +1853,7 @@ fn fixture_turn_sequence() -> Vec<(Duration, GatewayEvent)> {
         (
             Duration::from_millis(35),
             GatewayEvent::Token {
-                text: "The answer is **final**.\n".into(),
+                text: FIXTURE_FINAL.into(),
             },
         ),
         (
@@ -1841,7 +1861,7 @@ fn fixture_turn_sequence() -> Vec<(Duration, GatewayEvent)> {
             GatewayEvent::MessageComplete {
                 // The gateway re-sends the FULL text including the sealed
                 // narration (#842) — the reducer must strip it back down.
-                text: "I'll check the system state for you.\nThe answer is **final**.\n".to_owned(),
+                text: format!("{narration}{FIXTURE_FINAL}"),
                 reasoning: Some("fixture thinking trace".into()),
                 completion_id: Some("fx-completion-1".into()),
                 usage: Some(json!({"output_tokens": 42, "avg_tps": 9.5})),
