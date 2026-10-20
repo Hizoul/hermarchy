@@ -380,6 +380,7 @@ Item {
                             }
 
                             Flickable {
+                                id: colCardsFlick
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
                                 clip: true
@@ -388,8 +389,10 @@ Item {
 
                                 Column {
                                     id: colCards
-                                    width: columnsFlickable.width
-                                           - 2 * Theme.spaceSm
+                                    // The COLUMN's width (card Q3 bug fix):
+                                    // the whole board viewport cut the cards
+                                    // off on the right.
+                                    width: colCardsFlick.width
                                     spacing: Theme.spaceXs
 
                                     Repeater {
