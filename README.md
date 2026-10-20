@@ -30,6 +30,12 @@ creates it when missing).
   config is never read. Exit 0 = PNG written; non-zero prints the reason.
 - `container/run.sh bash scripts/screenshots.sh` — all 8 screens x {light,
   dark} into `target/screens/<screen>-<theme>.png` (16 files).
+- `hermes-app --demo [--theme-fixture light|dark|none]` — the interactive twin
+  of `--screenshot` (card Q2): the same fixtures, but the window stays open and
+  follows the nav rail and the shortcuts, so every screen shows its fixture
+  data while you click through it (hover, focus rings, menus, popups). Nothing
+  is captured and it never exits on its own; the temp state is removed on quit.
+  Chat sends its canned turn as soon as the page is live.
 - Interactive checks on the computer_use desktop (X display `:20` in the
   agent sandbox, which has no Qt): build a self-contained bundle (binary +
   all libs incl. glibc/loader + Qt plugins + QML modules) and start it there:

@@ -107,6 +107,12 @@ Window {
             envKeys.pumpKeys()
             skills.pumpSkills()
             analytics.pumpAnalytics()
+            // Demo: the chat fixture shows its canned turn as soon as the
+            // chat page is live (the capture gate sends it the same way).
+            if (root.demo && !root.chatSent && root.loadedScreen === "chat" && chat.active) {
+                root.chatSent = true
+                chat.send("check the system state")
+            }
         }
     }
 
@@ -117,8 +123,14 @@ Window {
         return (i < 0 || i + offset >= args.length) ? "" : args[i + offset]
     }
 
-    readonly property string targetScreen: argAfter("--screenshot", 1)
+    // Card Q2 `--demo`: the same fixtures and shell, but interactive — no
+    // capture, no watchdog, no exit. The window follows the nav rail /
+    // shortcuts (shell.currentScreen) and keeps every fixture armed.
+    readonly property bool demo: Qt.application.arguments.indexOf("--demo") >= 0
+    readonly property string targetScreen: demo ? shell.currentScreen
+                                                : argAfter("--screenshot", 1)
     readonly property string outPath: argAfter("--screenshot", 2)
+    property string loadedScreen: ""
 
     property bool captured: false
     property bool chatSent: false
@@ -190,7 +202,22 @@ Window {
         envKeys.startKeysFixture()
         skills.startSkillsFixture()
         shell.navTo(index)
-        pageLoader.sourceComponent = pages[targetScreen]
+        showScreen(targetScreen)
+    }
+
+    // Load the page for a screen id (demo: on every navigation).
+    function showScreen(id) {
+        loadedScreen = id
+        pageLoader.sourceComponent = pages[id] || null
+    }
+
+    Connections {
+        target: shell
+        enabled: root.demo
+        function onStateChanged() {
+            if (shell.currentScreen !== root.loadedScreen)
+                root.showScreen(shell.currentScreen)
+        }
     }
 
     Component {
@@ -237,39 +264,77 @@ Window {
         "analytics": analyticsPage
     })
 
-    NavRail {
-        id: rail
-        anchors {
-            top: parent.top
-            bottom: parent.bottom
-            left: parent.left
-        }
-    }
-
-    // grabToImage() renders the content item only: the window's clear color
-    // is not part of that grab, so uncovered pixels were written out as
-    // transparent black. Paint the theme background under the page so the
-    // capture shows what the window shows.
-    Rectangle {
+    // Key sink (demo): every raw key goes to shell.handleKey, as in main.qml.
+    // The page and the rail sit INSIDE it so keys from a focused page bubble
+    // up to the sink. Capture mode ignores keys (no effect on the grab).
+    // A Pane (a Control) rather than an Item: only Controls carry the palette
+    // and font that the stock-looking Labels inside the pages inherit.
+    Pane {
+        id: keyRoot
         anchors.fill: parent
-        color: Theme.colorBackground
-        z: -1
-    }
+        focus: true
+        padding: 0
+        background: null
+        font.family: Theme.fontFamily
+        font.pixelSize: Theme.fontDefault
+        palette.window: Theme.colorBackground
+        palette.windowText: Theme.colorText
+        palette.text: Theme.colorText
+        palette.base: Theme.colorSurface
+        palette.alternateBase: Theme.colorSurfaceAlt
+        palette.button: Theme.colorControlFill
+        palette.buttonText: Theme.colorText
+        palette.highlight: Theme.colorAccent
+        palette.highlightedText: Theme.colorTextOnAccent
+        palette.placeholderText: Theme.colorTextDim
+        palette.mid: Theme.colorBorder
+        palette.toolTipBase: Theme.colorTooltipBackground
+        palette.toolTipText: Theme.colorTooltipText
 
-    Loader {
-        id: pageLoader
-        anchors {
-            top: parent.top
-            bottom: parent.bottom
-            left: rail.right
-            right: parent.right
+        Keys.onPressed: (event) => {
+            if (shell.handleKey(event.key, event.modifiers, event.text))
+                event.accepted = true
+        }
+
+        NavRail {
+            id: rail
+            anchors {
+                top: parent.top
+                bottom: parent.bottom
+                left: parent.left
+            }
+        }
+
+        // grabToImage() renders the content item only: the window's clear color
+        // is not part of that grab, so uncovered pixels were written out as
+        // transparent black. Paint the theme background under the page so the
+        // capture shows what the window shows.
+        Rectangle {
+            anchors.fill: parent
+            color: Theme.colorBackground
+            z: -1
+        }
+
+        Loader {
+            id: pageLoader
+            anchors {
+                top: parent.top
+                bottom: parent.bottom
+                left: rail.right
+                right: parent.right
+            }
+        }
+
+        // Modal command palette overlay (demo: `?` opens it, as in main.qml).
+        Palette {
+            anchors.fill: parent
         }
     }
 
     // Poll the readiness gate; once it holds for a short settle window, grab.
     Timer {
         interval: 50
-        running: true
+        running: !root.demo
         repeat: true
         onTriggered: {
             if (root.captured)
@@ -299,7 +364,7 @@ Window {
     // observed state instead of hanging.
     Timer {
         interval: 15000
-        running: true
+        running: !root.demo
         onTriggered: root.fail("timed out waiting for '" + root.targetScreen
                                + "' to render (" + root.lastState + ")")
     }

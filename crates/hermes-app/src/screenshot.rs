@@ -60,6 +60,9 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
     let Some(flag) = args.iter().position(|a| a == "--screenshot") else {
         return Ok(None);
     };
+    if args.iter().any(|a| a == "--demo") {
+        return Err("--demo and --screenshot cannot be combined".to_string());
+    }
     let screen = args.get(flag + 1).ok_or(
         "usage: --screenshot <screen-id> <out.png> [--theme-fixture light|dark|none] [--size WxH]",
     )?;
@@ -106,6 +109,32 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
     }))
 }
 
+/// `--demo` request: the same fixture wiring as `--screenshot`, but the window
+/// stays open and interactive (no capture, no exit). `Ok(None)` = absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DemoRequest {
+    pub theme: ThemeFixture,
+}
+
+/// Parse `--demo [--theme-fixture light|dark|none]`. Default fixture: none.
+pub fn parse_demo_args(args: &[String]) -> Result<Option<DemoRequest>, String> {
+    if !args.iter().any(|a| a == "--demo") {
+        return Ok(None);
+    }
+    if args.iter().any(|a| a == "--screenshot") {
+        return Err("--demo and --screenshot cannot be combined".to_string());
+    }
+    let mut theme = ThemeFixture::None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--theme-fixture" {
+            let value = rest.next().ok_or("--theme-fixture needs a value")?;
+            theme = ThemeFixture::parse(value)?;
+        }
+    }
+    Ok(Some(DemoRequest { theme }))
+}
+
 /// `WxH`, both positive and at most [`MAX_DIMENSION`].
 pub fn parse_size(value: &str) -> Result<(u32, u32), String> {
     let (w, h) = value
@@ -137,6 +166,14 @@ pub fn temp_root() -> PathBuf {
 /// CACHE}_HOME under [`temp_root`], and QT_QPA_PLATFORM=offscreen unless the
 /// caller chose a platform.
 pub fn prepare(request: &ShotRequest) -> std::io::Result<()> {
+    if let Some(parent) = request.out.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    prepare_state(request.theme)
+}
+
+/// The isolation half of [`prepare`], shared with `--demo` (no output file).
+pub fn prepare_state(theme: ThemeFixture) -> std::io::Result<()> {
     let root = temp_root();
     let home = root.join("home");
     let state = root.join("state");
@@ -145,10 +182,7 @@ pub fn prepare(request: &ShotRequest) -> std::io::Result<()> {
     std::fs::create_dir_all(root.join("config"))?;
     std::fs::create_dir_all(root.join("data"))?;
     std::fs::create_dir_all(root.join("cache"))?;
-    if let Some(parent) = request.out.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent)?;
-    }
-    match request.theme {
+    match theme {
         ThemeFixture::Light => crate::theme::seed_screenshot_state(&state, true)?,
         ThemeFixture::Dark => crate::theme::seed_screenshot_state(&state, false)?,
         ThemeFixture::None => {}
@@ -184,6 +218,30 @@ mod tests {
 
     fn argv(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn demo_flag_parses_theme_and_excludes_screenshot() {
+        assert_eq!(parse_demo_args(&argv(&["hermes-app"])), Ok(None));
+        assert_eq!(
+            parse_demo_args(&argv(&["hermes-app", "--demo"])),
+            Ok(Some(DemoRequest {
+                theme: ThemeFixture::None
+            }))
+        );
+        assert_eq!(
+            parse_demo_args(&argv(&["hermes-app", "--demo", "--theme-fixture", "dark"])),
+            Ok(Some(DemoRequest {
+                theme: ThemeFixture::Dark
+            }))
+        );
+        assert!(
+            parse_demo_args(&argv(&["hermes-app", "--demo", "--theme-fixture", "pink"])).is_err()
+        );
+        assert!(
+            parse_args(&argv(&["--demo", "--screenshot", "chat", "x.png"])).is_err(),
+            "demo and screenshot are exclusive"
+        );
     }
 
     #[test]

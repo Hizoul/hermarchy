@@ -128,6 +128,20 @@ fn main() {
         eprintln!("screenshot FAILED: cannot prepare the temp state: {err}");
         std::process::exit(1);
     }
+    // `--demo` (card Q2): same fixtures as --screenshot, window stays open.
+    let demo = match screenshot::parse_demo_args(&std::env::args().collect::<Vec<_>>()) {
+        Ok(request) => request,
+        Err(message) => {
+            eprintln!("demo FAILED: {message}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(request) = &demo
+        && let Err(err) = screenshot::prepare_state(request.theme)
+    {
+        eprintln!("demo FAILED: cannot prepare the temp state: {err}");
+        std::process::exit(1);
+    }
 
     let selftest = std::env::args().any(|arg| arg == "--selftest");
     let chatsmoke = std::env::args().any(|arg| arg == "--chatsmoke");
@@ -173,7 +187,7 @@ fn main() {
         // Smokes load their DRIVER as the root (below); normal runs and
         // the shell selftest load main.qml.
         // Card-level: the capture root replaces main.qml / the smoke drivers.
-        if screenshot.is_some() {
+        if screenshot.is_some() || demo.is_some() {
             engine.load(&QUrl::from(&screenshot_qml_url()));
         } else {
             engine.load(&QUrl::from(&qml_main_url(
@@ -186,6 +200,14 @@ fn main() {
                 analyticssmoke,
             )));
         }
+    }
+
+    if demo.is_some() {
+        // Interactive: the window stays open until the user quits it. The
+        // temp state is removed on exit (the demo never writes outside it).
+        let code = qt_app.as_mut().map_or(1, |app| app.exec());
+        screenshot::cleanup();
+        std::process::exit(code);
     }
 
     if screenshot.is_some() {
