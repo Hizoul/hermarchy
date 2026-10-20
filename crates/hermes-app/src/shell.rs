@@ -57,6 +57,9 @@ enum Effect {
     /// Q3: a kanban registry action for the kanban page (the name is the
     /// registry command, see shortcuts::kanban_command_name).
     Kanban(&'static str),
+    /// Q5: a chat registry action for the transcript (see
+    /// shortcuts::chat_command_name).
+    Chat(&'static str),
     Quit,
 }
 
@@ -138,6 +141,13 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "kanbanCommandRequested"]
         fn kanban_command_requested(self: Pin<&mut Self>, command: &QString);
+
+        /// Q5: a chat registry action ran while the chat screen is current.
+        /// ChatScreen runs the command on the transcript (paging, jumping,
+        /// copying the last agent message).
+        #[qsignal]
+        #[cxx_name = "chatCommandRequested"]
+        fn chat_command_requested(self: Pin<&mut Self>, command: &QString);
 
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
@@ -377,6 +387,17 @@ impl ShellRust {
                     .into_iter()
                     .collect()
             }
+            ActionId::ChatPageUp
+            | ActionId::ChatPageDown
+            | ActionId::ChatTop
+            | ActionId::ChatBottom
+            | ActionId::ChatCopyLastAgent => {
+                // Q5: the chat transcript runs the named command.
+                shortcuts::chat_command_name(id)
+                    .map(Effect::Chat)
+                    .into_iter()
+                    .collect()
+            }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -532,6 +553,9 @@ impl qobject::Shell {
                 Effect::Kanban(command) => self
                     .as_mut()
                     .kanban_command_requested(&QString::from(command)),
+                Effect::Chat(command) => self
+                    .as_mut()
+                    .chat_command_requested(&QString::from(command)),
             }
         }
     }
@@ -609,7 +633,12 @@ mod tests {
                 "nav.analytics",
                 "chat.focus_composer",
                 "app.open_palette",
-                "app.quit"
+                "app.quit",
+                "chat.page_up",
+                "chat.page_down",
+                "chat.scroll_top",
+                "chat.scroll_bottom",
+                "chat.copy_last_agent"
             ]
         );
     }
@@ -634,7 +663,12 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
-                "app.open_palette"
+                "app.open_palette",
+                "chat.copy_last_agent",
+                "chat.page_up",
+                "chat.page_down",
+                "chat.scroll_top",
+                "chat.scroll_bottom"
             ]
         );
         // backspace pops exactly one character
@@ -651,7 +685,12 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
-                "app.open_palette"
+                "app.open_palette",
+                "chat.page_up",
+                "chat.page_down",
+                "chat.scroll_top",
+                "chat.scroll_bottom",
+                "chat.copy_last_agent"
             ]
         );
     }
@@ -698,12 +737,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 11 rows on the chat screen (E4.3 table)
-        for _ in 0..11 {
+        let mut shell = shell_open(); // 16 rows on the chat screen (E4.3 table)
+        for _ in 0..16 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 10);
-        for _ in 0..11 {
+        assert_eq!(shell.palette_index, 15);
+        for _ in 0..16 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);

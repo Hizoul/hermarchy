@@ -58,6 +58,14 @@ pub enum ActionId {
     KanbanBlock,
     KanbanComplete,
     KanbanArchive,
+    /// Q5 chat transcript: scroll one page up/down, jump to the top/bottom,
+    /// copy the last agent message. Resolved to a QML command by
+    /// `chat_command_name` (the transcript runs it, see ChatTranscript.qml).
+    ChatPageUp,
+    ChatPageDown,
+    ChatTop,
+    ChatBottom,
+    ChatCopyLastAgent,
 }
 
 /// Screens exposed by the nav rail. The registry derives their nav actions
@@ -146,6 +154,8 @@ pub mod qt {
     pub const KEY_ENTER: i32 = 0x0100_0005;
     pub const KEY_HOME: i32 = 0x0100_0010;
     pub const KEY_END: i32 = 0x0100_0011;
+    pub const KEY_PAGE_UP: i32 = 0x0100_0016;
+    pub const KEY_PAGE_DOWN: i32 = 0x0100_0017;
     pub const KEY_LEFT: i32 = 0x0100_0012;
     pub const KEY_UP: i32 = 0x0100_0013;
     pub const KEY_RIGHT: i32 = 0x0100_0014;
@@ -294,6 +304,11 @@ const KEYS_KANBAN_U: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'U'), "u")];
 const KEYS_KANBAN_B: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'B'), "b")];
 const KEYS_KANBAN_D: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'D'), "d")];
 const KEYS_KANBAN_X: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'X'), "x")];
+const KEYS_PAGE_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_UP, 0)];
+const KEYS_PAGE_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_DOWN, 0)];
+const KEYS_CTRL_HOME: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_HOME, CTRL)];
+const KEYS_CTRL_END: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_END, CTRL)];
+const KEYS_CTRL_SHIFT_C: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'C'), CTRL | qt::MOD_SHIFT)];
 const KEYS_KANBAN_SUBMIT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
 const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
@@ -304,7 +319,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 41] = [
+pub static REGISTRY: [ShortcutAction; 46] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -640,7 +655,63 @@ pub static REGISTRY: [ShortcutAction; 41] = [
         keys: &KEYS_KANBAN_X,
         scopes: &SCOPE_SCREEN_KANBAN,
     },
+    // Q5 chat transcript keys. PgUp/PgDn also reach the transcript from an
+    // empty composer (ChatScreen forwards them); Ctrl+Home/End and
+    // Ctrl+Shift+C only fire when the composer does not consume them.
+    ShortcutAction {
+        id: "chat.page_up",
+        action_id: ActionId::ChatPageUp,
+        label: "Transcript: page up",
+        sequence: "PgUp",
+        keys: &KEYS_PAGE_UP,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.page_down",
+        action_id: ActionId::ChatPageDown,
+        label: "Transcript: page down",
+        sequence: "PgDn",
+        keys: &KEYS_PAGE_DOWN,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.scroll_top",
+        action_id: ActionId::ChatTop,
+        label: "Transcript: first message",
+        sequence: "Ctrl+Home",
+        keys: &KEYS_CTRL_HOME,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.scroll_bottom",
+        action_id: ActionId::ChatBottom,
+        label: "Transcript: latest message",
+        sequence: "Ctrl+End",
+        keys: &KEYS_CTRL_END,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.copy_last_agent",
+        action_id: ActionId::ChatCopyLastAgent,
+        label: "Copy last agent message",
+        sequence: "Ctrl+Shift+C",
+        keys: &KEYS_CTRL_SHIFT_C,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
 ];
+
+/// The QML command name a chat registry action runs on the chat transcript
+/// (the shell emits it as `chatCommandRequested`); None for other actions.
+pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
+    Some(match id {
+        ActionId::ChatPageUp => "chat.page_up",
+        ActionId::ChatPageDown => "chat.page_down",
+        ActionId::ChatTop => "chat.scroll_top",
+        ActionId::ChatBottom => "chat.scroll_bottom",
+        ActionId::ChatCopyLastAgent => "chat.copy_last_agent",
+        _ => return None,
+    })
+}
 
 /// The QML command name a kanban registry action runs on the kanban page
 /// (the shell emits it as `kanbanCommandRequested`); None for other actions.
@@ -1014,7 +1085,7 @@ mod tests {
         let kanban = listed_actions("kanban");
         let settings = listed_actions("settings");
         let analytics = listed_actions("analytics");
-        assert_eq!(chat.len(), 11); // 8 nav + composer + palette + quit
+        assert_eq!(chat.len(), 16); // 8 nav + composer + palette + quit + Q5: 5 transcript keys
         assert_eq!(sessions.len(), 11); // 8 nav + focus_search + palette + quit
         assert_eq!(connect.len(), 10); // 8 nav + palette + quit
         assert_eq!(logs.len(), 10); // E1.4: 8 nav + palette + quit (no screen action)
@@ -1099,7 +1170,18 @@ mod tests {
             fuzzy_filter("chat", q).iter().map(|a| a.id).collect()
         };
         assert_eq!(ids("conn"), vec!["nav.connect"]);
-        assert_eq!(ids("ch"), vec!["nav.chat", "chat.focus_composer"]);
+        assert_eq!(
+            ids("ch"),
+            vec![
+                "nav.chat",
+                "chat.focus_composer",
+                "chat.page_up",
+                "chat.page_down",
+                "chat.scroll_top",
+                "chat.scroll_bottom",
+                "chat.copy_last_agent"
+            ]
+        );
         assert_eq!(
             ids("na"),
             vec![
@@ -1111,7 +1193,12 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
-                "app.open_palette"
+                "app.open_palette",
+                "chat.copy_last_agent",
+                "chat.page_up",
+                "chat.page_down",
+                "chat.scroll_top",
+                "chat.scroll_bottom"
             ]
         );
         assert_eq!(ids("zzz"), Vec::<&'static str>::new());

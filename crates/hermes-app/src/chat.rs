@@ -59,6 +59,15 @@ pub struct RowView {
     /// Plain text of each code block in `text`, in order (card Q4: the
     /// "copy code" source; published as the parallel `rowCodeBlocks`).
     pub code_blocks: Vec<String>,
+    /// Q5: the store's plain text for this row (agent markdown source,
+    /// tool detail, user/system text) — the COPY source, never the HTML.
+    pub raw: String,
+    /// Q5: epoch milliseconds of the row (store `timestamp`); QML formats
+    /// it as a local HH:MM. 0 = unknown.
+    pub timestamp: i64,
+    /// Q5: the row's reasoning trace (agent rows; "" otherwise) for the
+    /// collapsed "Thinking…" expander.
+    pub reasoning: String,
 }
 
 impl RowView {
@@ -89,6 +98,13 @@ impl RowView {
             status: row_status(message),
             key,
             code_blocks,
+            raw: message.content.clone(),
+            timestamp: message.timestamp,
+            reasoning: if kind == KIND_AGENT {
+                message.reasoning_text.clone()
+            } else {
+                String::new()
+            },
         }
     }
 }
@@ -666,6 +682,9 @@ impl EngineState {
             status: "",
             key: String::new(),
             code_blocks: Vec::new(),
+            raw: text.to_owned(),
+            timestamp: now_ms(),
+            reasoning: String::new(),
         });
         writes.push(WriteAction::Persist(Box::new(message)));
         id
@@ -693,6 +712,9 @@ impl EngineState {
             status: "",
             key: String::new(),
             code_blocks: Vec::new(),
+            raw: display.to_owned(),
+            timestamp: now_ms(),
+            reasoning: String::new(),
         });
         writes.push(WriteAction::Persist(Box::new(Message::new(
             id,
@@ -774,11 +796,14 @@ impl EngineState {
         };
         let rendered = crate::markdown::render(&stream.plain);
         match self.rows.iter_mut().find(|r| r.id == stream.id) {
-            Some(row) if row.text != rendered.html => {
-                row.text = rendered.html;
-                row.code_blocks = rendered.code_blocks;
+            Some(row) => {
+                row.raw = stream.plain.clone();
+                row.reasoning = self.reasoning.clone();
+                if row.text != rendered.html {
+                    row.text = rendered.html;
+                    row.code_blocks = rendered.code_blocks;
+                }
             }
-            Some(_) => {}
             None => self.rows.push(RowView {
                 id: stream.id.clone(),
                 kind: KIND_AGENT,
@@ -786,6 +811,9 @@ impl EngineState {
                 status: STATUS_STREAMING,
                 key: String::new(),
                 code_blocks: rendered.code_blocks,
+                raw: stream.plain.clone(),
+                timestamp: now_ms(),
+                reasoning: self.reasoning.clone(),
             }),
         }
     }
@@ -901,6 +929,9 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 status: STATUS_STREAMING,
                 key: String::new(),
                 code_blocks: Vec::new(),
+                raw: String::new(),
+                timestamp: now_ms(),
+                reasoning: String::new(),
             });
         }
         GatewayEvent::Token { text } => {
@@ -976,6 +1007,9 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 status: STATUS_STREAMING,
                 key: String::new(),
                 code_blocks: Vec::new(),
+                raw: String::new(),
+                timestamp: now_ms(),
+                reasoning: String::new(),
             });
             let row_id = tool_id
                 .clone()
@@ -1000,6 +1034,9 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 status: STATUS_RUNNING,
                 key: message.tool_call_id.clone(),
                 code_blocks: Vec::new(),
+                raw: serde_json::to_string_pretty(payload).unwrap_or_default(),
+                timestamp: now_ms(),
+                reasoning: String::new(),
             });
             writes.push(WriteAction::Persist(Box::new(message)));
         }
@@ -1018,6 +1055,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             let display = name.clone().unwrap_or_else(|| "tool".into());
             state.rows[idx].status = STATUS_COMPLETED;
             state.rows[idx].text = format!("{display} · {STATUS_COMPLETED}");
+            state.rows[idx].raw = serde_json::to_string_pretty(payload).unwrap_or_default();
             if let Some(tool_id) = tool_id {
                 state.rows[idx].key = tool_id.clone();
             }
@@ -1162,10 +1200,13 @@ fn reduce_complete(
     } else {
         let row_id = stream.map(|s| s.id).unwrap_or_else(new_row_id);
         let rendered = crate::markdown::render(&final_text);
+        let row_reasoning = reasoning.clone().unwrap_or_else(|| state.reasoning.clone());
         match state.rows.iter_mut().find(|r| r.id == row_id) {
             Some(row) => {
                 row.text = rendered.html;
                 row.code_blocks = rendered.code_blocks;
+                row.raw = final_text.clone();
+                row.reasoning = row_reasoning.clone();
                 row.status = "";
                 if let Some(key) = completion_id {
                     row.key = key.clone();
@@ -1178,6 +1219,9 @@ fn reduce_complete(
                 status: "",
                 key: completion_id.clone().unwrap_or_default(),
                 code_blocks: rendered.code_blocks,
+                raw: final_text.clone(),
+                timestamp: now_ms(),
+                reasoning: row_reasoning,
             }),
         }
         let mut message = Message::new(

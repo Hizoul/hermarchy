@@ -50,6 +50,11 @@ pub mod qobject {
         // Card Q4: one JSON array of code-block plain texts per row (parallel
         // to rowIds); the source for the next card's "copy code" buttons.
         #[qproperty(QStringList, row_code_blocks, cxx_name = "rowCodeBlocks", READ, NOTIFY = chat_changed)]
+        // Card Q5: parallel per-row plain text (COPY source), epoch-ms
+        // timestamps (QML formats HH:MM locally), and reasoning traces.
+        #[qproperty(QStringList, row_raws, cxx_name = "rowRaws", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, row_times, cxx_name = "rowTimes", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, row_reasonings, cxx_name = "rowReasonings", READ, NOTIFY = chat_changed)]
         #[qproperty(
             QStringList,
             row_statuses,
@@ -254,6 +259,9 @@ pub struct ChatRust {
     row_kinds: QStringList,
     row_texts: QStringList,
     row_code_blocks: QStringList,
+    row_raws: QStringList,
+    row_times: QStringList,
+    row_reasonings: QStringList,
     row_statuses: QStringList,
     active: bool,
     stored_id: QString,
@@ -292,6 +300,9 @@ impl Default for ChatRust {
             row_kinds: QStringList::default(),
             row_texts: QStringList::default(),
             row_code_blocks: QStringList::default(),
+            row_raws: QStringList::default(),
+            row_times: QStringList::default(),
+            row_reasonings: QStringList::default(),
             row_statuses: QStringList::default(),
             active: false,
             stored_id: QString::default(),
@@ -354,6 +365,9 @@ impl qobject::Chat {
                 serde_json::to_string(&r.code_blocks).unwrap_or_else(|_| "[]".to_owned())
             }));
             rust.row_statuses = qsl(snapshot.rows.iter().map(|r| r.status.to_owned()));
+            rust.row_raws = qsl(snapshot.rows.iter().map(|r| r.raw.clone()));
+            rust.row_times = qsl(snapshot.rows.iter().map(|r| r.timestamp.to_string()));
+            rust.row_reasonings = qsl(snapshot.rows.iter().map(|r| r.reasoning.clone()));
             rust.active = snapshot.active;
             rust.stored_id = QString::from(snapshot.stored_id.as_str());
             rust.title = QString::from(snapshot.title.as_str());

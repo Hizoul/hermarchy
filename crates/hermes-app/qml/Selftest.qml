@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,chat.focus_composer,app.open_palette,app.quit",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent",
                 "registry order before filtering")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -133,12 +133,12 @@ Item {
         // ── selection clamps at both ends; no rows keeps the palette sane ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            for (var i = 0; i < 12; i++)
+            for (var i = 0; i < 17; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 10,
-                          "Down clamps at the last of 11 chat rows (E4.3 table)",
+            driver.expect(shell.paletteIndex === 15,
+                          "Down clamps at the last of 16 chat rows (E4.3 table)",
                           shell.paletteIndex)
-            for (var j = 0; j < 10; j++)
+            for (var j = 0; j < 15; j++)
                 shell.handleKey(driver.keyUp, 0, "")
             driver.expect(shell.paletteIndex === 0,
                           "Up clamps back at the first row",
