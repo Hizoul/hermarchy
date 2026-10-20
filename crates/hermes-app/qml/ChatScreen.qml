@@ -5,6 +5,11 @@
 // the Chat bridge (AGENTS.md: QML is dumb); this file only binds properties
 // and forwards commands. Colors/fonts/spacing come exclusively from the
 // Theme singleton tokens (no literals — mobile issue #622 parity).
+//
+// Card Q6: the composer grows with its text (1 line up to 8, then it scrolls
+// inside), keys go through the Rust registry (Enter, Up/Down recall, Esc,
+// Ctrl+. and the processes drawer key are all registry commands the palette
+// lists), and unsent text is kept per session (chat bridge drafts).
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -22,11 +27,34 @@ Item {
     // (inside `ChatTranscript { chat: chat }` the name would self-resolve).
     readonly property var bridge: chat
 
-    // Page (re)creation: attach to the SELECTED connection profile ("").
+    // Q6 drafts: the session key the composer text belongs to ("" = the new
+    // chat). restoringDraft suppresses the save while a draft is swapped in.
+    property string draftKey: ""
+    property bool restoringDraft: false
+
+    // Q6 auto-grow: one line by default, up to eight lines, then the field
+    // scrolls inside (TextArea is a Flickable).
+    TextMetrics {
+        id: lineMetrics
+        font: composer.font
+        text: "Mg"
+    }
+    readonly property real composerPad: composer.topPadding + composer.bottomPadding
+    readonly property real composerMinHeight: lineMetrics.height + composerPad
+    readonly property real composerMaxHeight: 8 * lineMetrics.height + composerPad
+
+    // Page (re)creation: attach to the SELECTED connection profile (\"\").
     // First visit connects; later visits reconnect/re-resume as needed.
     // Chatsmoke skips it — fixture mode has no profile store and the smoke
     // must stay configuration-dir-free.
-    Component.onCompleted: if (!chat.chatsmoke) chat.activate("")
+    Component.onCompleted: {
+        if (!chat.chatsmoke)
+            chat.activate("")
+        root.draftKey = chat.storedId
+        root.restoringDraft = true
+        composer.text = chat.draft(root.draftKey)
+        root.restoringDraft = false
+    }
 
     // Composer submission. chat.send() picks steer-vs-submit from the LIVE
     // turning mirror (Enter while a turn streams = session.steer).
@@ -37,6 +65,24 @@ Item {
         chat.send(text)
         composer.clear()
         composer.forceActiveFocus()
+    }
+
+    // Recall: the walk's text replaces the composer, caret at the end.
+    function recall(text) {
+        composer.text = text
+        composer.cursorPosition = composer.length
+    }
+
+    // The bridge's bound session changed (open, new, first send): save the
+    // composer text under the old key and load the new session's draft.
+    function syncDraft() {
+        if (chat.storedId === root.draftKey)
+            return
+        root.restoringDraft = true
+        chat.setDraft(root.draftKey, composer.text)
+        composer.text = chat.draft(chat.storedId)
+        root.draftKey = chat.storedId
+        root.restoringDraft = false
     }
 
     function gotoConnect() {
@@ -52,7 +98,7 @@ Item {
         anchors.fill: parent
         spacing: 0
 
-        // ── header: title + sessions picker + new chat + gateway chip ──
+        // ── header: title + sessions switcher + new chat + gateway chip ──
         RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.spaceSm
@@ -66,6 +112,8 @@ Item {
                 font.bold: true
                 color: Theme.colorText
             }
+            // Q6: the button opens the same switcher as Ctrl+K — through the
+            // registry, so both paths are one action.
             HToolButton {
                 id: sessionsButton
                 text: chat.sessionIds.length > 1
@@ -73,7 +121,7 @@ Item {
                       : qsTr("Sessions")
                 enabled: chat.sessionIds.length > 0
                 activeFocusOnTab: true
-                onClicked: sessionMenu.popup(sessionsButton, 0, sessionsButton.height)
+                onClicked: shell.handleKey(Qt.Key_K, Qt.ControlModifier, "k")
             }
             HButton {
                 text: qsTr("New chat")
@@ -89,20 +137,6 @@ Item {
                 text: chat.gatewayLabel
                 color: chat.canSubmit ? Theme.colorSuccess : Theme.colorTextDim
                 font.pixelSize: Theme.fontSmall
-            }
-        }
-
-        HMenu {
-            id: sessionMenu
-            Repeater {
-                model: chat.sessionIds.length
-                delegate: HMenuItem {
-                    required property int index
-                    text: chat.sessionTitles[index].length > 0
-                          ? chat.sessionTitles[index]
-                          : qsTr("Untitled session")
-                    onTriggered: chat.openSession(chat.sessionIds[index])
-                }
             }
         }
 
@@ -174,8 +208,10 @@ Item {
                       : qsTr("Connect to a dashboard on the Connect screen to start chatting.")
         }
 
-        // ── composer: Enter sends / Shift+Enter newline (native TextArea);
-        // while a turn streams, Enter STEERS and Stop seals the partial ──
+        // ── composer (Q6): auto-grow field + Send/Stop. Enter sends (steers
+        // while a turn streams), Shift+Enter is a newline. Only the keys the
+        // composer cannot leave to the registry are forwarded here (see
+        // Keys.onPressed); everything else bubbles to the shell key sink. ──
         RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.spaceSm
@@ -184,27 +220,39 @@ Item {
             HTextArea {
                 id: composer
                 Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(root.composerMaxHeight,
+                                                 Math.max(root.composerMinHeight,
+                                                          contentHeight + root.composerPad))
+                Layout.maximumHeight: root.composerMaxHeight
                 wrapMode: TextArea.Wrap
                 activeFocusOnTab: true
                 placeholderText: chat.turning
-                                 ? qsTr("Steer the running turn…")
+                                 ? qsTr("Steer the running turn… (Enter steer, Esc interrupts)")
                                  : chat.canSubmit
-                                   ? qsTr("Message the agent…")
+                                   ? qsTr("Message the agent… (Enter send, Shift+Enter newline)")
                                    : qsTr("Connect a dashboard to chat")
+                onTextChanged: {
+                    if (!root.restoringDraft)
+                        chat.setDraft(root.draftKey, composer.text)
+                }
                 Keys.onPressed: (event) => {
-                    if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
-                            && (event.modifiers & Qt.ShiftModifier) === 0) {
+                    const k = event.key
+                    const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                    let forward = false
+                    if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !shift) {
+                        // Send, or steer a running turn (registry chat.send).
+                        forward = true
+                    } else if (k === Qt.Key_Up || k === Qt.Key_Down) {
+                        // Recall from an empty composer, or keep walking a
+                        // recalled message; typed text keeps the caret keys.
+                        forward = chat.composerRecalled || composer.text.length === 0
+                    } else if (k === Qt.Key_PageUp || k === Qt.Key_PageDown) {
+                        // Q5: PgUp/PgDn scroll the transcript from an EMPTY
+                        // composer (a typed draft keeps them for the caret).
+                        forward = composer.text.length === 0
+                    }
+                    if (forward && shell.handleKey(k, event.modifiers, event.text))
                         event.accepted = true
-                        root.submit()
-                        return
-                    }
-                    // Q5: PgUp/PgDn scroll the transcript from an EMPTY
-                    // composer (a typed draft keeps them for the caret).
-                    if ((event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)
-                            && composer.text.length === 0) {
-                        if (shell.handleKey(event.key, event.modifiers, event.text))
-                            event.accepted = true
-                    }
                 }
             }
             HButton {
@@ -230,12 +278,52 @@ Item {
         }
     }
 
-    // Q5 chat-scope commands (PgUp/PgDn, Ctrl+Home/End, Ctrl+Shift+C) run on
-    // the transcript; the registry only emits them while this screen is current.
+    // Chat-scope registry commands (Q5 transcript + Q6 composer/chat keys).
+    // The registry emits them only while this screen is current; the
+    // composer-only ones check that the composer holds focus.
     Connections {
         target: shell
         function onChatCommandRequested(command) {
-            transcript.command(command)
+            switch (command) {
+            case "chat.send":
+                if (composer.activeFocus)
+                    root.submit()
+                break
+            case "chat.recall_prev":
+                if (composer.activeFocus)
+                    root.recall(chat.recallPrevious())
+                break
+            case "chat.recall_next":
+                if (composer.activeFocus)
+                    root.recall(chat.recallNext())
+                break
+            case "chat.escape":
+                // Esc interrupts a running turn; otherwise it hands the
+                // keyboard to the transcript.
+                if (chat.turning)
+                    chat.interrupt()
+                else
+                    transcript.flick.forceActiveFocus()
+                break
+            case "chat.interrupt":
+                if (chat.turning)
+                    chat.interrupt()
+                break
+            case "chat.toggle_processes":
+                root.processesOpen = !root.processesOpen
+                break
+            default:
+                transcript.command(command)
+                break
+            }
+        }
+    }
+
+    // The bound session changed: swap the composer draft (Q6).
+    Connections {
+        target: chat
+        function onChatChanged() {
+            root.syncDraft()
         }
     }
 

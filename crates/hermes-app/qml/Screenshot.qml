@@ -133,6 +133,9 @@ Window {
     // Card Q3: `--open-task <id>` (kanban only) opens that task's drill-in
     // detail before the capture, for the detail-open screenshot.
     readonly property string openTask: argAfter("--open-task", 1)
+    // Q6: `--overlay palette|switcher` opens that popup before the capture.
+    readonly property string overlay: argAfter("--overlay", 1)
+    property bool overlayOpened: false
     property bool taskOpened: false
     property string loadedScreen: ""
 
@@ -339,6 +342,27 @@ Window {
         Palette {
             anchors.fill: parent
         }
+
+        // Card Q6 session switcher overlay (Ctrl+K, as in main.qml).
+        SessionSwitcher {
+            anchors.fill: parent
+        }
+    }
+
+    // Q6: the switcher's rows come from the chat registry, as in main.qml.
+    Connections {
+        target: chat
+        function onChatChanged() {
+            const items = []
+            for (let i = 0; i < chat.sessionIds.length; ++i) {
+                items.push({
+                    id: chat.sessionIds[i],
+                    title: chat.sessionTitles[i],
+                    updated: Number(chat.sessionUpdated[i])
+                })
+            }
+            shell.setSwitcherSessions(JSON.stringify(items), chat.storedId)
+        }
     }
 
     // Poll the readiness gate; once it holds for a short settle window, grab.
@@ -360,6 +384,24 @@ Window {
                 }
                 root.readySince = -1
                 return
+            }
+            // Q6 overlays (`--overlay palette|switcher`): open the popup
+            // through the registry once the chat is ready, then grab it.
+            if (root.overlay.length > 0) {
+                if (!root.overlayOpened) {
+                    root.overlayOpened = true
+                    root.readySince = -1
+                    if (root.overlay === "palette")
+                        shell.handleKey(Qt.Key_Question, 0, "?")
+                    else if (root.overlay === "switcher")
+                        shell.handleKey(Qt.Key_K, Qt.ControlModifier, "k")
+                    return
+                }
+                const open = root.overlay === "palette" ? shell.paletteOpen : shell.switcherOpen
+                if (!open) {
+                    root.readySince = -1
+                    return
+                }
             }
             if (root.readySince < 0)
                 root.readySince = Date.now()
