@@ -30,3 +30,10 @@ creates it when missing).
   config is never read. Exit 0 = PNG written; non-zero prints the reason.
 - `container/run.sh bash scripts/screenshots.sh` — all 8 screens x {light,
   dark} into `target/screens/<screen>-<theme>.png` (16 files).
+- Interactive checks on the computer_use desktop: NOT available from the
+  worker sandbox. `container/run.sh release` builds and selftests
+  `target/release-dist/hermes-app` (selftest green), but the sandbox has no
+  Qt6 runtime (`libQt6Core/Gui/Qml.so.6` missing), so the binary cannot start
+  there. Running it inside the dev image instead fails: the host podman cannot
+  bind-mount the sandbox's `/tmp/hermes-bot-desktop` (the X display `:20` lives
+  in the sandbox). Until that changes, use the offscreen `--screenshot` path.
