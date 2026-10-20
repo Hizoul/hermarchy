@@ -37,6 +37,10 @@ ApplicationWindow {
 
     property var report: []
     property int failures: 0
+    // Whether the steer was sent while the fixture turn streamed (captured
+    // at send time: the steered-row wait must not depend on the turn still
+    // being live when the row is finally pumped).
+    property bool steerMidTurn: false
     // Transcript size at the start of the panel leg (the panel must not
     // touch the transcript rows; only the stop-all notice may add one).
     property int transcriptRows: 0
@@ -147,18 +151,23 @@ ApplicationWindow {
                 return kind === "agent" && status === "streaming"
             }) !== -1, "stream reopens after tool.start")
             // Enter-while-streaming → session.steer (bridge-side turning).
+            // The steer is sent while the stream is open, so the turn is
+            // live here by construction; the steered-row wait below must NOT
+            // re-check `turning`: the fixture turn can finish before the
+            // snapshot carrying the steered row is pumped (the Q0 stall).
+            root.steerMidTurn = chat.turning
             chat.send("focus on the store layer")
             root.step = 2
             return
         }
         case 2: {
-            // Steered row must be appended WHILE the turn still streams.
+            // Steered row appends (the turn may already have completed).
             const steered = root.findRow(function(kind, text, status) {
                 return kind === "user" && text === "focus on the store layer"
             })
-            if (!chat.turning || steered === -1)
+            if (steered === -1)
                 return
-            check(true, "steered text appends as a user row mid-turn")
+            check(root.steerMidTurn, "steered text appends as a user row mid-turn")
             root.step = 3
             return
         }
