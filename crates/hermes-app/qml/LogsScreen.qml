@@ -266,7 +266,7 @@ Item {
                     delegate: Text {
                         required property int index
                         width: listColumn.width
-                        text: logs.rowLines[delegate.index]
+                        text: logs.rowLines[index]
                         color: Theme.colorText
                         font.pixelSize: Theme.fontSmall
                     }
