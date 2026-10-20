@@ -289,6 +289,23 @@ pub fn seed_selftest_state() {
     unsafe { std::env::set_var("XDG_STATE_HOME", &dir) };
 }
 
+/// `--screenshot` only: seed `<state_root>/omarchy/current/` with the capture
+/// fixture — the owner's light palette, or the catppuccin dark fixture. The
+/// caller points `XDG_STATE_HOME` at `state_root` (a temp dir, never the
+/// user's real state); the `none` preset seeds nothing (DEFAULT renders).
+pub(crate) fn seed_screenshot_state(state_root: &Path, light: bool) -> std::io::Result<()> {
+    let current = state_root.join("omarchy/current");
+    let theme_dir = current.join("theme");
+    fs::create_dir_all(&theme_dir)?;
+    let (colors, name) = if light {
+        (omarchy::SCREENSHOT_FIXTURE_LIGHT, "screenshot-light")
+    } else {
+        (omarchy::SELFTEST_FIXTURE, "catppuccin")
+    };
+    fs::write(theme_dir.join("colors.toml"), colors)?;
+    fs::write(current.join("theme.name"), name)
+}
+
 // ── QML singleton bridge ──
 
 #[cxx_qt::bridge]

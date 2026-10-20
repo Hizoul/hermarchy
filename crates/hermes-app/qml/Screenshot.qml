@@ -1,0 +1,296 @@
+// Card Q0 `--screenshot` capture root (loaded INSTEAD of main.qml by
+// `hermes-app --screenshot <screen> <out.png>`). It mirrors main.qml's bridge
+// set and pump timer, navigates the REAL shell (NavRail + the page), arms the
+// same in-memory fixtures the *Smoke.qml drivers use BEFORE the page
+// instantiates (so no page talks to a gateway), waits until the fixture has
+// rendered, grabs the window and quits with the verdict:
+//   Qt.exit(0)  -> PNG written
+//   Qt.exit(1)  -> render/grab failed or the readiness gate timed out
+// Argv (read from Qt.application.arguments): --screenshot <id> <out.png>
+// [--size WxH]. Rust validated the screen id and the theme before this loads.
+import QtQuick
+import QtQuick.Controls
+
+import com.m57.rustyhermes 1.0
+
+// A plain Window (not ApplicationWindow): grabToImage completes only for the
+// plain Window root in the offscreen dev container (verified with a probe).
+Window {
+    id: root
+    visible: true
+    width: 1280
+    height: 800
+    title: qsTr("rusty-hermes desktop (screenshot)")
+    color: Theme.colorBackground
+
+    // ── bridges: the same ids and pumps as main.qml (pages bind to them) ──
+    App {
+        id: app
+    }
+
+    Shell {
+        id: shell
+    }
+
+    Chat {
+        id: chat
+    }
+
+    Sessions {
+        id: sessions
+    }
+
+    Logs {
+        id: logs
+    }
+
+    Cron {
+        id: cron
+    }
+
+    Kanban {
+        id: kanban
+    }
+
+    Analytics {
+        id: analytics
+    }
+
+    Settings {
+        id: settings
+    }
+
+    Config {
+        id: config
+    }
+
+    Plugins {
+        id: plugins
+    }
+
+    ModelSettings {
+        id: modelSettings
+    }
+
+    Providers {
+        id: providers
+    }
+
+    Toolsets {
+        id: toolsets
+    }
+
+    EnvKeys {
+        id: envKeys
+    }
+
+    Skills {
+        id: skills
+    }
+
+    Timer {
+        interval: 33
+        running: true
+        repeat: true
+        onTriggered: {
+            app.pumpEvents()
+            chat.pumpChats()
+            sessions.pumpSessions()
+            logs.pumpLogs()
+            cron.pumpCron()
+            kanban.pumpKanban()
+            config.pumpConfig()
+            plugins.pumpPlugins()
+            modelSettings.pumpModelSettings()
+            providers.pumpProviders()
+            toolsets.pumpToolsets()
+            envKeys.pumpKeys()
+            skills.pumpSkills()
+            analytics.pumpAnalytics()
+        }
+    }
+
+    // ── argv ──
+    function argAfter(flag, offset) {
+        const args = Qt.application.arguments
+        const i = args.indexOf(flag)
+        return (i < 0 || i + offset >= args.length) ? "" : args[i + offset]
+    }
+
+    readonly property string targetScreen: argAfter("--screenshot", 1)
+    readonly property string outPath: argAfter("--screenshot", 2)
+
+    property bool captured: false
+    property bool chatSent: false
+    property real readySince: -1
+    property string lastState: "starting"
+
+    function fail(message) {
+        console.error("screenshot FAILED: " + message)
+        Qt.exit(1)
+    }
+
+    // The readiness gate per screen: the fixture state the page renders from.
+    // Each predicate mirrors what the matching *Smoke.qml waits for first.
+    function pageReady() {
+        switch (targetScreen) {
+        case "chat":
+            if (!chat.active)
+                return false
+            if (!chatSent) {
+                chatSent = true
+                chat.send("check the system state")
+                return false
+            }
+            lastState = "chat turn rows=" + chat.rowIds.length + " turning=" + chat.turning
+            return chat.rowIds.length >= 2 && !chat.turning
+        case "sessions":
+            lastState = "sessions refreshSeq=" + sessions.refreshSeq
+            return sessions.refreshSeq >= 1
+        case "logs":
+            lastState = "logs refreshSeq=" + logs.refreshSeq
+            return logs.refreshSeq >= 1
+        case "cron":
+            lastState = "cron refreshSeq=" + cron.refreshSeq + " rows=" + cron.rowIds.length
+            return cron.refreshSeq >= 1 && cron.rowIds.length > 0
+        case "kanban":
+            lastState = "kanban boards=" + kanban.boardIds.length + " refreshSeq=" + kanban.refreshSeq
+            return kanban.boardIds.length === 2 && kanban.refreshSeq >= 1
+        case "settings":
+            lastState = "settings categories=" + config.categories.length
+            return config.categories.length > 0
+        case "analytics":
+            lastState = "analytics armed"
+            return true
+        case "connect":
+            lastState = "connect page"
+            return true
+        }
+        return false
+    }
+
+    // Arm every fixture BEFORE the page instantiates (SettingsSmoke/LogsSmoke
+    // parity): the page's activate/refresh then run against the fixture.
+    Component.onCompleted: {
+        const index = shell.screenIds.indexOf(targetScreen)
+        if (index < 0) {
+            fail("unknown screen " + targetScreen)
+            return
+        }
+        chat.startFixture()
+        sessions.startSessionsmoke()
+        logs.startLogssmoke()
+        cron.startCronsmoke()
+        kanban.startKanbansmoke()
+        analytics.startAnalyticssmoke()
+        config.startConfigFixture()
+        modelSettings.startModelFixture()
+        providers.startProvidersFixture()
+        toolsets.startToolsetsFixture()
+        envKeys.startKeysFixture()
+        skills.startSkillsFixture()
+        shell.navTo(index)
+        pageLoader.sourceComponent = pages[targetScreen]
+    }
+
+    Component {
+        id: chatPage
+        ChatScreen {}
+    }
+    Component {
+        id: sessionsPage
+        SessionsScreen {}
+    }
+    Component {
+        id: connectPage
+        ConnectScreen {}
+    }
+    Component {
+        id: logsPage
+        LogsScreen {}
+    }
+    Component {
+        id: cronPage
+        CronScreen {}
+    }
+    Component {
+        id: kanbanPage
+        KanbanScreen {}
+    }
+    Component {
+        id: settingsPage
+        SettingsScreen {}
+    }
+    Component {
+        id: analyticsPage
+        AnalyticsScreen {}
+    }
+
+    readonly property var pages: ({
+        "chat": chatPage,
+        "sessions": sessionsPage,
+        "connect": connectPage,
+        "logs": logsPage,
+        "cron": cronPage,
+        "kanban": kanbanPage,
+        "settings": settingsPage,
+        "analytics": analyticsPage
+    })
+
+    NavRail {
+        id: rail
+        anchors {
+            top: parent.top
+            bottom: parent.bottom
+            left: parent.left
+        }
+    }
+
+    Loader {
+        id: pageLoader
+        anchors {
+            top: parent.top
+            bottom: parent.bottom
+            left: rail.right
+            right: parent.right
+        }
+    }
+
+    // Poll the readiness gate; once it holds for a short settle window, grab.
+    Timer {
+        interval: 50
+        running: true
+        repeat: true
+        onTriggered: {
+            if (root.captured)
+                return
+            if (!root.pageReady()) {
+                root.readySince = -1
+                return
+            }
+            if (root.readySince < 0)
+                root.readySince = Date.now()
+            if (Date.now() - root.readySince < 400)
+                return
+            root.captured = true
+            root.contentItem.grabToImage(function(result) {
+                if (result.saveToFile(root.outPath)) {
+                    console.log("screenshot ok: " + root.outPath)
+                    Qt.exit(0)
+                } else {
+                    root.captured = false
+                    root.fail("could not write " + root.outPath)
+                }
+            })
+        }
+    }
+
+    // Watchdog: a readiness gate that never holds fails loudly with the last
+    // observed state instead of hanging.
+    Timer {
+        interval: 15000
+        running: true
+        onTriggered: root.fail("timed out waiting for '" + root.targetScreen
+                               + "' to render (" + root.lastState + ")")
+    }
+}

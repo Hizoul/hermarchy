@@ -65,6 +65,7 @@ fn main() {
                 // Card E3.5 keys section:
                 "qml/settings/keys.qml",
                 "qml/SettingsSmoke.qml",
+                "qml/Screenshot.qml",
             ]),
     )
     // NOTE: bridge files must stay in ONE directory (cxx-qt-build 0.10 /

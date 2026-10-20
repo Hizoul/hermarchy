@@ -33,6 +33,7 @@ mod plugins_bridge;
 mod providers;
 mod providers_bridge;
 mod qobjects;
+mod screenshot;
 mod sessions;
 mod sessions_bridge;
 mod settings;
@@ -104,7 +105,30 @@ fn qml_main_url(
     )
 }
 
+/// qrc URL of the `--screenshot` capture root (qml/Screenshot.qml).
+fn screenshot_qml_url() -> String {
+    format!(
+        "qrc:/qt/qml/{}/qml/Screenshot.qml",
+        QML_MODULE_URI.replace('.', "/")
+    )
+}
+
 fn main() {
+    // Parse and isolate BEFORE any Qt object exists (card Q0 --screenshot).
+    let screenshot = match screenshot::parse_args(&std::env::args().collect::<Vec<_>>()) {
+        Ok(request) => request,
+        Err(message) => {
+            eprintln!("screenshot FAILED: {message}");
+            std::process::exit(2);
+        }
+    };
+    if let Some(request) = &screenshot
+        && let Err(err) = screenshot::prepare(request)
+    {
+        eprintln!("screenshot FAILED: cannot prepare the temp state: {err}");
+        std::process::exit(1);
+    }
+
     let selftest = std::env::args().any(|arg| arg == "--selftest");
     let chatsmoke = std::env::args().any(|arg| arg == "--chatsmoke");
     let sessionsmoke = std::env::args().any(|arg| arg == "--sessionsmoke");
@@ -148,15 +172,36 @@ fn main() {
         // object marks us ready from the root QML's Component.onCompleted.
         // Smokes load their DRIVER as the root (below); normal runs and
         // the shell selftest load main.qml.
-        engine.load(&QUrl::from(&qml_main_url(
-            chatsmoke,
-            sessionsmoke,
-            logssmoke,
-            cronsmoke,
-            kanbansmoke,
-            settingssmoke,
-            analyticssmoke,
-        )));
+        // Card-level: the capture root replaces main.qml / the smoke drivers.
+        if screenshot.is_some() {
+            engine.load(&QUrl::from(&screenshot_qml_url()));
+        } else {
+            engine.load(&QUrl::from(&qml_main_url(
+                chatsmoke,
+                sessionsmoke,
+                logssmoke,
+                cronsmoke,
+                kanbansmoke,
+                settingssmoke,
+                analyticssmoke,
+            )));
+        }
+    }
+
+    if screenshot.is_some() {
+        // Screenshot.qml owns the verdict: it grabs the window and calls
+        // Qt.exit(0|1) (exec returns that code). The Rust-side watchdog only
+        // covers a root that never loads or never renders.
+        std::thread::spawn(|| {
+            std::thread::sleep(std::time::Duration::from_secs(25));
+            eprintln!("screenshot FAILED: watchdog timeout — the page never rendered");
+            std::process::exit(2);
+        });
+        let code = qt_app.as_mut().map_or(1, |app| app.exec());
+        if code == 0 {
+            screenshot::cleanup();
+        }
+        std::process::exit(code);
     }
 
     if analyticssmoke {

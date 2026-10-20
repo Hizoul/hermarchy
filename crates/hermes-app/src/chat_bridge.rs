@@ -311,7 +311,9 @@ impl Default for ChatRust {
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
-            chatsmoke: std::env::args().any(|arg| arg == "--chatsmoke"),
+            // --screenshot shares the fixture gating: the chat page must not
+            // activate a real gateway while the canned fixture is armed.
+            chatsmoke: std::env::args().any(|arg| arg == "--chatsmoke" || arg == "--screenshot"),
             engine,
             engine_rx,
         }

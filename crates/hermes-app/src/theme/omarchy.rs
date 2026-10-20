@@ -319,6 +319,26 @@ pub(crate) const SELFTEST_FIXTURE_LIGHT: &str = concat!(
     "color8 = \"#9ca0b0\"\n",
 );
 
+/// Card Q0 `--screenshot --theme-fixture light`: the owner's Omarchy 4 light
+/// palette (QOL-PLAN Q3) — flat surfaces, dark text, the blue accent. Only the
+/// keys the adapter maps; `mode = "light"` makes the whole UI resolve light.
+pub(crate) const SCREENSHOT_FIXTURE_LIGHT: &str = concat!(
+    "mode = \"light\"\n",
+    "\n",
+    "accent = \"#3264eb\"\n",
+    "selection = \"#d0d0d0\"\n",
+    "muted = \"#9e9e9e\"\n",
+    "\n",
+    "background = \"#fafafa\"\n",
+    "dark_background = \"#ececec\"\n",
+    "darker_background = \"#dedede\"\n",
+    "lighter_background = \"#f5f5f5\"\n",
+    "\n",
+    "foreground = \"#212121\"\n",
+    "dark_foreground = \"#757575\"\n",
+    "light_foreground = \"#424242\"\n",
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;
