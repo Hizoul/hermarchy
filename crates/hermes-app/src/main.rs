@@ -27,6 +27,7 @@ mod keys;
 mod keys_bridge;
 mod logs;
 mod logs_bridge;
+mod markdown;
 mod model;
 mod model_bridge;
 mod plugins;

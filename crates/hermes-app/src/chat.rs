@@ -56,6 +56,9 @@ pub struct RowView {
     pub text: String,
     pub status: &'static str,
     pub key: String,
+    /// Plain text of each code block in `text`, in order (card Q4: the
+    /// "copy code" source; published as the parallel `rowCodeBlocks`).
+    pub code_blocks: Vec<String>,
 }
 
 impl RowView {
@@ -78,12 +81,14 @@ impl RowView {
             KIND_AGENT => message.completion_id.clone().unwrap_or_default(),
             _ => String::new(),
         };
+        let (text, code_blocks) = render_row(message);
         RowView {
             id: message.id.clone(),
             kind,
-            text: render_row_text(message),
+            text,
             status: row_status(message),
             key,
+            code_blocks,
         }
     }
 }
@@ -100,20 +105,23 @@ fn row_status(message: &Message) -> &'static str {
     }
 }
 
-/// Store row → rendered view text (`render_agent_text` for agent rows —
-/// markdown is a VIEW transform; the store holds plain text only).
-pub(crate) fn render_row_text(message: &Message) -> String {
+/// Store row → rendered view text and code blocks (`markdown::render` for
+/// agent rows — markdown is a VIEW transform; the store holds plain text only).
+pub(crate) fn render_row(message: &Message) -> (String, Vec<String>) {
     match message.role {
-        Role::Assistant => render_agent_text(&message.content),
+        Role::Assistant => {
+            let rendered = crate::markdown::render(&message.content);
+            (rendered.html, rendered.code_blocks)
+        }
         Role::Tool => {
             let name = message.tool_name.clone().unwrap_or_else(|| "tool".into());
             let status = message
                 .tool_status
                 .map(|s| s.as_str().to_ascii_lowercase())
                 .unwrap_or_else(|| "done".to_owned());
-            format!("{name} · {status}")
+            (format!("{name} · {status}"), Vec::new())
         }
-        _ => escape_html(&message.content),
+        _ => (escape_html(&message.content), Vec::new()),
     }
 }
 
@@ -141,81 +149,6 @@ pub(crate) fn unescape_html(src: &str) -> String {
         .replace("&gt;", ">")
         .replace("&lt;", "<")
         .replace("&amp;", "&")
-}
-
-/// Minimal markdown → RichText-safe HTML (decision in protocol-notes):
-/// fenced ``` blocks → `<pre>…</pre>` (an unclosed fence streams as a code
-/// block), otherwise escaped non-empty lines joined by `<br>` inside `<p>`,
-/// `**bold**` → `<b>…</b>`, single-backtick `` `code` `` → `<code>…</code>`.
-/// Markers never nest in this subset.
-pub fn render_agent_text(src: &str) -> String {
-    let mut out = String::new();
-    let mut in_code = false;
-    let mut code: Vec<String> = Vec::new();
-    let mut paragraph: Vec<String> = Vec::new();
-
-    for line in src.split('\n') {
-        if line.trim_start().starts_with("```") {
-            // Fence edge (open or close): flush what was pending; the marker
-            // line itself is dropped.
-            out.push_str(&pending_html(in_code, &code, &mut paragraph));
-            code.clear();
-            in_code = !in_code;
-            continue;
-        }
-        if in_code {
-            code.push(line.to_owned());
-        } else if !line.trim().is_empty() {
-            paragraph.push(render_inline(line));
-        }
-    }
-    // Tails: an unclosed fence still renders as a code block; the last
-    // paragraph flushes once the text ends.
-    out.push_str(&pending_html(in_code, &code, &mut paragraph));
-    out
-}
-
-/// Flush a pending fenced block (fence currently open) or the paragraph.
-fn pending_html(in_code: bool, code: &[String], paragraph: &mut Vec<String>) -> String {
-    if in_code {
-        if code.is_empty() {
-            return String::new();
-        }
-        // Trailing blank lines of a fenced tail are noise; drop them.
-        return match code.iter().rposition(|l| !l.trim().is_empty()) {
-            Some(end) => format!("<pre>{}</pre>", escape_html(&code[..=end].join("\n"))),
-            None => String::new(),
-        };
-    }
-    let lines = std::mem::take(paragraph);
-    if lines.is_empty() {
-        return String::new();
-    }
-    format!("<p>{}</p>", lines.join("<br>"))
-}
-
-/// One paragraph line: escape first (the markers ` and * are not
-/// HTML-special, so they survive), then wrap the ESCAPED segments. Unbalanced
-/// markers leave one open tag (Qt clamps it at the line end; the next flush
-/// re-renders balanced).
-fn render_inline(line: &str) -> String {
-    let bolded = wrap_pairs(&escape_html(line), "**", ("<b>", "</b>"));
-    wrap_pairs(&bolded, "`", ("<code>", "</code>"))
-}
-
-/// Pair-wrapping: every marker occurrence toggles the wrap state.
-fn wrap_pairs(line: &str, marker: &str, wrap: (&'static str, &'static str)) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut on = false;
-    let mut rest = line;
-    while let Some(idx) = rest.find(marker) {
-        out.push_str(&rest[..idx]);
-        out.push_str(if on { wrap.1 } else { wrap.0 });
-        on = !on;
-        rest = &rest[idx + marker.len()..];
-    }
-    out.push_str(rest);
-    out
 }
 
 /// Gateway turn-outcome sentinels that arrive as assistant text but are
@@ -732,6 +665,7 @@ impl EngineState {
             text: escape_html(text),
             status: "",
             key: String::new(),
+            code_blocks: Vec::new(),
         });
         writes.push(WriteAction::Persist(Box::new(message)));
         id
@@ -758,6 +692,7 @@ impl EngineState {
             text: escape_html(display),
             status: "",
             key: String::new(),
+            code_blocks: Vec::new(),
         });
         writes.push(WriteAction::Persist(Box::new(Message::new(
             id,
@@ -837,16 +772,20 @@ impl EngineState {
         let Some(stream) = self.streaming.clone() else {
             return;
         };
-        let rendered = render_agent_text(&stream.plain);
+        let rendered = crate::markdown::render(&stream.plain);
         match self.rows.iter_mut().find(|r| r.id == stream.id) {
-            Some(row) if row.text != rendered => row.text = rendered,
+            Some(row) if row.text != rendered.html => {
+                row.text = rendered.html;
+                row.code_blocks = rendered.code_blocks;
+            }
             Some(_) => {}
             None => self.rows.push(RowView {
                 id: stream.id.clone(),
                 kind: KIND_AGENT,
-                text: rendered,
+                text: rendered.html,
                 status: STATUS_STREAMING,
                 key: String::new(),
+                code_blocks: rendered.code_blocks,
             }),
         }
     }
@@ -961,6 +900,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 text: String::new(),
                 status: STATUS_STREAMING,
                 key: String::new(),
+                code_blocks: Vec::new(),
             });
         }
         GatewayEvent::Token { text } => {
@@ -1035,6 +975,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 text: String::new(),
                 status: STATUS_STREAMING,
                 key: String::new(),
+                code_blocks: Vec::new(),
             });
             let row_id = tool_id
                 .clone()
@@ -1058,6 +999,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 text: format!("{display} · {STATUS_RUNNING}"),
                 status: STATUS_RUNNING,
                 key: message.tool_call_id.clone(),
+                code_blocks: Vec::new(),
             });
             writes.push(WriteAction::Persist(Box::new(message)));
         }
@@ -1219,10 +1161,11 @@ fn reduce_complete(
         }
     } else {
         let row_id = stream.map(|s| s.id).unwrap_or_else(new_row_id);
-        let rendered = render_agent_text(&final_text);
+        let rendered = crate::markdown::render(&final_text);
         match state.rows.iter_mut().find(|r| r.id == row_id) {
             Some(row) => {
-                row.text = rendered;
+                row.text = rendered.html;
+                row.code_blocks = rendered.code_blocks;
                 row.status = "";
                 if let Some(key) = completion_id {
                     row.key = key.clone();
@@ -1231,9 +1174,10 @@ fn reduce_complete(
             None => state.rows.push(RowView {
                 id: row_id.clone(),
                 kind: KIND_AGENT,
-                text: rendered,
+                text: rendered.html,
                 status: "",
                 key: completion_id.clone().unwrap_or_default(),
+                code_blocks: rendered.code_blocks,
             }),
         }
         let mut message = Message::new(
@@ -1418,17 +1362,22 @@ mod tests {
     }
 
     #[test]
-    fn markdown_renders_the_recorded_subset() {
-        let rendered =
-            render_agent_text("plain **bold** and `code`.\n\n```rust\nlet x = 1;\n```\ntail");
-        assert_eq!(
-            rendered,
-            "<p>plain <b>bold</b> and <code>code</code>.</p><pre>let x = 1;</pre><p>tail</p>"
+    fn agent_rows_carry_their_code_blocks_and_other_rows_do_not() {
+        let agent = Message::new(
+            "m-agent".into(),
+            "s".into(),
+            Role::Assistant,
+            "see:\n\n```sh\nls -la\n```\n".into(),
+            0,
         );
-        // An UNCLOSED fence still renders as a code block (streaming prefix).
-        assert_eq!(render_agent_text("```go\nx"), "<pre>x</pre>");
-        // Empty/blank-only input renders nothing.
-        assert_eq!(render_agent_text(""), "");
+        let row = RowView::from_message(&agent);
+        assert_eq!(row.code_blocks, vec!["ls -la".to_owned()]);
+        assert!(row.text.contains("<pre>ls -la</pre>"), "{}", row.text);
+
+        let user = Message::new("m-user".into(), "s".into(), Role::User, "```x```".into(), 0);
+        let row = RowView::from_message(&user);
+        assert!(row.code_blocks.is_empty());
+        assert_eq!(row.text, "```x```");
     }
 
     #[test]

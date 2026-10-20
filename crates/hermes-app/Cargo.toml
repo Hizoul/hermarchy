@@ -35,6 +35,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 # line as hermes-proto so one tungstenite build is shared.
 tokio-tungstenite = "0.28"
 futures-util = "0.3"
+# Card Q4: CommonMark + GFM agent-text renderer (markdown.rs). Parser only —
+# the output is hand-built RichText, so the html/getopts/simd features stay off.
+pulldown-cmark = { version = "0.13.4", default-features = false }
 
 [features]
 # Live end-to-end chat test against a real dashboard (tests/live_chat_gw.rs);

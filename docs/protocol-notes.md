@@ -1127,6 +1127,30 @@ payload `message`/`error`) and the contract fixture
   (`src/theme.rs` is T10's active card — theme is deliberately untouched in
   T8). Tool rows render `tool_name + status` (raw payload JSON is stored,
   not rendered).
+- **Markdown renderer (Q4, supersedes the minimal subset above)**: the Rust
+  `crates/hermes-app/src/markdown.rs` renders agent text with pulldown-cmark
+  0.13 (tables, strikethrough, task lists; autolinks are core CommonMark).
+  Output is RichText only: p, br, b (strong), i (em), s, code, pre, h1–h4
+  (`font-size` in em: 1.3/1.2/1.1/1em, h5–h6 fold to h4), ul/ol(start)/li,
+  blockquote, a, table/tr/th/td (`border`, `align` only), hr. Raw HTML is
+  ESCAPED and shown as text. Links: only http/https/mailto/file destinations
+  become `<a href>`; anything else (javascript:, vbscript:, relative) is text.
+  Fenced code: the info string's first word is a small caption `<p>` above the
+  `<pre>`. Unfinished streams render what is there (an unclosed fence runs to
+  the end). Task markers render as ☑/☐. Images render their alt text.
+- **Code-block list (Q4)**: `ChatRust.rowCodeBlocks` (QStringList, parallel to
+  `rowIds`): each entry is a JSON array of the plain text of that row's code
+  blocks, in order, e.g. `["let x = 1;","two\n\nlines"]`, `[]` for rows with
+  none. The next card reads `JSON.parse(chat.rowCodeBlocks[i])` for "copy code".
+- **Font (Q4 prerequisite)**: `main.rs` sets the application default font to
+  `theme::FONT_FAMILY` (QGuiApplication::set_application_font) before the
+  engine loads, so plain `Text` items (transcript, nav rail, tabs) use the theme
+  monospace family, not only Qt Quick Controls that read `font.family`.
+- **Known gap (Q4 → Q5)**: rendered `<a>` links use Qt's default link color,
+  which is low-contrast on the dark theme. The renderer cannot read theme
+  tokens (it runs in the Qt-free engine, and rows render once on arrival, so a
+  baked color would go stale on an Omarchy theme switch). Q5 (transcript view,
+  links) owns the fix on the QML side.
 - Message ids: local rows mint `m-<hex>` (no uuid dep; ProfileStore::new_id
   pattern: time+counter hex).
 
