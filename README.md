@@ -30,10 +30,22 @@ creates it when missing).
   config is never read. Exit 0 = PNG written; non-zero prints the reason.
 - `container/run.sh bash scripts/screenshots.sh` — all 8 screens x {light,
   dark} into `target/screens/<screen>-<theme>.png` (16 files).
-- Interactive checks on the computer_use desktop: NOT available from the
-  worker sandbox. `container/run.sh release` builds and selftests
-  `target/release-dist/hermes-app` (selftest green), but the sandbox has no
-  Qt6 runtime (`libQt6Core/Gui/Qml.so.6` missing), so the binary cannot start
-  there. Running it inside the dev image instead fails: the host podman cannot
-  bind-mount the sandbox's `/tmp/hermes-bot-desktop` (the X display `:20` lives
-  in the sandbox). Until that changes, use the offscreen `--screenshot` path.
+- Interactive checks on the computer_use desktop (X display `:20` in the
+  agent sandbox, which has no Qt): build a self-contained bundle (binary +
+  all libs incl. glibc/loader + Qt plugins + QML modules) and start it there:
+
+  ```bash
+  container/run.sh release                          # target/release-dist/hermes-app
+  container/run.sh bash scripts/sandbox-bundle.sh   # target/sandbox-bundle/ (~215 MB)
+  T=$(mktemp -d)
+  HOME=$T XDG_CONFIG_HOME=$T/c XDG_STATE_HOME=$T/s \
+    DISPLAY=:20 XAUTHORITY=/tmp/hermes-bot-desktop/default/Xauthority \
+    nohup target/sandbox-bundle/run.sh > /tmp/hermes-app-ui.log 2>&1 &
+  ```
+
+  Then drive it with `computer_use` (capture app='screen' first). The temp
+  HOME keeps the real config untouched; seed `$T/s/omarchy/current/theme/
+  colors.toml` to test the Omarchy adapter. Close the window when done (the
+  title-bar close button or Ctrl+Q); a bare `pkill -f sandbox-bundle` also
+  matches your own shell command, so avoid it. Re-run release + bundle after
+  every code change you want to test interactively.
