@@ -35,6 +35,29 @@ pub enum ActionId {
     PaletteMoveDown,
     PaletteCommit,
     PaletteCancel,
+    /// Q3 kanban keyboard: the selected-card cursor, the drill-in, the
+    /// board tabs, column collapse and the detail actions. Each is executed
+    /// by the QML page through the kanban bridge (see `kanban_command_name`).
+    KanbanMoveLeft,
+    KanbanMoveRight,
+    KanbanMoveUp,
+    KanbanMoveDown,
+    KanbanFirst,
+    KanbanLast,
+    KanbanOpen,
+    KanbanClose,
+    KanbanRefresh,
+    KanbanTabPrev,
+    KanbanTabNext,
+    KanbanToggleColumn,
+    KanbanFocusAnswer,
+    KanbanSubmit,
+    KanbanTriage,
+    KanbanReady,
+    KanbanUnblock,
+    KanbanBlock,
+    KanbanComplete,
+    KanbanArchive,
 }
 
 /// Screens exposed by the nav rail. The registry derives their nav actions
@@ -121,11 +144,13 @@ pub mod qt {
     pub const KEY_BACKSPACE: i32 = 0x0100_0003;
     pub const KEY_RETURN: i32 = 0x0100_0004;
     pub const KEY_ENTER: i32 = 0x0100_0005;
+    pub const KEY_HOME: i32 = 0x0100_0010;
+    pub const KEY_END: i32 = 0x0100_0011;
+    pub const KEY_LEFT: i32 = 0x0100_0012;
     pub const KEY_UP: i32 = 0x0100_0013;
+    pub const KEY_RIGHT: i32 = 0x0100_0014;
     pub const KEY_DOWN: i32 = 0x0100_0015;
-    /// Unbound key for the test-only "nothing claims this" cases (function
-    /// keys are unbound in the MVP registry).
-    #[cfg(test)]
+    /// Kanban refresh alias (Q3); function keys are otherwise unbound.
     pub const KEY_F5: i32 = 0x0100_0034;
     /// ASCII-range keys share their character codes in Qt::Key.
     pub const KEY_QUESTION: i32 = 0x3f;
@@ -229,15 +254,57 @@ const KEYS_COMMIT: [KeyCombo; 2] = [
     KeyCombo::key(qt::KEY_ENTER, 0),
 ];
 const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
+// Q3 kanban keyboard. Plain letters are TEXT combos (key code OR printable
+// text, Ctrl/Alt/Meta absent): they only reach this table when no text field
+// has focus, because a focused TextEdit/TextField accepts printable keys
+// before they bubble to the shell key sink.
+const KEYS_KANBAN_H: [KeyCombo; 2] = [
+    KeyCombo::text(qt::key_ascii(b'H'), "h"),
+    KeyCombo::key(qt::KEY_LEFT, 0),
+];
+const KEYS_KANBAN_L: [KeyCombo; 2] = [
+    KeyCombo::text(qt::key_ascii(b'L'), "l"),
+    KeyCombo::key(qt::KEY_RIGHT, 0),
+];
+const KEYS_KANBAN_K: [KeyCombo; 2] = [
+    KeyCombo::text(qt::key_ascii(b'K'), "k"),
+    KeyCombo::key(qt::KEY_UP, 0),
+];
+const KEYS_KANBAN_J: [KeyCombo; 2] = [
+    KeyCombo::text(qt::key_ascii(b'J'), "j"),
+    KeyCombo::key(qt::KEY_DOWN, 0),
+];
+const KEYS_KANBAN_HOME: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_HOME, 0)];
+const KEYS_KANBAN_END: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_END, 0)];
+const KEYS_KANBAN_OPEN: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_RETURN, 0),
+    KeyCombo::key(qt::KEY_ENTER, 0),
+];
+const KEYS_KANBAN_REFRESH: [KeyCombo; 2] = [
+    KeyCombo::text(qt::key_ascii(b'R'), "r"),
+    KeyCombo::key(qt::KEY_F5, 0),
+];
+const KEYS_KANBAN_TAB_PREV: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'['), "[")];
+const KEYS_KANBAN_TAB_NEXT: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b']'), "]")];
+const KEYS_KANBAN_C: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'C'), "c")];
+const KEYS_KANBAN_A: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'A'), "a")];
+const KEYS_KANBAN_T: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'T'), "t")];
+const KEYS_KANBAN_P: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'P'), "p")];
+const KEYS_KANBAN_U: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'U'), "u")];
+const KEYS_KANBAN_B: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'B'), "b")];
+const KEYS_KANBAN_D: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'D'), "d")];
+const KEYS_KANBAN_X: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'X'), "x")];
+const KEYS_KANBAN_SUBMIT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
 const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
 const SCOPE_PALETTE: [Scope; 1] = [Scope::Palette];
 const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
 const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
+const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 21] = [
+pub static REGISTRY: [ShortcutAction; 41] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -412,7 +479,196 @@ pub static REGISTRY: [ShortcutAction; 21] = [
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_PALETTE,
     },
+    // Q3 kanban keyboard (scope: the kanban screen; palette lists them there).
+    ShortcutAction {
+        id: "kanban.move_left",
+        action_id: ActionId::KanbanMoveLeft,
+        label: "Select card to the left",
+        sequence: "H / Left",
+        keys: &KEYS_KANBAN_H,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.move_right",
+        action_id: ActionId::KanbanMoveRight,
+        label: "Select card to the right",
+        sequence: "L / Right",
+        keys: &KEYS_KANBAN_L,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.move_up",
+        action_id: ActionId::KanbanMoveUp,
+        label: "Select card above",
+        sequence: "K / Up",
+        keys: &KEYS_KANBAN_K,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.move_down",
+        action_id: ActionId::KanbanMoveDown,
+        label: "Select card below",
+        sequence: "J / Down",
+        keys: &KEYS_KANBAN_J,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.first",
+        action_id: ActionId::KanbanFirst,
+        label: "Select first card in column",
+        sequence: "Home",
+        keys: &KEYS_KANBAN_HOME,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.last",
+        action_id: ActionId::KanbanLast,
+        label: "Select last card in column",
+        sequence: "End",
+        keys: &KEYS_KANBAN_END,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.open",
+        action_id: ActionId::KanbanOpen,
+        label: "Open selected card",
+        sequence: "Enter",
+        keys: &KEYS_KANBAN_OPEN,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.close",
+        action_id: ActionId::KanbanClose,
+        label: "Close task detail",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.refresh",
+        action_id: ActionId::KanbanRefresh,
+        label: "Refresh board",
+        sequence: "R / F5",
+        keys: &KEYS_KANBAN_REFRESH,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.tab_prev",
+        action_id: ActionId::KanbanTabPrev,
+        label: "Previous board tab",
+        sequence: "[",
+        keys: &KEYS_KANBAN_TAB_PREV,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.tab_next",
+        action_id: ActionId::KanbanTabNext,
+        label: "Next board tab",
+        sequence: "]",
+        keys: &KEYS_KANBAN_TAB_NEXT,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.toggle_column",
+        action_id: ActionId::KanbanToggleColumn,
+        label: "Collapse or expand the selected column",
+        sequence: "C",
+        keys: &KEYS_KANBAN_C,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.focus_answer",
+        action_id: ActionId::KanbanFocusAnswer,
+        label: "Answer a blocked task (detail)",
+        sequence: "A",
+        keys: &KEYS_KANBAN_A,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.submit",
+        action_id: ActionId::KanbanSubmit,
+        label: "Post comment or answer (detail)",
+        sequence: "Ctrl+Enter",
+        keys: &KEYS_KANBAN_SUBMIT,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.triage",
+        action_id: ActionId::KanbanTriage,
+        label: "Move task to triage (detail)",
+        sequence: "T",
+        keys: &KEYS_KANBAN_T,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.ready",
+        action_id: ActionId::KanbanReady,
+        label: "Mark task ready (detail)",
+        sequence: "P",
+        keys: &KEYS_KANBAN_P,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.unblock",
+        action_id: ActionId::KanbanUnblock,
+        label: "Unblock task (detail)",
+        sequence: "U",
+        keys: &KEYS_KANBAN_U,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.block",
+        action_id: ActionId::KanbanBlock,
+        label: "Block task (detail, confirms)",
+        sequence: "B",
+        keys: &KEYS_KANBAN_B,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.complete",
+        action_id: ActionId::KanbanComplete,
+        label: "Complete task (detail, asks for a summary)",
+        sequence: "D",
+        keys: &KEYS_KANBAN_D,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.archive",
+        action_id: ActionId::KanbanArchive,
+        label: "Archive task (detail, confirms)",
+        sequence: "X",
+        keys: &KEYS_KANBAN_X,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
 ];
+
+/// The QML command name a kanban registry action runs on the kanban page
+/// (the shell emits it as `kanbanCommandRequested`); None for other actions.
+pub fn kanban_command_name(id: ActionId) -> Option<&'static str> {
+    Some(match id {
+        ActionId::KanbanMoveLeft => "kanban.move_left",
+        ActionId::KanbanMoveRight => "kanban.move_right",
+        ActionId::KanbanMoveUp => "kanban.move_up",
+        ActionId::KanbanMoveDown => "kanban.move_down",
+        ActionId::KanbanFirst => "kanban.first",
+        ActionId::KanbanLast => "kanban.last",
+        ActionId::KanbanOpen => "kanban.open",
+        ActionId::KanbanClose => "kanban.close",
+        ActionId::KanbanRefresh => "kanban.refresh",
+        ActionId::KanbanTabPrev => "kanban.tab_prev",
+        ActionId::KanbanTabNext => "kanban.tab_next",
+        ActionId::KanbanToggleColumn => "kanban.toggle_column",
+        ActionId::KanbanFocusAnswer => "kanban.focus_answer",
+        ActionId::KanbanSubmit => "kanban.submit",
+        ActionId::KanbanTriage => "kanban.triage",
+        ActionId::KanbanReady => "kanban.ready",
+        ActionId::KanbanUnblock => "kanban.unblock",
+        ActionId::KanbanBlock => "kanban.block",
+        ActionId::KanbanComplete => "kanban.complete",
+        ActionId::KanbanArchive => "kanban.archive",
+        _ => return None,
+    })
+}
 
 /// The registry as a slice (first match in order wins).
 pub fn registry() -> &'static [ShortcutAction] {
@@ -630,6 +886,42 @@ mod tests {
     }
 
     #[test]
+    fn kanban_keys_live_on_the_kanban_screen_only() {
+        let on_kanban = ctx("kanban");
+        let id = |key: i32, mods: i32, text: &str| {
+            dispatch(&on_kanban, &ev(key, mods, text)).map(|a| a.id)
+        };
+        assert_eq!(id(qt::key_ascii(b'H'), 0, "h"), Some("kanban.move_left"));
+        assert_eq!(id(qt::KEY_LEFT, 0, ""), Some("kanban.move_left"));
+        assert_eq!(id(qt::KEY_RETURN, 0, "\r"), Some("kanban.open"));
+        assert_eq!(id(qt::KEY_ESCAPE, 0, ""), Some("kanban.close"));
+        assert_eq!(id(qt::KEY_F5, 0, ""), Some("kanban.refresh"));
+        assert_eq!(id(qt::key_ascii(b'U'), 0, "u"), Some("kanban.unblock"));
+        assert_eq!(id(qt::key_ascii(b'['), 0, "["), Some("kanban.tab_prev"));
+        // Ctrl+Enter submits from a text field (the registry, not QML).
+        assert_eq!(
+            id(qt::KEY_RETURN, qt::MOD_CTRL, "\r"),
+            Some("kanban.submit")
+        );
+        // A Ctrl-modified letter never matches a plain-letter combo.
+        assert_eq!(id(qt::key_ascii(b'H'), qt::MOD_CTRL, "h"), None);
+        // Plain letters are unbound off the kanban screen.
+        let on_chat = ctx("chat");
+        assert_eq!(
+            dispatch(&on_chat, &ev(qt::key_ascii(b'H'), 0, "h")).map(|a| a.id),
+            None
+        );
+        // Every kanban registry action has a QML command name.
+        for action in registry().iter().filter(|a| a.id.starts_with("kanban.")) {
+            assert!(
+                kanban_command_name(action.action_id).is_some(),
+                "{} has no command",
+                action.id
+            );
+        }
+    }
+
+    #[test]
     fn screen_scopes() {
         let l = qt::key_ascii(b'L');
         let f = qt::key_ascii(b'F');
@@ -727,7 +1019,7 @@ mod tests {
         assert_eq!(connect.len(), 10); // 8 nav + palette + quit
         assert_eq!(logs.len(), 10); // E1.4: 8 nav + palette + quit (no screen action)
         assert_eq!(cron.len(), 10); // E2.2: 8 nav + palette + quit
-        assert_eq!(kanban.len(), 10); // E2.4: 8 nav + palette + quit
+        assert_eq!(kanban.len(), 30); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys
         assert_eq!(settings.len(), 10); // E3.4: 8 nav + palette + quit
         assert_eq!(analytics.len(), 15); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));

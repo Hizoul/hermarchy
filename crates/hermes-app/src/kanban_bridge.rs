@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::kanban::{KanbanEngine, KanbanEngineConfig, KanbanSnapshot};
+use crate::kanban_nav::{self as nav, NavCol, Sel};
 
 /// Kanbansmoke verdict statics — consumed by main.rs after the event loop
 /// exits (CRONSMOKE_* pattern). No secrets ever ride here.
@@ -118,6 +119,23 @@ pub mod qobject {
             QStringList,
             col_collapsed,
             cxx_name = "colCollapsed",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── the keyboard selection cursor (card Q3): the flat index of the
+        // selected card (-1 = none) and its column (-1 = none). The cursor
+        // itself lives in kanban_nav (Rust owns the logic; QML draws it). ──
+        #[qproperty(
+            i32,
+            selected_flat,
+            cxx_name = "selectedFlat",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            i32,
+            selected_col,
+            cxx_name = "selectedCol",
             READ,
             NOTIFY = kanban_changed
         )]
@@ -485,6 +503,24 @@ pub mod qobject {
         #[cxx_name = "toggleCollapse"]
         fn toggle_collapse(self: Pin<&mut Self>, column: &QString);
 
+        /// Keyboard cursor (card Q3): move the selected card by `dx` columns
+        /// and `dy` rows (-1/0/1). With no selection, the first card.
+        #[qinvokable]
+        #[cxx_name = "moveSelection"]
+        fn move_selection(self: Pin<&mut Self>, dx: i32, dy: i32);
+
+        /// Keyboard cursor (card Q3): the first (`last == false`) or last
+        /// card of the selected column (Home / End).
+        #[qinvokable]
+        #[cxx_name = "selectEdge"]
+        fn select_edge(self: Pin<&mut Self>, last: bool);
+
+        /// Mouse path (card Q3): select the card at a flat index (a click
+        /// on a card selects it before it opens).
+        #[qinvokable]
+        #[cxx_name = "selectCard"]
+        fn select_card(self: Pin<&mut Self>, flat: i32);
+
         /// --kanbansmoke only: the in-memory canned fixture (no sockets,
         /// no stores).
         #[qinvokable]
@@ -570,6 +606,12 @@ pub struct KanbanRust {
     col_visible: QStringList,
     col_counts: QStringList,
     col_collapsed: QStringList,
+    /// Keyboard cursor state (card Q3): the navigator's column layout, the
+    /// selected card (column, row) and the published flat/column indices.
+    nav_cols: Vec<NavCol>,
+    nav_sel: Option<Sel>,
+    selected_flat: i32,
+    selected_col: i32,
     card_ids: QStringList,
     card_short_ids: QStringList,
     card_titles: QStringList,
@@ -650,6 +692,10 @@ impl KanbanRust {
             col_visible: QStringList::default(),
             col_counts: QStringList::default(),
             col_collapsed: QStringList::default(),
+            nav_cols: Vec::new(),
+            nav_sel: None,
+            selected_flat: -1,
+            selected_col: -1,
             card_ids: QStringList::default(),
             card_short_ids: QStringList::default(),
             card_titles: QStringList::default(),
@@ -745,6 +791,19 @@ impl qobject::Kanban {
                     .iter()
                     .map(|c| c.collapsed.to_string()),
             );
+            rust.nav_cols = snapshot
+                .board
+                .columns
+                .iter()
+                .map(|c| NavCol {
+                    visible: c.visible,
+                    start: c.start,
+                    collapsed: c.collapsed,
+                })
+                .collect();
+            // A reload or a collapse re-clamps the cursor onto a real card.
+            rust.nav_sel = nav::clamp(&rust.nav_cols, rust.nav_sel);
+            publish_selection(rust);
             rust.card_ids = qsl_snap(snapshot.board.cards.iter().map(|c| c.id.clone()));
             rust.card_short_ids = qsl_snap(snapshot.board.cards.iter().map(|c| c.short_id.clone()));
             rust.card_titles = qsl_snap(snapshot.board.cards.iter().map(|c| c.title.clone()));
@@ -857,6 +916,32 @@ impl qobject::Kanban {
         self.as_mut().kanban_changed();
     }
 
+    pub fn move_selection(mut self: Pin<&mut Self>, dx: i32, dy: i32) {
+        self.as_mut().rust_set(|rust| {
+            rust.nav_sel = nav::move_by(&rust.nav_cols, rust.nav_sel, dx, dy);
+            publish_selection(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn select_edge(mut self: Pin<&mut Self>, last: bool) {
+        self.as_mut().rust_set(|rust| {
+            rust.nav_sel = nav::edge(&rust.nav_cols, rust.nav_sel, last);
+            publish_selection(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn select_card(mut self: Pin<&mut Self>, flat: i32) {
+        self.as_mut().rust_set(|rust| {
+            if let Some(sel) = nav::from_flat(&rust.nav_cols, flat) {
+                rust.nav_sel = Some(sel);
+            }
+            publish_selection(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
     pub fn start_kanbansmoke(mut self: Pin<&mut Self>) {
         self.as_ref().rust().engine.start_fixture();
         self.as_mut().kanban_changed();
@@ -944,4 +1029,10 @@ impl qobject::Kanban {
 
 fn qsl_snap(items: impl IntoIterator<Item = String>) -> QStringList {
     items.into_iter().map(QString::from).collect()
+}
+
+/// Publish the cursor as the flat/column indices QML draws from.
+fn publish_selection(rust: &mut KanbanRust) {
+    rust.selected_flat = nav::flat_index(&rust.nav_cols, rust.nav_sel);
+    rust.selected_col = rust.nav_sel.map_or(-1, |sel| sel.col as i32);
 }

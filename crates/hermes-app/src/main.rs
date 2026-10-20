@@ -22,6 +22,7 @@ mod cron_bridge;
 mod kanban;
 mod kanban_bridge;
 mod kanban_events;
+mod kanban_nav;
 mod keys;
 mod keys_bridge;
 mod logs;

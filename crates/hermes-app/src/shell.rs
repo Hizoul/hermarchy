@@ -54,6 +54,9 @@ enum Effect {
     AnalyticsSortNext,
     /// E4.4: the analytics page's model table flips its direction.
     AnalyticsSortDirection,
+    /// Q3: a kanban registry action for the kanban page (the name is the
+    /// registry command, see shortcuts::kanban_command_name).
+    Kanban(&'static str),
     Quit,
 }
 
@@ -128,6 +131,13 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "analyticsSortDirectionRequested"]
         fn analytics_sort_direction_requested(self: Pin<&mut Self>);
+
+        /// Q3: a kanban registry action ran while the kanban screen is
+        /// current. QML's kanban page executes the command (selection,
+        /// drill-in, tabs, detail actions) through its bridge.
+        #[qsignal]
+        #[cxx_name = "kanbanCommandRequested"]
+        fn kanban_command_requested(self: Pin<&mut Self>, command: &QString);
 
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
@@ -341,6 +351,32 @@ impl ShellRust {
             ActionId::AnalyticsRange90 => vec![Effect::AnalyticsRange(90)],
             ActionId::AnalyticsSortNext => vec![Effect::AnalyticsSortNext],
             ActionId::AnalyticsSortDirection => vec![Effect::AnalyticsSortDirection],
+            ActionId::KanbanMoveLeft
+            | ActionId::KanbanMoveRight
+            | ActionId::KanbanMoveUp
+            | ActionId::KanbanMoveDown
+            | ActionId::KanbanFirst
+            | ActionId::KanbanLast
+            | ActionId::KanbanOpen
+            | ActionId::KanbanClose
+            | ActionId::KanbanRefresh
+            | ActionId::KanbanTabPrev
+            | ActionId::KanbanTabNext
+            | ActionId::KanbanToggleColumn
+            | ActionId::KanbanFocusAnswer
+            | ActionId::KanbanSubmit
+            | ActionId::KanbanTriage
+            | ActionId::KanbanReady
+            | ActionId::KanbanUnblock
+            | ActionId::KanbanBlock
+            | ActionId::KanbanComplete
+            | ActionId::KanbanArchive => {
+                // Registry-resolved: the page runs the named command.
+                shortcuts::kanban_command_name(id)
+                    .map(Effect::Kanban)
+                    .into_iter()
+                    .collect()
+            }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
                 vec![Effect::ComposerFocus]
@@ -493,6 +529,9 @@ impl qobject::Shell {
                     self.as_mut().analytics_sort_direction_requested()
                 }
                 Effect::Quit => self.as_mut().quit_requested(),
+                Effect::Kanban(command) => self
+                    .as_mut()
+                    .kanban_command_requested(&QString::from(command)),
             }
         }
     }
