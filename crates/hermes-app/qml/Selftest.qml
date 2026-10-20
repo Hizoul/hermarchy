@@ -214,8 +214,8 @@ Item {
             driver.expect(driver.hexOf(Theme.colorBackground) === "#eff1f5",
                           "palette-swap updated the dynamic property",
                           driver.hexOf(Theme.colorBackground))
-            driver.expect(driver.hexOf(Theme.colorTextDim) === "#acb0be",
-                          "dim maps the muted/color8 chain",
+            driver.expect(driver.hexOf(Theme.colorTextDim) === "#9ca0b0",
+                          "dim maps the dark_foreground/color8 chain (Q1)",
                           driver.hexOf(Theme.colorTextDim))
         },
         // ── fallback: forced DEFAULT preset (neutral slate, semantic status) ──
