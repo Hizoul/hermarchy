@@ -59,6 +59,7 @@ fn main() {
                 "qml/KanbanSmoke.qml",
                 // Card E2.5 kanban task detail (the drill-in page):
                 "qml/KanbanTaskDetail.qml",
+                "qml/KanbanWheelScroll.qml",
                 // Card E4.3 analytics screen + smoke driver:
                 "qml/AnalyticsScreen.qml",
                 "qml/AnalyticsSmoke.qml",

@@ -84,6 +84,9 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // Q3 keyboard probes (the column and board the cursor stood on).
+    property int probeCol: -1
+    property string probeBoard: ""
     property int lastSeq: 0
     property int baselineReloads: 0
     property int stableTicks: 0
@@ -616,6 +619,130 @@ ApplicationWindow {
                   "Triage,Ready,Block,Complete,Archive",
                   "the running gate set renders (dispatcher moves stay hidden)",
                   kanban.detailActionLabels.join(","))
+            root.step = 38
+            return
+        }
+        case 38: {
+            // ── Q3 keyboard: the page commands drive the Rust cursor; the
+            // registry's kanban.close (Esc) pops a pushed detail. Steps 36-37
+            // opened the engine detail WITHOUT pushing the page, so close it
+            // at the engine level here. ──
+            if (kanban.detailBusy)
+                return
+            kanban.closeDetail()
+            root.step = 39
+            return
+        }
+        case 39: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(kanban.detailTaskId.length === 0,
+                  "kanban.close pops the open detail back to the board")
+            pageLoader.item.command("kanban.first")
+            root.step = 40
+            return
+        }
+        case 40: {
+            // Home lands on the first card of the cursor's column.
+            const col = kanban.selectedCol
+            const flat = kanban.selectedFlat
+            check(col >= 0 && (flat < 0 || flat === Number(kanban.colStarts[col])),
+                  "Home selects the first card of the column",
+                  flat + "@" + col)
+            pageLoader.item.command("kanban.last")
+            root.step = 41
+            return
+        }
+        case 41: {
+            const col = kanban.selectedCol
+            const flat = kanban.selectedFlat
+            const visible = Number(kanban.colVisible[col])
+            const start = Number(kanban.colStarts[col])
+            check(visible === 0 ? flat < 0 : flat === start + visible - 1,
+                  "End selects the last card of the column",
+                  flat + "@" + col)
+            // A mouse pick on the first card is the keyboard cursor's card too.
+            kanban.selectCard(0)
+            root.step = 42
+            return
+        }
+        case 42: {
+            check(kanban.selectedFlat === 0 && kanban.selectedCol >= 0,
+                  "a card pick moves the cursor onto that card",
+                  kanban.selectedFlat + "@" + kanban.selectedCol)
+            root.probeCol = kanban.selectedCol
+            pageLoader.item.command("kanban.move_right")
+            root.step = 43
+            return
+        }
+        case 43: {
+            const expect = Math.min(root.probeCol + 1, kanban.colNames.length - 1)
+            check(kanban.selectedCol === expect,
+                  "Right steps one column (collapsed and empty columns included)",
+                  kanban.selectedCol + " expected " + expect)
+            pageLoader.item.command("kanban.move_left")
+            root.step = 44
+            return
+        }
+        case 44: {
+            check(kanban.selectedCol === root.probeCol,
+                  "Left returns the cursor to its column")
+            pageLoader.item.command("kanban.open")
+            root.step = 45
+            return
+        }
+        case 45: {
+            if (pageLoader.item.drillDepth !== 2 || kanban.detailBusy)
+                return
+            check(kanban.detailTaskId === kanban.cardIds[0],
+                  "Enter opens the selected card's detail",
+                  kanban.detailTaskId)
+            pageLoader.item.command("kanban.close")
+            root.step = 46
+            return
+        }
+        case 46: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(kanban.detailTaskId.length === 0,
+                  "Esc closes the detail back to the board")
+            pageLoader.item.command("kanban.toggle_column")
+            root.step = 47
+            return
+        }
+        case 47: {
+            check(kanban.colCollapsed[root.probeCol] === "true",
+                  "c collapses the cursor's column")
+            pageLoader.item.command("kanban.toggle_column")
+            root.step = 48
+            return
+        }
+        case 48: {
+            check(kanban.colCollapsed[root.probeCol] === "false",
+                  "c expands it again")
+            if (kanban.boardIds.length < 2) {
+                check(true, "board tabs: fixture has one board (tab keys skipped)")
+                root.finish()
+                return
+            }
+            root.probeBoard = kanban.selectedBoardId
+            pageLoader.item.command("kanban.tab_next")
+            root.step = 49
+            return
+        }
+        case 49: {
+            if (kanban.selectedBoardId === root.probeBoard)
+                return
+            check(kanban.selectedBoardId !== root.probeBoard,
+                  "] moves to the next board tab")
+            pageLoader.item.command("kanban.tab_prev")
+            root.step = 50
+            return
+        }
+        case 50: {
+            if (kanban.selectedBoardId !== root.probeBoard)
+                return
+            check(true, "[ moves back to the previous board tab")
             root.finish()
             return
         }

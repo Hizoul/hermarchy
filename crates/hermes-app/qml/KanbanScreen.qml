@@ -65,6 +65,116 @@ Item {
             drill.currentItem.forceActiveFocus()
     }
 
+    // ── Q3 keyboard: the registry's kanban actions reach this page as ONE
+    // command string (shell.kanbanCommandRequested). The page only runs it:
+    // board commands while the board is the top of the stack, detail
+    // commands (KanbanTaskDetail.command) while a task is open. ──
+    Connections {
+        target: shell
+        function onKanbanCommandRequested(command) { root.command(command) }
+    }
+
+    function command(name) {
+        // drill.depth counts the board itself: 1 = board, 2 = detail open.
+        if (drill.depth > 1) {
+            if (name === "kanban.close")
+                root.closeDetailKey()
+            else if (name === "kanban.refresh")
+                kanban.refresh()
+            else if (drill.currentItem)
+                drill.currentItem.command(name)
+            return
+        }
+        switch (name) {
+        case "kanban.move_left": kanban.moveSelection(-1, 0); break
+        case "kanban.move_right": kanban.moveSelection(1, 0); break
+        case "kanban.move_up": kanban.moveSelection(0, -1); break
+        case "kanban.move_down": kanban.moveSelection(0, 1); break
+        case "kanban.first": kanban.selectEdge(false); break
+        case "kanban.last": kanban.selectEdge(true); break
+        case "kanban.open": root.openSelected(); break
+        case "kanban.refresh": kanban.refresh(); break
+        case "kanban.tab_prev": root.stepBoard(-1); break
+        case "kanban.tab_next": root.stepBoard(1); break
+        case "kanban.toggle_column": root.toggleSelectedColumn(); break
+        default: break
+        }
+    }
+
+    function openSelected() {
+        if (kanban.selectedFlat < 0)
+            return
+        root.openTaskDetail(kanban.cardIds[kanban.selectedFlat])
+    }
+
+    // Esc in the detail: a open confirm/summary scrim closes first; the
+    // next Esc pops back to the board.
+    function closeDetailKey() {
+        if (drill.depth <= 1)
+            return
+        if (drill.currentItem && drill.currentItem.dismissOverlay())
+            return
+        root.popDetail()
+    }
+
+    // [ and ]: the neighbouring board tab (wraps around).
+    function stepBoard(delta) {
+        var ids = kanban.boardIds
+        if (ids.length === 0)
+            return
+        var current = 0
+        for (var i = 0; i < ids.length; ++i) {
+            if (kanban.boardSelected[i] === "true")
+                current = i
+        }
+        var next = (current + delta + ids.length) % ids.length
+        kanban.selectBoard(ids[next])
+    }
+
+    // c: collapse or expand the column the cursor is on.
+    function toggleSelectedColumn() {
+        if (kanban.selectedCol < 0)
+            return
+        kanban.toggleCollapse(kanban.colNames[kanban.selectedCol])
+    }
+
+    // Bring an item inside a flickable's viewport (keyboard cursor reveal).
+    function revealInFlick(flick, item) {
+        var p = item.mapToItem(flick.contentItem, 0, 0)
+        if (p.x < flick.contentX)
+            flick.contentX = p.x
+        else if (p.x + item.width > flick.contentX + flick.width)
+            flick.contentX = p.x + item.width - flick.width
+        if (p.y < flick.contentY)
+            flick.contentY = p.y
+        else if (p.y + item.height > flick.contentY + flick.height)
+            flick.contentY = p.y + item.height - flick.height
+    }
+
+    // Surfaces are NOT drag-scrollable (a drag only selects text); the
+    // wheel scrolls them (KanbanWheelScroll.qml).
+    // ── column geometry (card Q3): open columns grow to fill the viewport
+    // (never narrower than columnMinWidth); the rest scrolls horizontally.
+    readonly property int columnMinWidth: 260
+    readonly property int railWidth: 56
+    readonly property int collapsedCount: {
+        var count = 0
+        for (var i = 0; i < kanban.colCollapsed.length; ++i) {
+            if (kanban.colCollapsed[i] === "true")
+                count += 1
+        }
+        return count
+    }
+    readonly property real columnWidth: {
+        var n = kanban.colNames.length
+        if (n === 0)
+            return columnMinWidth
+        var open = Math.max(1, n - collapsedCount)
+        var avail = columnsFlickable.width - 2 * Theme.spaceSm
+                    - (n - 1) * Theme.spaceMd - collapsedCount * railWidth
+        return Math.max(columnMinWidth, Math.floor(avail / open))
+    }
+
     Component {
         id: taskDetailComponent
         KanbanTaskDetail {}
@@ -276,6 +386,28 @@ Item {
             clip: true
             contentWidth: columnsRow.width
             contentHeight: height
+            interactive: false
+
+            KanbanWheelScroll { flick: columnsFlickable }
+
+            // Keyboard cursor on a column without a visible card (the
+            // collapsed rail or an empty column): the column ring.
+            Rectangle {
+                id: columnRing
+                readonly property Item target: kanban.selectedCol >= 0
+                                               ? colRepeater.itemAt(kanban.selectedCol)
+                                               : null
+                visible: target !== null && kanban.selectedFlat < 0
+                x: target ? target.x + columnsRow.x : 0
+                y: target ? target.y + columnsRow.y : 0
+                width: target ? target.width : 0
+                height: target ? target.height : 0
+                z: 1
+                color: "transparent"
+                radius: Theme.radiusSm
+                border.width: 1
+                border.color: Theme.colorAccent
+            }
 
             Row {
                 id: columnsRow
@@ -284,6 +416,7 @@ Item {
                 spacing: Theme.spaceMd
 
                 Repeater {
+                    id: colRepeater
                     model: kanban.colNames.length
 
                     delegate: ColumnLayout {
@@ -294,15 +427,24 @@ Item {
                         readonly property bool collapsed:
                             kanban.colCollapsed[colDelegate.colIndex] === "true"
 
-                        width: colDelegate.collapsed ? 56 : 280
+                        width: colDelegate.collapsed ? root.railWidth : root.columnWidth
                         height: columnsFlickable.height - 2 * Theme.spaceXs
                         spacing: Theme.spaceXs
+
+                        // The cursor moved onto this column: reveal it.
+                        Connections {
+                            target: kanban
+                            function onSelectedColChanged() {
+                                if (kanban.selectedCol === colDelegate.colIndex)
+                                    root.revealInFlick(columnsFlickable, colDelegate)
+                            }
+                        }
 
                         // ── collapsed rail (status dot + count + 3-letter
                         // label + expand affordance, mobile rail shape) ──
                         Rectangle {
                             visible: colDelegate.collapsed
-                            Layout.preferredWidth: 56
+                            Layout.preferredWidth: root.railWidth
                             Layout.fillHeight: true
                             radius: Theme.radiusSm
                             color: Theme.colorSurface
@@ -386,6 +528,9 @@ Item {
                                 clip: true
                                 contentWidth: width
                                 contentHeight: colCards.height
+                                interactive: false
+
+                                KanbanWheelScroll { flick: colCardsFlick }
 
                                 Column {
                                     id: colCards
@@ -410,23 +555,42 @@ Item {
                                                 Number(kanban.colStarts[colDelegate.colIndex])
                                                 + cardDelegate.index
 
+                                            // The keyboard cursor sits on this card.
+                                            readonly property bool selected:
+                                                kanban.selectedFlat === cardDelegate.flatIndex
+
+                                            // Reveal the cursor's card (and its column).
+                                            Connections {
+                                                target: kanban
+                                                function onSelectedFlatChanged() {
+                                                    if (cardDelegate.selected) {
+                                                        root.revealInFlick(columnsFlickable, colDelegate)
+                                                        root.revealInFlick(colCardsFlick, cardDelegate)
+                                                    }
+                                                }
+                                            }
+
                                             width: parent.width
                                             height: cardCol.implicitHeight
                                                     + 2 * Theme.spaceSm
                                             radius: Theme.radiusSm
                                             color: Theme.colorSurface
                                             border.width: 1
-                                            border.color: Theme.colorBorder
+                                            border.color: cardDelegate.selected
+                                                          ? Theme.colorAccent : Theme.colorBorder
 
-                                            // The card affordance: tap opens
-                                            // the drill-in detail (mobile
-                                            // card tap parity).
+                                            // The card affordance: a click
+                                            // selects the card and opens its
+                                            // drill-in detail (mobile tap parity).
                                             MouseArea {
                                                 anchors.fill: parent
                                                 cursorShape: Qt.PointingHandCursor
-                                                onClicked: root.openTaskDetail(
-                                                    kanban.cardIds[
-                                                        cardDelegate.flatIndex])
+                                                onClicked: {
+                                                    kanban.selectCard(cardDelegate.flatIndex)
+                                                    root.openTaskDetail(
+                                                        kanban.cardIds[
+                                                            cardDelegate.flatIndex])
+                                                }
                                             }
 
                                             ColumnLayout {
@@ -485,7 +649,8 @@ Item {
                                                     text: kanban.cardTitles[
                                                               cardDelegate.flatIndex]
                                                     elide: Text.ElideRight
-                                                    wrapMode: Text.NoWrap
+                                                    wrapMode: Text.Wrap
+                                                    maximumLineCount: 2
                                                     font.pixelSize: Theme.fontDefault
                                                     font.bold: true
                                                     color: Theme.colorText
@@ -497,6 +662,8 @@ Item {
                                                     visible: (kanban.cardSummaries[cardDelegate.flatIndex] || "").length > 0
                                                     text: (kanban.cardSummaries[cardDelegate.flatIndex] || "")
                                                     elide: Text.ElideRight
+                                                    wrapMode: Text.Wrap
+                                                    maximumLineCount: 3
                                                     font.pixelSize: Theme.fontSmall
                                                     color: Theme.colorTextDim
                                                 }

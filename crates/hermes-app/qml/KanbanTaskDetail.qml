@@ -37,13 +37,6 @@ Item {
     // openTask from the card can never double-fire.
     Component.onCompleted: kanban.openTask(root.taskId)
 
-    Keys.onPressed: (event) => {
-        if (event.key === Qt.Key_Escape) {
-            root.backRequested()
-            event.accepted = true
-        }
-    }
-
     // The confirm-scrim's pending action (local presentational state; the
     // engine re-gates the same matrix).
     property string confirmAction: ""
@@ -80,6 +73,147 @@ Item {
         }
     }
 
+    // Whether the needs-input answer composer is on screen.
+    readonly property bool answerOpen: kanban.detailStatus === "blocked"
+                                       && kanban.detailQuestion.length > 0
+
+    // ── Q3 keyboard: the detail's commands (KanbanScreen forwards here
+    // while a task is open). Mnemonics: u unblock, b block, d complete,
+    // x archive, t triage, p ready, a answer, Ctrl+Enter submit. Esc is
+    // the registry's kanban.close (KanbanScreen pops the page). ──
+    function command(name) {
+        switch (name) {
+        case "kanban.focus_answer": root.focusAnswer(); break
+        case "kanban.submit": root.submitFocused(); break
+        case "kanban.triage": root.pressAction("Triage"); break
+        case "kanban.ready": root.pressAction("Ready"); break
+        case "kanban.unblock": root.pressAction("Unblock"); break
+        case "kanban.block": root.pressAction("Block"); break
+        case "kanban.complete": root.pressAction("Complete"); break
+        case "kanban.archive": root.pressAction("Archive"); break
+        default: break
+        }
+    }
+
+    // Esc: an open confirm or summary scrim closes first (returns true);
+    // with nothing open the caller pops the page.
+    function dismissOverlay() {
+        if (root.confirmAction.length > 0) {
+            root.confirmAction = ""
+            return true
+        }
+        if (root.summaryOpen) {
+            summaryArea.clear()
+            root.summaryOpen = false
+            return true
+        }
+        return false
+    }
+
+    function focusAnswer() {
+        if (root.answerOpen)
+            answerArea.forceActiveFocus()
+    }
+
+    // Ctrl+Enter: post whichever text field holds the focus, when its
+    // action is allowed and the text is not blank.
+    function submitFocused() {
+        if (root.summaryOpen) {
+            if (summaryArea.text.trim().length > 0) {
+                kanban.applyAction("Complete", summaryArea.text)
+                summaryArea.clear()
+                root.summaryOpen = false
+            }
+            return
+        }
+        if (answerArea.activeFocus) {
+            if (root.answerOpen && !kanban.detailBusy
+                    && answerArea.text.trim().length > 0) {
+                kanban.applyAnswer(answerArea.text)
+                answerArea.clear()
+            }
+            return
+        }
+        if (commentArea.activeFocus && !kanban.detailBusy
+                && commentArea.text.trim().length > 0) {
+            kanban.submitComment(commentArea.text)
+            commentArea.clear()
+        }
+    }
+
+    // Read-only text the mouse can select (card Q3). activeFocusOnPress is
+    // off so a click selects without taking the keyboard from the board
+    // shortcuts.
+    component SelectableText: TextEdit {
+        readOnly: true
+        selectByMouse: true
+        activeFocusOnPress: false
+        wrapMode: TextEdit.Wrap
+        color: Theme.colorText
+        selectionColor: Theme.colorAccent
+        selectedTextColor: Theme.colorBackground
+        font.pixelSize: Theme.fontDefault
+        // A TextEdit reports implicitHeight 0 inside a layout (Q2 lesson):
+        // size it from its laid-out content for both the layout and the item.
+        height: contentHeight
+        Layout.preferredHeight: contentHeight
+    }
+
+    // A composer whose Ctrl+Enter reaches the registry (kanban.submit)
+    // instead of inserting a newline. Plain Enter still types a newline.
+    component SubmitTextArea: HTextArea {
+        wrapMode: TextEdit.Wrap
+        activeFocusOnTab: true
+        color: Theme.colorText
+        placeholderTextColor: Theme.colorTextDim
+        selectByMouse: true
+        Keys.onPressed: (event) => {
+            if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                    && (event.modifiers & Qt.ControlModifier)) {
+                if (shell.handleKey(event.key, event.modifiers, event.text))
+                    event.accepted = true
+            }
+        }
+    }
+
+    // A titled block of the detail page. A plain ColumnLayout, not the themed
+    // HGroupBox: the group box does not size itself from layout children
+    // (rendered overlapping in the Q3 detail capture). The title is the dim
+    // section label the group box carried.
+    component DetailSection: ColumnLayout {
+        id: section
+        property string title: ""
+        default property alias content: body.data
+
+        Layout.fillWidth: true
+        Layout.leftMargin: Theme.spaceSm
+        Layout.rightMargin: Theme.spaceSm
+        spacing: Theme.spaceXs
+
+        Label {
+            visible: section.title.length > 0
+            Layout.fillWidth: true
+            text: section.title
+            font.pixelSize: Theme.fontSmall
+            font.bold: true
+            color: Theme.colorTextDim
+        }
+        ColumnLayout {
+            id: body
+            Layout.fillWidth: true
+            spacing: Theme.spaceXs
+        }
+    }
+
+    // Hidden helper for the copy-task-id button (TextEdit.copy is the
+    // clipboard path QML offers).
+    TextEdit {
+        id: idCopy
+        width: 1
+        height: 1
+        opacity: 0
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -110,6 +244,16 @@ Item {
                 font.pixelSize: Theme.fontSmall
                 color: Theme.colorTextDim
             }
+            HToolButton {
+                text: qsTr("Copy ID")
+                activeFocusOnTab: true
+                visible: kanban.detailTaskId.length > 0
+                onClicked: {
+                    idCopy.text = kanban.detailTaskId
+                    idCopy.selectAll()
+                    idCopy.copy()
+                }
+            }
         }
 
         LoadingState {
@@ -131,10 +275,17 @@ Item {
         }
 
         HScrollView {
+            id: detailScroll
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: kanban.detailTitle.length > 0
             contentWidth: width
+
+            // Not drag-scrollable (card Q3): the wheel scrolls it and the
+            // scrollbar drags it; a drag over text selects.
+            Component.onCompleted: detailScroll.contentItem.interactive = false
+
+            KanbanWheelScroll { flick: detailScroll.contentItem }
 
             ColumnLayout {
                 id: detailCol
@@ -170,11 +321,9 @@ Item {
                             font.bold: true
                             color: Theme.colorError
                         }
-                        Label {
+                        SelectableText {
                             Layout.fillWidth: true
                             text: kanban.detailQuestion
-                            wrapMode: Text.Wrap
-                            color: Theme.colorText
                         }
                     }
                 }
@@ -204,72 +353,67 @@ Item {
 
                 // ── meta (mobile table): status / assignee / priority /
                 // links / last failure ──
-                HGroupBox {
+                DetailSection {
                     title: qsTr("Details")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
                     GridLayout {
                         width: parent.width
+                        height: implicitHeight
                         columns: 2
                         columnSpacing: Theme.spaceMd
                         rowSpacing: Theme.spaceXs
 
                         Label { text: qsTr("Status"); font.pixelSize: Theme.fontSmall; color: Theme.colorTextDim }
-                        Label { text: kanban.detailStatus; font.bold: true; color: Theme.colorText }
+                        SelectableText { Layout.fillWidth: true; text: kanban.detailStatus; font.bold: true }
                         Label { visible: kanban.detailAssignee.length > 0; text: qsTr("Assignee"); font.pixelSize: Theme.fontSmall; color: Theme.colorTextDim }
-                        Label { visible: kanban.detailAssignee.length > 0; text: kanban.detailAssignee; color: Theme.colorText }
+                        SelectableText { visible: kanban.detailAssignee.length > 0; Layout.fillWidth: true; text: kanban.detailAssignee }
                         Label { visible: kanban.detailPriority.length > 0; text: qsTr("Priority"); font.pixelSize: Theme.fontSmall; color: Theme.colorTextDim }
-                        Label { visible: kanban.detailPriority.length > 0; text: kanban.detailPriority; color: Theme.colorWarning }
+                        SelectableText { visible: kanban.detailPriority.length > 0; Layout.fillWidth: true; text: kanban.detailPriority; color: Theme.colorWarning }
                         Label { visible: kanban.detailLinks.length > 0; text: qsTr("Links"); font.pixelSize: Theme.fontSmall; color: Theme.colorTextDim }
-                        Label { visible: kanban.detailLinks.length > 0; text: kanban.detailLinks; color: Theme.colorText }
+                        SelectableText { visible: kanban.detailLinks.length > 0; Layout.fillWidth: true; text: kanban.detailLinks }
                         Label { visible: kanban.detailFailure.length > 0; text: qsTr("Last failure"); font.pixelSize: Theme.fontSmall; color: Theme.colorTextDim }
-                        Label { visible: kanban.detailFailure.length > 0; Layout.fillWidth: true; text: kanban.detailFailure; wrapMode: Text.Wrap; color: Theme.colorError }
+                        SelectableText { visible: kanban.detailFailure.length > 0; Layout.fillWidth: true; text: kanban.detailFailure; color: Theme.colorError }
                     }
                 }
 
                 // ── the task body (read-only on desktop — the editing flow
                 // is a recorded delta) ──
-                HGroupBox {
+                DetailSection {
                     visible: kanban.detailBody.length > 0
                     title: qsTr("Description")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
-                    Label {
-                        width: parent.width
+                    SelectableText {
+                        Layout.fillWidth: true
                         text: kanban.detailBody
-                        wrapMode: Text.Wrap
-                        color: Theme.colorText
                     }
                 }
 
                 // ── result / summary (mobile: result ?: latestSummary) ──
-                HGroupBox {
+                DetailSection {
                     visible: kanban.detailResult.length > 0
                     title: qsTr("Result")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
-                    Label {
-                        width: parent.width
+                    SelectableText {
+                        Layout.fillWidth: true
                         text: kanban.detailResult
-                        wrapMode: Text.Wrap
-                        color: Theme.colorText
                     }
                 }
-                HGroupBox {
+                DetailSection {
                     visible: kanban.detailSummary.length > 0
                              && kanban.detailSummary !== kanban.detailResult
                     title: qsTr("Summary")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
-                    Label {
-                        width: parent.width
+                    SelectableText {
+                        Layout.fillWidth: true
                         text: kanban.detailSummary
-                        wrapMode: Text.Wrap
-                        color: Theme.colorText
                     }
                 }
 
@@ -326,15 +470,10 @@ Item {
                         font.bold: true
                         color: Theme.colorTextDim
                     }
-                    HTextArea {
+                    SubmitTextArea {
                         id: answerArea
                         Layout.fillWidth: true
                         placeholderText: qsTr("Write the answer…")
-                        wrapMode: TextEdit.Wrap
-                        activeFocusOnTab: true
-                        color: Theme.colorText
-                        placeholderTextColor: Theme.colorTextDim
-                        selectByMouse: true
                     }
                     HButton {
                         text: qsTr("Answer & unblock")
@@ -348,13 +487,14 @@ Item {
                 }
 
                 // ── comments (author/body rows, mobile DiscussionTab) ──
-                HGroupBox {
+                DetailSection {
                     title: qsTr("Comments")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
                     ColumnLayout {
                         width: parent.width
+                        height: implicitHeight
                         spacing: Theme.spaceXs
 
                         Label {
@@ -381,24 +521,18 @@ Item {
                                     font.bold: true
                                     color: Theme.colorText
                                 }
-                                Label {
+                                SelectableText {
                                     Layout.fillWidth: true
                                     text: kanban.detailCommentBodies[commentRow.index]
-                                    wrapMode: Text.Wrap
                                     color: Theme.colorTextDim
                                 }
                             }
                         }
 
-                        HTextArea {
+                        SubmitTextArea {
                             id: commentArea
                             Layout.fillWidth: true
                             placeholderText: qsTr("Write a comment…")
-                            wrapMode: TextEdit.Wrap
-                            activeFocusOnTab: true
-                            color: Theme.colorText
-                            placeholderTextColor: Theme.colorTextDim
-                            selectByMouse: true
                         }
                         HButton {
                             text: qsTr("Comment")
@@ -414,13 +548,14 @@ Item {
                 }
 
                 // ── activity timeline (the KanbanEventFormatter rows) ──
-                HGroupBox {
+                DetailSection {
                     title: qsTr("Activity")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
                     ColumnLayout {
                         width: parent.width
+                        height: implicitHeight
                         spacing: Theme.spaceXs
 
                         Repeater {
@@ -434,15 +569,15 @@ Item {
                                 width: parent ? parent.width : 0
                                 spacing: 0
 
-                                Label {
+                                SelectableText {
+                                    Layout.fillWidth: true
                                     text: kanban.detailEventLabels[eventRow.index]
                                     font.pixelSize: Theme.fontSmall
-                                    color: Theme.colorText
                                 }
-                                Label {
+                                SelectableText {
                                     visible: kanban.detailEventDetails[eventRow.index].length > 0
+                                    Layout.fillWidth: true
                                     text: kanban.detailEventDetails[eventRow.index]
-                                    wrapMode: Text.Wrap
                                     font.pixelSize: Theme.fontSmall
                                     color: Theme.colorTextDim
                                 }
@@ -489,7 +624,7 @@ Item {
                         border.width: 1
                         border.color: Theme.colorBorder
 
-                        Label {
+                        SelectableText {
                             id: logTail
                             x: Theme.spaceSm
                             y: Theme.spaceSm
@@ -497,10 +632,8 @@ Item {
                             text: kanban.detailLog.length > 0
                                       ? kanban.detailLog
                                       : qsTr("No worker log for this task.")
-                            wrapMode: Text.Wrap
                             font.pixelSize: Theme.fontSmall
                             font.family: Theme.fontMonoFamily
-                            color: Theme.colorText
                         }
                     }
                 }
@@ -612,19 +745,14 @@ Item {
                     font.pixelSize: Theme.fontSmall
                     color: Theme.colorTextDim
                 }
-                HTextArea {
+                SubmitTextArea {
                     id: summaryArea
                     Layout.fillWidth: true
                     placeholderText: qsTr("Completion summary")
-                    wrapMode: TextEdit.Wrap
-                    activeFocusOnTab: true
-                    color: Theme.colorText
-                    placeholderTextColor: Theme.colorTextDim
-                    selectByMouse: true
                 }
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("Stored as the task result.")
+                    text: qsTr("Stored as the task result. Ctrl+Enter completes.")
                     font.pixelSize: Theme.fontSmall
                     color: Theme.colorTextDim
                 }

@@ -5184,3 +5184,38 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
   relaunch with saved profiles present (`ConnectScreen.qml` LoadingState visible
   while `profilesLoaded` is false; `connect.rs` `reload` → `ensure_store`). Not
   traced further; the card's GUI profile-switch leg could not be driven through it.
+
+## Kanban keyboard + polish (QoL Q3 — as-built, 2026-10-20)
+
+- Cards fit their column: the per-column card list width is the column's own
+  width (`KanbanScreen.qml` `colCardsFlick.width`), not the board viewport. Card
+  titles wrap to 2 lines, summaries to 3 (elided). Open columns grow to fill
+  the viewport, never narrower than 260 px; the rest scrolls horizontally.
+- Surfaces are not drag-scrollable: board columns, card lists and the detail
+  page set `interactive: false`, so a drag over text only selects it. The wheel
+  scrolls (`KanbanWheelScroll.qml`), Shift+wheel maps to the horizontal axis,
+  and the scrollbars drag. Detail text is `SelectableText` (read-only TextEdit,
+  `activeFocusOnPress: false` so a click does not steal board shortcuts).
+- Keys: all 20 kanban bindings are `shortcuts.rs` entries scoped to
+  `Screen("kanban")` (palette lists them there). Plain letters are text combos
+  and only reach the registry when no text field has focus (a focused
+  TextEdit/TextField accepts printable keys first). Ctrl+Enter is the one
+  binding a text field must forward: `SubmitTextArea` passes it to
+  `shell.handleKey`, so the registry, not a QML binding, decides `kanban.submit`.
+- Dispatch: the registry resolves a key to `ActionId::Kanban*`; `execute_action`
+  emits `Effect::Kanban(name)`; the shell signal `kanbanCommandRequested(name)`
+  reaches the kanban page's `command(name)`. Board commands run while the board
+  is the top of the stack; detail commands go to `KanbanTaskDetail.command`.
+- Selection model: `kanban_nav.rs` (pure, unit-tested) owns the cursor as
+  (column, row). Every column is a stop, including collapsed and empty ones, so
+  `c` can expand a column the cursor sits on (flat index -1 = column ring, no
+  card ring). The bridge publishes `selectedFlat` / `selectedCol`; a snapshot
+  re-clamps the cursor. Mouse picks use `selectCard(flat)`.
+- Mnemonics on a task: u Unblock, b Block (confirms), d Complete (summary),
+  x Archive (confirms), t Triage, p Ready, a focus the answer field (blocked
+  tasks only). Esc closes an open scrim first, then pops the detail.
+- Source for the action set: `kanban.rs` `KanbanTaskAction` and the gate table
+  (`detailActionLabels`); the page only forwards a label, the engine re-gates.
+- Screenshot hook: `--screenshot kanban out.png --open-task <id>` opens that
+  task's drill-in before the capture (Screenshot.qml; the Rust parser ignores
+  the extra argv).

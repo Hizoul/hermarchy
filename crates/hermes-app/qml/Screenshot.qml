@@ -130,6 +130,10 @@ Window {
     readonly property string targetScreen: demo ? shell.currentScreen
                                                 : argAfter("--screenshot", 1)
     readonly property string outPath: argAfter("--screenshot", 2)
+    // Card Q3: `--open-task <id>` (kanban only) opens that task's drill-in
+    // detail before the capture, for the detail-open screenshot.
+    readonly property string openTask: argAfter("--open-task", 1)
+    property bool taskOpened: false
     property string loadedScreen: ""
 
     property bool captured: false
@@ -167,7 +171,13 @@ Window {
             return cron.refreshSeq >= 1 && cron.rowIds.length > 0
         case "kanban":
             lastState = "kanban boards=" + kanban.boardIds.length + " refreshSeq=" + kanban.refreshSeq
-            return kanban.boardIds.length === 2 && kanban.refreshSeq >= 1
+            if (!(kanban.boardIds.length === 2 && kanban.refreshSeq >= 1))
+                return false
+            if (root.openTask.length === 0)
+                return true
+            lastState = "kanban detail " + kanban.detailTitle + " busy=" + kanban.detailBusy
+            return pageLoader.item !== null && pageLoader.item.drillDepth === 2
+                   && kanban.detailTitle.length > 0 && !kanban.detailBusy
         case "settings":
             lastState = "settings categories=" + config.categories.length
             return config.categories.length > 0
@@ -340,6 +350,14 @@ Window {
             if (root.captured)
                 return
             if (!root.pageReady()) {
+                // Card Q3: open the requested task once the board is up.
+                if (root.targetScreen === "kanban" && root.openTask.length > 0
+                        && !root.taskOpened && pageLoader.item !== null
+                        && pageLoader.item.drillDepth === 1
+                        && kanban.boardIds.length === 2 && kanban.refreshSeq >= 1) {
+                    root.taskOpened = true
+                    pageLoader.item.openTaskDetail(root.openTask)
+                }
                 root.readySince = -1
                 return
             }
