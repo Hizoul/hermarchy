@@ -5243,3 +5243,13 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 - Screenshot hook: `--screenshot kanban out.png --open-task <id>` opens that
   task's drill-in before the capture (Screenshot.qml; the Rust parser ignores
   the extra argv).
+
+## Chat transcript view (card Q5)
+
+- Rows are `ChatRow.qml` (one delegate, Loader per role) inside `ChatTranscript.qml`, shared by `ChatScreen` and `ChatSmoke`. The Flickable is `interactive: false`: a mouse drag selects text (read-only TextEdit, selectByMouse); scrolling is wheel (`KanbanWheelScroll`), scrollbar and keys.
+- Stick-to-bottom: any upward `contentY` change that is not the auto-follow unsticks; reaching the end resticks. "Jump to latest" counts rows appended since unsticking.
+- Bridge row arrays added with Q5: `rowRaws` (store plain text, the copy source), `rowTimes` (epoch ms as string; QML formats HH:MM), `rowReasonings` (agent reasoning for the "Thinking…" expander). Tool rows carry the pretty-printed payload in `rowRaws` (the expanded detail).
+- Links: TextEdit has no linkColor and Qt paints anchors in its built-in blue. `ChatRow.linked()` adds the theme `colorLink` inline on each `<a href>` at render time.
+- QML gotcha: `ChatTranscript { chat: chat }` self-resolves to the new object's own required `chat` property (null). ChatScreen routes the bridge through `readonly property var bridge`.
+- Registry (chat scope): PgUp/PgDn (also from an empty composer), Ctrl+Home/End, Ctrl+Shift+C map to `chat.*` actions; the shell emits `chatCommandRequested(command)`; ChatScreen forwards it to the transcript.
+- Q0 chatsmoke stall (root cause): step 2 required `chat.turning` at the moment the steered user row was pumped. The fixture turn finishes ~60 ms after the steer, so a snapshot carrying the steered row could arrive after the turn ended, and the step waited until the watchdog. The steer is now checked against the `turning` state captured at send time.
