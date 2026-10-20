@@ -418,7 +418,7 @@ ApplicationWindow {
             return
         }
         case 22: {
-            if (cron.editorOpen || cron.rowIndexNamed("Nowcast v2") === -1)
+            if (cron.editorOpen || root.rowIndexNamed("Nowcast v2") === -1)
                 return
             var put = JSON.parse(cron.debugSaveWire)
             if (put.updates === undefined)
@@ -471,17 +471,24 @@ ApplicationWindow {
     }
 
     function finish() {
+        // Stop both drivers first: a late tick must not re-enter finish().
+        driver.running = false
+        watchdog.running = false
         var lines = report.join("\n")
         lines += "\n" + report.length + " cron smoke checks, " + failures + " failed"
         cron.finishCronsmoke(failures > 0, lines)
     }
 
     // QML watchdog (the Rust-side one in main.rs covers a broken page load).
+    // A timeout is a failed check: the gate must never read green when the
+    // smoke did not run to its last step.
     Timer {
+        id: watchdog
         interval: 20000
         running: true
         onTriggered: {
-            root.report.push("FAIL watchdog timeout — the cron smoke never finished (step " + root.step + ")")
+            root.check(false, "the cron smoke never reached its last step (watchdog timeout)",
+                       "stalled at step " + root.step)
             root.finish()
         }
     }
