@@ -1058,6 +1058,21 @@ specifically `bin/omarchy-theme-color`, `bin/omarchy-theme-current`,
   state), so "applies the host palette on a desktop" remains verified only
   at the adapter/resolver level until this binary runs on an Omarchy box.
 
+- **Q1 look tokens (card t_500e422f, 2026-10-20).** Flat shape, monospace UI font, full colors.toml tier set, light-theme contrast. Reference fixtures: docs/omarchy-owner/ (owner's colors.toml + shell.toml, commit 8cbfb65). One bullet per token:
+  - `background ← background`; `surface ← lighter_background`; `surface_hover ← selection`; `surface_selected ← selection` (unchanged from T10).
+  - `surface_alt ← darker_background` (fallback `dark_background`, then `background`).
+  - `border ← muted` if muted reaches 3:1 contrast on `background` (WCAG 1.4.11), else `dark_foreground`. Owner light: muted #9e9e9e is ~2.6:1 on #fafafa, so border = #757575.
+  - `text ← foreground`; `text_dim ← dark_foreground` (was `muted`; dark_foreground is the readable dim tier; fallback color8, then foreground).
+  - `accent ← accent`; `link ← accent`; `text_on_accent ← background`.
+  - `selection ← selection`, alpha = shell.toml `[controls] selection-fill-alpha` (default 0.35).
+  - Not consumed in Q1: `dark_background` (only as the surface_alt fallback), `bright_foreground`, `light_foreground` (reserved for Q2 placeholder text), ANSI-named tiers.
+  - Control chrome from shell.toml `[controls]` (defaults = owner's shell.toml values): `colorControlFill` ← normal-color @ normal-fill-alpha; `colorControlBorder` ← normal-border @ normal-border-alpha; `colorControlHoverFill` ← normal-color @ hover-cursor-fill-alpha; `colorControlHoverBorder` ← hover-cursor-border @ hover-cursor-border-alpha; `colorControlFocusBorder` ← focus-border @ focus-border-alpha; `colorControlSelectedFill` ← normal-color @ selected-fill-alpha; `colorControlPressedFill` ← normal-color @ pressed-fill-alpha. Hover and selected fills share the normal fill color (per-state color keys are not read in Q1).
+  - `borderWidth` ← `[controls] normal-border-width` (first scalar of a list), default 1.
+  - Focus rule (deviation for keyboard-first use): if the focus border color equals the hover border color and its alpha is under 0.6 (Omarchy's default: focus identical to hover at 0.25), the focus ring is the accent at full alpha, 1px. Explicit focus colors/alphas at 0.6 or above are kept.
+  - `radiusSm` = `radiusMd` = 0 always (Hyprland rounding is not read). `fontFamily` = `monospace` (fontconfig alias; `fontMonoFamily` unchanged). Font size tokens are unchanged: shell.toml `[font] base-size` is NOT applied in Q1 (card rule "keep existing font size tokens"; open question for the owner).
+  - Not parsed in Q1 (deferred): `[spacing]`, `[menu]`, `[popups]`, `[tooltip]`, `[launcher]`, `[notifications]`, `[polkit]`, `[lock]`, `[image-picker]`. shell.toml is watched by the same mtime/size poll as colors.toml.
+  - Missing or unparseable shell.toml = flat defaults. Missing or unusable colors.toml = DEFAULT preset (unchanged rule).
+
 ## Chat streaming UI + persistence (card T8 — decisions before code)
 
 Traced mobile sources (read-only): `ui/chat/ChatWsEventReducer.kt`
