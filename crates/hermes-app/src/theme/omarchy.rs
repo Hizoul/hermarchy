@@ -22,7 +22,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 
-use super::{Mode, ModePalette, Palette, SchemeColors, col, default_preset, veiled};
+use super::{
+    ControlSpec, Mode, ModePalette, Palette, SchemeColors, col, control_tokens,
+    default_control_spec, default_preset, rgba, veiled,
+};
 
 /// A resolved Omarchy theme: display name, resolved mode, mapped palette.
 pub(crate) struct OmarchyTheme {
@@ -53,10 +56,12 @@ pub(crate) fn load(dir: &Path) -> Option<OmarchyTheme> {
     let palette = resolve_palette(&mut colors, dir)?;
     let mode = resolve_mode(&colors, dir);
     let name = theme_name(dir);
+    // shell.toml is optional and never fatal: missing or unreadable = flat defaults.
+    let shell = parse_shell(&fs::read_to_string(dir.join("shell.toml")).unwrap_or_default());
     Some(OmarchyTheme {
         name,
         mode,
-        palette: map_tokens(&palette, mode),
+        palette: map_tokens(&palette, mode, &shell),
     })
 }
 
@@ -163,6 +168,14 @@ fn resolve_palette(colors: &mut HashMap<String, String>, _dir: &Path) -> Option<
         colors.insert(String::from("dark_foreground"), value.clone());
     }
     let muted = parse_hex3(chain(colors, &["muted", "color8", "dark_foreground"])?.as_str())?;
+    let darker_background = parse_hex3(
+        chain(
+            colors,
+            &["darker_background", "dark_background", "background"],
+        )?
+        .as_str(),
+    )?;
+    let dark_foreground = parse_hex3(colors.get("dark_foreground")?)?;
     let selection = parse_hex3(
         chain(
             colors,
@@ -184,6 +197,8 @@ fn resolve_palette(colors: &mut HashMap<String, String>, _dir: &Path) -> Option<
         muted,
         selection,
         lighter_background,
+        darker_background,
+        dark_foreground,
     })
 }
 
@@ -220,21 +235,163 @@ fn resolve_mode(colors: &HashMap<String, String>, dir: &Path) -> Mode {
 /// Map a resolved Omarchy palette into desktop tokens — one upstream value
 /// per token, own semantic role, nothing invented. Status colors are NEVER
 /// from the scheme: the DEFAULT preset's semantic set for the resolved mode.
-fn map_tokens(p: &Palette, mode: Mode) -> ModePalette {
+/// Q1 tier map (docs/protocol-notes.md omarchy-theme section) covers the full
+/// colors.toml tier set; the control chrome comes from shell.toml `[controls]`.
+fn map_tokens(p: &Palette, mode: Mode, shell: &Shell) -> ModePalette {
+    let spec = control_spec(shell, p);
+    // A border must stay visible on the background (WCAG 1.4.11: 3:1). Muted
+    // is too faint on light surfaces (#9e9e9e on #fafafa ≈ 2.6:1), so the
+    // border falls back to dark_foreground whenever muted misses 3:1.
+    let border = if contrast(p.muted, p.background) >= 3.0 {
+        p.muted
+    } else {
+        p.dark_foreground
+    };
     ModePalette {
         scheme: SchemeColors {
             background: col(p.background),
             surface: col(p.lighter_background),
             surface_hover: col(p.selection),
             surface_selected: col(p.selection),
-            border: col(p.muted),
+            surface_alt: col(p.darker_background),
+            border: col(border),
             text: col(p.foreground),
-            text_dim: col(p.muted),
+            text_dim: col(p.dark_foreground),
             accent: col(p.accent),
             scrim: veiled(p.background),
+            selection: rgba(p.selection, spec.selection_fill_alpha),
+            text_on_accent: col(p.background),
+            link: col(p.accent),
         },
         status: default_preset().palette(mode).status.clone(),
+        controls: control_tokens(&spec, p.accent),
     }
+}
+
+/// shell.toml, parsed: section → key → value (quotes stripped, comments dropped).
+type Shell = HashMap<String, HashMap<String, String>>;
+
+/// Tolerant shell.toml reader: `[section]` headers, `key = value` lines. A
+/// quoted value takes the span between its quotes; a bare value loses any
+/// trailing ` # comment`. Anything unparseable is skipped (defaults apply).
+fn parse_shell(text: &str) -> Shell {
+    let mut shell = Shell::new();
+    let mut section = String::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name.trim().to_string();
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let value = value.trim();
+        let value = if let Some(quoted) = value.strip_prefix('"') {
+            match quoted.find('"') {
+                Some(end) => quoted[..end].to_string(),
+                None => continue,
+            }
+        } else {
+            value.split(" #").next().unwrap_or(value).trim().to_string()
+        };
+        shell
+            .entry(section.clone())
+            .or_default()
+            .insert(key.trim().to_string(), value);
+    }
+    shell
+}
+
+fn section_value<'a>(shell: &'a Shell, section: &str, key: &str) -> Option<&'a str> {
+    shell.get(section)?.get(key).map(String::as_str)
+}
+
+/// First hex color of a value (a Hyprland gradient counts as its first color).
+fn first_hex(value: &str) -> Option<(u8, u8, u8)> {
+    value.split_whitespace().find_map(parse_hex3)
+}
+
+/// First CSS-style scalar of a value (`"2 1"` → 2).
+fn first_number(value: &str) -> Option<f32> {
+    value.split_whitespace().next()?.parse().ok()
+}
+
+/// Control chrome spec: the flat defaults overridden by shell.toml `[controls]`.
+fn control_spec(shell: &Shell, p: &Palette) -> ControlSpec {
+    let mut spec = default_control_spec(p.foreground);
+    let controls = |key: &str| section_value(shell, "controls", key);
+    let hex = |key: &str| controls(key).and_then(first_hex);
+    let alpha = |key: &str| {
+        controls(key)
+            .and_then(first_number)
+            .map(|a| a.clamp(0.0, 1.0))
+    };
+    if let Some(c) = hex("normal-color") {
+        spec.fill = c;
+    }
+    if let Some(c) = hex("normal-border") {
+        spec.border = c;
+    }
+    if let Some(c) = hex("hover-cursor-border") {
+        spec.hover_border = c;
+    }
+    if let Some(c) = hex("focus-border") {
+        spec.focus_border = c;
+    }
+    if let Some(w) = controls("normal-border-width").and_then(first_number) {
+        spec.border_width = w.round().max(0.0) as i32;
+    }
+    if let Some(a) = alpha("normal-fill-alpha") {
+        spec.fill_alpha = a;
+    }
+    if let Some(a) = alpha("normal-border-alpha") {
+        spec.border_alpha = a;
+    }
+    if let Some(a) = alpha("hover-cursor-fill-alpha") {
+        spec.hover_fill_alpha = a;
+    }
+    if let Some(a) = alpha("hover-cursor-border-alpha") {
+        spec.hover_border_alpha = a;
+    }
+    if let Some(a) = alpha("focus-border-alpha") {
+        spec.focus_border_alpha = a;
+    }
+    if let Some(a) = alpha("selected-fill-alpha") {
+        spec.selected_fill_alpha = a;
+    }
+    if let Some(a) = alpha("pressed-fill-alpha") {
+        spec.pressed_fill_alpha = a;
+    }
+    if let Some(a) = alpha("selection-fill-alpha") {
+        spec.selection_fill_alpha = a;
+    }
+    spec
+}
+
+/// WCAG relative luminance of an sRGB triple.
+fn luminance(c: (u8, u8, u8)) -> f32 {
+    let lin = |v: u8| {
+        let s = f32::from(v) / 255.0;
+        if s <= 0.03928 {
+            s / 12.92
+        } else {
+            ((s + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+}
+
+/// WCAG contrast ratio, 1.0 (none) to 21.0 (black on white).
+fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Parse `#RRGGBB` / `#RRGGBBAA` (case-insensitive); anything else → `None`
@@ -343,6 +500,11 @@ pub(crate) const SCREENSHOT_FIXTURE_LIGHT: &str = concat!(
 mod tests {
     use super::*;
 
+    /// Owner's real Omarchy 4.0.6 light theme state (docs/omarchy-owner/,
+    /// commit 8cbfb65): the reference values for the Q1 mapping tests.
+    const OWNER_COLORS: &str = include_str!("../../../../docs/omarchy-owner/colors.toml");
+    const OWNER_SHELL: &str = include_str!("../../../../docs/omarchy-owner/shell.toml");
+
     fn write_state(
         name: &str,
         toml: &str,
@@ -388,9 +550,13 @@ mod tests {
         assert_eq!(hex(&s.surface), "#313244", "surface = lighter_background");
         assert_eq!(hex(&s.surface_hover), "#45475a", "hover = selection");
         assert_eq!(hex(&s.surface_selected), "#45475a");
-        assert_eq!(hex(&s.border), "#585b70", "border = muted");
+        assert_eq!(
+            hex(&s.border),
+            "#6c7086",
+            "muted #585b70 is 2.5:1 on #1e1e2e (under 3:1) → dark_foreground"
+        );
         assert_eq!(hex(&s.text), "#cdd6f4");
-        assert_eq!(hex(&s.text_dim), "#585b70", "dim = muted");
+        assert_eq!(hex(&s.text_dim), "#6c7086", "dim = dark_foreground tier");
         assert_eq!(hex(&s.accent), "#89b4fa");
         assert_eq!(hex(&s.scrim), "#1e1e2e", "scrim = background + veil alpha");
     }
@@ -432,8 +598,12 @@ mod tests {
         let s = &theme.palette.scheme;
         assert_eq!(hex(&s.background), "#eff1f5");
         assert_eq!(hex(&s.surface), "#dce0e8");
-        assert_eq!(hex(&s.border), "#acb0be", "muted explicitly defined");
-        assert_eq!(hex(&s.text_dim), "#acb0be");
+        assert_eq!(
+            hex(&s.border),
+            "#9ca0b0",
+            "muted #acb0be misses 3:1 → dark_fg"
+        );
+        assert_eq!(hex(&s.text_dim), "#9ca0b0", "dim = dark_foreground tier");
         assert_eq!(hex(&s.accent), "#1e66f5");
         // Light mode keeps the LIGHT slate status set (semantic pairs hold).
         assert_eq!(
@@ -557,5 +727,116 @@ mod tests {
         assert_eq!(parse_hex(""), None);
         assert_eq!(parse_hex("#"), None);
         assert_eq!(parse_hex("#zzzzzz"), None);
+    }
+
+    /// Owner light fixtures (docs/omarchy-owner/, commit 8cbfb65) map onto the
+    /// flat light tokens: full tier set, readable text, visible border, a
+    /// keyboard focus ring that is never as faint as hover.
+    #[test]
+    fn owner_light_theme_maps_to_flat_tokens() {
+        let dir = write_state("owner-light", OWNER_COLORS, Some("owner-light"), false);
+        fs::write(dir.join("shell.toml"), OWNER_SHELL).expect("owner shell.toml");
+        let theme = load(&dir).expect("owner light resolves");
+        assert!(matches!(theme.mode, Mode::Light));
+        let s = &theme.palette.scheme;
+        assert_eq!(hex(&s.background), "#fafafa");
+        assert_eq!(hex(&s.surface), "#f5f5f5", "lighter tier");
+        assert_eq!(hex(&s.surface_alt), "#dedede", "darker tier");
+        assert_eq!(hex(&s.surface_hover), "#d0d0d0", "selection tier");
+        assert_eq!(hex(&s.text), "#212121");
+        assert_eq!(hex(&s.text_dim), "#757575", "dark_foreground tier");
+        assert_eq!(hex(&s.accent), "#3264eb");
+        assert_eq!(hex(&s.link), "#3264eb");
+        assert_eq!(hex(&s.text_on_accent), "#fafafa");
+        assert_eq!(
+            hex(&s.border),
+            "#757575",
+            "muted #9e9e9e is ~2.6:1 on #fafafa"
+        );
+        assert!(
+            contrast(
+                parse_hex3("#212121").unwrap(),
+                parse_hex3("#fafafa").unwrap()
+            ) >= 4.5,
+            "body text contrast"
+        );
+        assert!(
+            contrast(
+                parse_hex3("#757575").unwrap(),
+                parse_hex3("#fafafa").unwrap()
+            ) >= 3.0,
+            "border visible on #fafafa"
+        );
+        assert!(
+            (s.selection.alpha_f() - 0.35).abs() < 1e-2,
+            "selection alpha"
+        );
+
+        let c = &theme.palette.controls;
+        assert_eq!(c.border_width, 1);
+        assert_eq!(hex(&c.fill), "#212121");
+        assert!((c.fill.alpha_f() - 0.04).abs() < 1e-2);
+        assert_eq!(hex(&c.focus_border), "#3264eb", "focus ring = accent");
+        assert!(
+            (c.focus_border.alpha_f() - 1.0).abs() < 1e-3,
+            "focus ring at full alpha"
+        );
+        assert!((c.hover_fill.alpha_f() - 0.08).abs() < 1e-2);
+    }
+
+    /// shell.toml keys override the flat defaults; the rest stay default.
+    #[test]
+    fn shell_toml_overrides_controls() {
+        let shell = concat!(
+            "[controls]\n",
+            "normal-border-width = \"2 1\"\n",
+            "normal-fill-alpha = 0.10 # override\n",
+            "focus-border = \"#3264eb\"\n",
+            "focus-border-alpha = 0.9\n",
+            "[font]\n",
+            "base-size = 12\n",
+        );
+        let dir = write_state("shell-override", SELFTEST_FIXTURE, None, false);
+        fs::write(dir.join("shell.toml"), shell).expect("shell fixture");
+        let theme = load(&dir).expect("resolves");
+        let c = &theme.palette.controls;
+        assert_eq!(c.border_width, 2, "list form takes the first scalar");
+        assert!(
+            (c.fill.alpha_f() - 0.10).abs() < 1e-2,
+            "inline comment ignored"
+        );
+        assert_eq!(hex(&c.focus_border), "#3264eb", "explicit focus color");
+        assert!(
+            (c.focus_border.alpha_f() - 0.9).abs() < 1e-2,
+            "alpha ≥ 0.6 keeps the explicit ring"
+        );
+        assert!(
+            (c.hover_fill.alpha_f() - 0.08).abs() < 1e-2,
+            "missing key falls back"
+        );
+    }
+
+    /// Missing or broken shell.toml = flat defaults, never a failed load.
+    #[test]
+    fn missing_shell_toml_uses_flat_defaults() {
+        let dir = write_state("no-shell", SELFTEST_FIXTURE, None, false);
+        let theme = load(&dir).expect("resolves without shell.toml");
+        let c = &theme.palette.controls;
+        assert_eq!(c.border_width, 1);
+        // Default focus = hover border (same color, alpha 0.25) → accent ring.
+        assert_eq!(hex(&c.focus_border), "#89b4fa");
+        fs::write(dir.join("shell.toml"), "[controls\n garbage = = =\n").expect("broken shell");
+        let broken = load(&dir).expect("broken shell.toml still resolves");
+        assert_eq!(broken.palette.controls.border_width, 1);
+    }
+
+    /// The screenshot fixture is the owner's light palette: every key it
+    /// carries must equal the owner's colors.toml.
+    #[test]
+    fn screenshot_fixture_matches_owner_colors() {
+        let owner = parse(OWNER_COLORS);
+        for (key, value) in parse(SCREENSHOT_FIXTURE_LIGHT) {
+            assert_eq!(owner.get(&key), Some(&value), "fixture key {key}");
+        }
     }
 }

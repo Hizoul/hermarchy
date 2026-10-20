@@ -38,8 +38,13 @@ pub const SPACE_SM: i32 = 6;
 pub const SPACE_MD: i32 = 12;
 pub const SPACE_LG: i32 = 18;
 
-pub const RADIUS_SM: i32 = 8;
-pub const RADIUS_MD: i32 = 12;
+// Flat shape (Q1, Omarchy look): square corners on every surface.
+pub const RADIUS_SM: i32 = 0;
+pub const RADIUS_MD: i32 = 0;
+
+/// Default border width in px (Q1 flat shape). An Omarchy
+/// `[controls] normal-border-width` in shell.toml overrides it.
+pub const BORDER_WIDTH: i32 = 1;
 
 pub const FONT_SMALL: i32 = 12;
 pub const FONT_DEFAULT: i32 = 14;
@@ -49,6 +54,10 @@ pub const FONT_HEADING: i32 = 20;
 /// the inspection logs render `FontFamily.Monospace`). A fontconfig alias —
 /// resolved per host at render time, so no concrete face is hard-pinned.
 pub const FONT_MONO_FAMILY: &str = "monospace";
+
+/// UI font family token (Q1): the same fontconfig alias, so the whole app
+/// follows the user's Omarchy font (`omarchy-font-set` rewrites the alias).
+pub const FONT_FAMILY: &str = "monospace";
 
 /// The modal-scrim veil alpha baked into every preset's scrim token (T6's
 /// scrim behaviour carried over; the color behind is per-preset now).
@@ -74,6 +83,14 @@ pub(crate) struct SchemeColors {
     pub text_dim: QColor,
     pub accent: QColor,
     pub scrim: QColor,
+    /// Q1: darker tier (Omarchy `darker_background`) for recessed surfaces.
+    pub surface_alt: QColor,
+    /// Q1: text selection highlight (alpha baked in).
+    pub selection: QColor,
+    /// Q1: text drawn on top of the accent fill.
+    pub text_on_accent: QColor,
+    /// Q1: hyperlink color (the accent).
+    pub link: QColor,
 }
 
 /// Port of mobile `HermesStatusColors` (semantic model, `on*` on fills).
@@ -99,6 +116,94 @@ pub(crate) struct StatusColors {
 pub(crate) struct ModePalette {
     pub scheme: SchemeColors,
     pub status: StatusColors,
+    pub controls: ControlTokens,
+}
+
+/// Control chrome tokens (Q1). Alpha is baked into each QColor; Q2 applies
+/// them to every control. `border_width` is the app-wide px width.
+#[derive(Clone)]
+pub(crate) struct ControlTokens {
+    pub fill: QColor,
+    pub border: QColor,
+    pub hover_fill: QColor,
+    pub hover_border: QColor,
+    pub focus_border: QColor,
+    pub selected_fill: QColor,
+    pub pressed_fill: QColor,
+    pub border_width: i32,
+}
+
+/// Source values for [`ControlTokens`]: channel triples plus fractional
+/// alphas, as Omarchy's shell.toml `[controls]` section declares them.
+#[derive(Clone)]
+pub(crate) struct ControlSpec {
+    pub fill: (u8, u8, u8),
+    pub fill_alpha: f32,
+    pub border: (u8, u8, u8),
+    pub border_alpha: f32,
+    pub border_width: i32,
+    pub hover_fill_alpha: f32,
+    pub hover_border: (u8, u8, u8),
+    pub hover_border_alpha: f32,
+    pub focus_border: (u8, u8, u8),
+    pub focus_border_alpha: f32,
+    pub selected_fill_alpha: f32,
+    pub pressed_fill_alpha: f32,
+    pub selection_fill_alpha: f32,
+}
+
+/// The flat control defaults, used by non-Omarchy hosts and for any key an
+/// Omarchy shell.toml omits. Values match the owner's generated Omarchy 4.0.6
+/// shell.toml (docs/omarchy-owner/shell.toml).
+pub(crate) fn default_control_spec(fg: (u8, u8, u8)) -> ControlSpec {
+    ControlSpec {
+        fill: fg,
+        fill_alpha: 0.04,
+        border: fg,
+        border_alpha: 0.4,
+        border_width: BORDER_WIDTH,
+        hover_fill_alpha: 0.08,
+        hover_border: fg,
+        hover_border_alpha: 0.25,
+        focus_border: fg,
+        focus_border_alpha: 0.25,
+        selected_fill_alpha: 0.18,
+        pressed_fill_alpha: 0.22,
+        selection_fill_alpha: 0.35,
+    }
+}
+
+/// Resolve a spec into tokens. Focus rule (Q1 decision): when the focus ring
+/// has the same color as the hover border and an alpha under 0.6 (Omarchy's
+/// default makes focus identical to hover), the ring is the accent at full
+/// alpha, so keyboard focus stays clearly visible.
+pub(crate) fn control_tokens(spec: &ControlSpec, accent: (u8, u8, u8)) -> ControlTokens {
+    let (focus, focus_alpha) =
+        if spec.focus_border == spec.hover_border && spec.focus_border_alpha < 0.6 {
+            (accent, 1.0)
+        } else {
+            (spec.focus_border, spec.focus_border_alpha)
+        };
+    ControlTokens {
+        fill: rgba(spec.fill, spec.fill_alpha),
+        border: rgba(spec.border, spec.border_alpha),
+        hover_fill: rgba(spec.fill, spec.hover_fill_alpha),
+        hover_border: rgba(spec.hover_border, spec.hover_border_alpha),
+        focus_border: rgba(focus, focus_alpha),
+        selected_fill: rgba(spec.fill, spec.selected_fill_alpha),
+        pressed_fill: rgba(spec.fill, spec.pressed_fill_alpha),
+        border_width: spec.border_width,
+    }
+}
+
+/// A channel triple at a fractional alpha (0 invisible … 1 opaque).
+pub(crate) fn rgba(c: (u8, u8, u8), alpha: f32) -> QColor {
+    QColor::from_rgba_f(
+        f32::from(c.0) / 255.0,
+        f32::from(c.1) / 255.0,
+        f32::from(c.2) / 255.0,
+        alpha,
+    )
 }
 
 /// The adapter's resolved Omarchy scheme (channel triples; `hex` forms).
@@ -109,6 +214,8 @@ pub(crate) struct Palette {
     pub muted: (u8, u8, u8),
     pub selection: (u8, u8, u8),
     pub lighter_background: (u8, u8, u8),
+    pub darker_background: (u8, u8, u8),
+    pub dark_foreground: (u8, u8, u8),
 }
 
 fn col(c: (u8, u8, u8)) -> QColor {
@@ -148,6 +255,10 @@ pub(crate) fn default_preset() -> ModePalettePair {
             text_dim: col((0xbe, 0xc8, 0xca)),         // onSurfaceVariant = SlateDarkFg3
             accent: col((0x80, 0xd5, 0xd2)),           // primary = SlateBrightTeal
             scrim: veiled((0x0f, 0x14, 0x16)),         // scheme scrim slot (bg0)
+            surface_alt: col((0x25, 0x2b, 0x2d)),      // surfaceContainerHigh (desktop tier)
+            selection: rgba((0x80, 0xd5, 0xd2), 0.35), // accent at the selection alpha
+            text_on_accent: col((0x0f, 0x14, 0x16)),   // bg0 on the bright teal
+            link: col((0x80, 0xd5, 0xd2)),             // accent
         },
         status: StatusColors {
             success: col((0x81, 0xd6, 0x92)),           // SlateBrightGreen
@@ -165,6 +276,10 @@ pub(crate) fn default_preset() -> ModePalettePair {
             on_info: col((0x0f, 0x14, 0x16)),
             neutral: col((0x9e, 0x9e, 0x9e)), // mobile StatusGrey default
         },
+        controls: control_tokens(
+            &default_control_spec((0xde, 0xe3, 0xe5)),
+            (0x80, 0xd5, 0xd2),
+        ),
     };
 
     // Light (Slate Light — "faded" muted accents for light-surface contrast).
@@ -179,6 +294,10 @@ pub(crate) fn default_preset() -> ModePalettePair {
             text_dim: col((0x3f, 0x48, 0x4a)),         // onSurfaceVariant = SlateLightFg3
             accent: col((0x00, 0x6a, 0x68)),           // primary = SlateFadedTeal
             scrim: veiled((0xf5, 0xfa, 0xfc)),         // scheme scrim slot (bg0)
+            surface_alt: col((0xe3, 0xe8, 0xea)),      // surfaceContainerHigh (desktop tier)
+            selection: rgba((0x00, 0x6a, 0x68), 0.35), // accent at the selection alpha
+            text_on_accent: col((0xf5, 0xfa, 0xfc)),   // bg0 on the faded teal
+            link: col((0x00, 0x6a, 0x68)),             // accent
         },
         status: StatusColors {
             success: col((0x12, 0x6d, 0x2b)),           // SlateFadedGreen
@@ -196,6 +315,10 @@ pub(crate) fn default_preset() -> ModePalettePair {
             on_info: col((0xf5, 0xfa, 0xfc)),
             neutral: col((0x9e, 0x9e, 0x9e)), // mobile StatusGrey default
         },
+        controls: control_tokens(
+            &default_control_spec((0x17, 0x1c, 0x1e)),
+            (0x00, 0x6a, 0x68),
+        ),
     };
 
     ModePalettePair { dark, light }
@@ -389,17 +512,31 @@ pub mod qobject {
         #[qproperty(QColor, color_info_container, cxx_name = "colorInfoContainer", READ, NOTIFY = palette_changed)]
         #[qproperty(QColor, color_on_info, cxx_name = "colorOnInfo", READ, NOTIFY = palette_changed)]
         #[qproperty(QColor, color_neutral, cxx_name = "colorNeutral", READ, NOTIFY = palette_changed)]
+        // ── Q1 look tokens (flat shell; Q2 applies them to every control) ──
+        #[qproperty(QColor, color_surface_alt, cxx_name = "colorSurfaceAlt", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_selection, cxx_name = "colorSelection", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_text_on_accent, cxx_name = "colorTextOnAccent", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_link, cxx_name = "colorLink", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_fill, cxx_name = "colorControlFill", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_border, cxx_name = "colorControlBorder", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_hover_fill, cxx_name = "colorControlHoverFill", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_hover_border, cxx_name = "colorControlHoverBorder", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_focus_border, cxx_name = "colorControlFocusBorder", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_selected_fill, cxx_name = "colorControlSelectedFill", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_control_pressed_fill, cxx_name = "colorControlPressedFill", READ, NOTIFY = palette_changed)]
         // ── numeric scale (CONSTANT — never change) ──
         #[qproperty(i32, font_small, cxx_name = "fontSmall", READ, CONSTANT)]
         #[qproperty(i32, font_default, cxx_name = "fontDefault", READ, CONSTANT)]
         #[qproperty(i32, font_heading, cxx_name = "fontHeading", READ, CONSTANT)]
         #[qproperty(QString, font_mono_family, cxx_name = "fontMonoFamily", READ, CONSTANT)]
+        #[qproperty(QString, font_family, cxx_name = "fontFamily", READ, CONSTANT)]
         #[qproperty(i32, space_xs, cxx_name = "spaceXs", READ, CONSTANT)]
         #[qproperty(i32, space_sm, cxx_name = "spaceSm", READ, CONSTANT)]
         #[qproperty(i32, space_md, cxx_name = "spaceMd", READ, CONSTANT)]
         #[qproperty(i32, space_lg, cxx_name = "spaceLg", READ, CONSTANT)]
         #[qproperty(i32, radius_sm, cxx_name = "radiusSm", READ, CONSTANT)]
         #[qproperty(i32, radius_md, cxx_name = "radiusMd", READ, CONSTANT)]
+        #[qproperty(i32, border_width, cxx_name = "borderWidth", READ, NOTIFY = palette_changed)]
         // ── resolution state (what is currently applied) ──
         #[qproperty(QString, theme_source, cxx_name = "themeSource", READ, NOTIFY = palette_changed)]
         #[qproperty(bool, is_dark, cxx_name = "isDark", READ, NOTIFY = palette_changed)]
@@ -463,13 +600,20 @@ struct WatchState {
     dir: PathBuf,
     colors: Option<Stamp>,
     name: Option<Stamp>,
+    shell: Option<Stamp>,
 }
 
 impl WatchState {
     fn fresh(dir: PathBuf) -> Self {
         let colors = Stamp::of(&dir.join("colors.toml"));
         let name = Stamp::of(&dir.parent().unwrap_or(&dir).join("theme.name"));
-        Self { dir, colors, name }
+        let shell = Stamp::of(&dir.join("shell.toml"));
+        Self {
+            dir,
+            colors,
+            name,
+            shell,
+        }
     }
 
     /// Re-stat both files; true when anything changed since last time
@@ -477,9 +621,11 @@ impl WatchState {
     fn refresh(&mut self) -> bool {
         let colors = Stamp::of(&self.dir.join("colors.toml"));
         let name = Stamp::of(&self.dir.parent().unwrap_or(&self.dir).join("theme.name"));
-        let changed = self.colors != colors || self.name != name;
+        let shell = Stamp::of(&self.dir.join("shell.toml"));
+        let changed = self.colors != colors || self.name != name || self.shell != shell;
         self.colors = colors;
         self.name = name;
+        self.shell = shell;
         changed
     }
 }
@@ -510,16 +656,29 @@ pub struct ThemeRust {
     color_info_container: QColor,
     color_on_info: QColor,
     color_neutral: QColor,
+    color_surface_alt: QColor,
+    color_selection: QColor,
+    color_text_on_accent: QColor,
+    color_link: QColor,
+    color_control_fill: QColor,
+    color_control_border: QColor,
+    color_control_hover_fill: QColor,
+    color_control_hover_border: QColor,
+    color_control_focus_border: QColor,
+    color_control_selected_fill: QColor,
+    color_control_pressed_fill: QColor,
     font_small: i32,
     font_default: i32,
     font_heading: i32,
     font_mono_family: QString,
+    font_family: QString,
     space_xs: i32,
     space_sm: i32,
     space_md: i32,
     space_lg: i32,
     radius_sm: i32,
     radius_md: i32,
+    border_width: i32,
     theme_source: QString,
     is_dark: bool,
     watch: WatchState,
@@ -538,6 +697,7 @@ impl ThemeRust {
     fn from_resolution(resolution: &Resolution) -> Self {
         let s = &resolution.palette.scheme;
         let status = &resolution.palette.status;
+        let c = &resolution.palette.controls;
         Self {
             color_background: s.background.clone(),
             color_surface: s.surface.clone(),
@@ -562,22 +722,36 @@ impl ThemeRust {
             color_info_container: status.info_container.clone(),
             color_on_info: status.on_info.clone(),
             color_neutral: status.neutral.clone(),
+            color_surface_alt: s.surface_alt.clone(),
+            color_selection: s.selection.clone(),
+            color_text_on_accent: s.text_on_accent.clone(),
+            color_link: s.link.clone(),
+            color_control_fill: c.fill.clone(),
+            color_control_border: c.border.clone(),
+            color_control_hover_fill: c.hover_fill.clone(),
+            color_control_hover_border: c.hover_border.clone(),
+            color_control_focus_border: c.focus_border.clone(),
+            color_control_selected_fill: c.selected_fill.clone(),
+            color_control_pressed_fill: c.pressed_fill.clone(),
             font_small: FONT_SMALL,
             font_default: FONT_DEFAULT,
             font_heading: FONT_HEADING,
             font_mono_family: QString::from(FONT_MONO_FAMILY),
+            font_family: QString::from(FONT_FAMILY),
             space_xs: SPACE_XS,
             space_sm: SPACE_SM,
             space_md: SPACE_MD,
             space_lg: SPACE_LG,
             radius_sm: RADIUS_SM,
             radius_md: RADIUS_MD,
+            border_width: c.border_width,
             theme_source: QString::from(resolution.source.as_str()),
             is_dark: resolution.is_dark,
             watch: WatchState {
                 dir: PathBuf::new(),
                 colors: None,
                 name: None,
+                shell: None,
             },
         }
     }
@@ -608,8 +782,20 @@ impl ThemeRust {
         self.color_info_container = next.color_info_container;
         self.color_on_info = next.color_on_info;
         self.color_neutral = next.color_neutral;
+        self.color_surface_alt = next.color_surface_alt;
+        self.color_selection = next.color_selection;
+        self.color_text_on_accent = next.color_text_on_accent;
+        self.color_link = next.color_link;
+        self.color_control_fill = next.color_control_fill;
+        self.color_control_border = next.color_control_border;
+        self.color_control_hover_fill = next.color_control_hover_fill;
+        self.color_control_hover_border = next.color_control_hover_border;
+        self.color_control_focus_border = next.color_control_focus_border;
+        self.color_control_selected_fill = next.color_control_selected_fill;
+        self.color_control_pressed_fill = next.color_control_pressed_fill;
         self.theme_source = next.theme_source;
         self.is_dark = next.is_dark;
+        self.border_width = next.border_width;
     }
 }
 
@@ -686,7 +872,12 @@ mod tests {
     #[test]
     fn design_scale_is_pinned() {
         assert_eq!((SPACE_XS, SPACE_SM, SPACE_MD, SPACE_LG), (2, 6, 12, 18));
-        assert_eq!((RADIUS_SM, RADIUS_MD), (8, 12));
+        assert_eq!((RADIUS_SM, RADIUS_MD), (0, 0), "flat shape: square corners");
+        assert_eq!(BORDER_WIDTH, 1, "flat shape: 1px borders");
+        assert_eq!(
+            FONT_FAMILY, "monospace",
+            "UI font follows the fontconfig alias"
+        );
         assert_eq!((FONT_SMALL, FONT_DEFAULT, FONT_HEADING), (12, 14, 20));
     }
 
@@ -796,6 +987,7 @@ mod tests {
             dir: dir.clone(),
             colors: None,
             name: None,
+            shell: None,
         };
 
         assert!(!watch.refresh(), "first refresh settles the cache");
