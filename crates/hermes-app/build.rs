@@ -39,6 +39,8 @@ fn main() {
                 // Card T6 shell:
                 "qml/NavRail.qml",
                 "qml/Palette.qml",
+                // Card Q6 session switcher (Ctrl+K):
+                "qml/SessionSwitcher.qml",
                 "qml/Selftest.qml",
                 // Card T8 chat:
                 "qml/ChatScreen.qml",

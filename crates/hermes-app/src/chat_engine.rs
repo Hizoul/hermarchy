@@ -1635,6 +1635,7 @@ impl EngineTask {
             vec![SessionEntry {
                 session_id: FX_STORED_ID.to_owned(),
                 title: "Fixture chat".to_owned(),
+                updated_at: core::now_ms(),
             }]
         } else if let Some(store) = self.store.clone() {
             let loaded = tokio::task::spawn_blocking(move || store.list_sessions()).await;
@@ -1644,6 +1645,7 @@ impl EngineTask {
                     .map(|record| SessionEntry {
                         session_id: record.session_id,
                         title: record.title,
+                        updated_at: record.updated_at,
                     })
                     .collect(),
                 Ok(Err(e)) => {
@@ -1717,6 +1719,7 @@ impl EngineTask {
         self.sessions = vec![SessionEntry {
             session_id: FX_STORED_ID.to_owned(),
             title: "Fixture chat".to_owned(),
+            updated_at: core::now_ms(),
         }];
         // E1.3: the canned process registry — the same rows the smoke +
         // unit tests assert against (deterministic; no sockets involved).

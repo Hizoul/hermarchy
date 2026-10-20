@@ -400,6 +400,8 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
 pub struct SessionEntry {
     pub session_id: String,
     pub title: String,
+    /// Last update of the session (epoch ms) — the switcher's relative time.
+    pub updated_at: i64,
 }
 
 // ── Processes panel (E1.3) ──────────────────────────────────────────────────

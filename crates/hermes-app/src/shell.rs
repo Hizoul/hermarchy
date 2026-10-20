@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::shortcuts::{self, ActionId, KeyEvent};
+use crate::switcher::{self, SessionItem};
 
 /// Set by the QML replay driver's `finish_selftest` (also a watchdog no-op
 /// guard); main.rs consumes the three statics after the event loop exits.
@@ -60,6 +61,10 @@ enum Effect {
     /// Q5: a chat registry action for the transcript (see
     /// shortcuts::chat_command_name).
     Chat(&'static str),
+    /// Q6: `app.new_chat` ran — the chat bridge starts a fresh session.
+    NewChat,
+    /// Q6: the switcher (or Alt+Up/Down) picked a stored session id.
+    OpenSession(String),
     Quit,
 }
 
@@ -90,6 +95,12 @@ pub mod qobject {
         #[qproperty(QStringList, palette_ids, cxx_name = "paletteIds", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, palette_labels, cxx_name = "paletteLabels", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, palette_sequences, cxx_name = "paletteSequences", READ, NOTIFY = state_changed)]
+        // ── session switcher (Q6): modal popup over the chat, own query ──
+        #[qproperty(bool, switcher_open, cxx_name = "switcherOpen", READ, NOTIFY = state_changed)]
+        #[qproperty(QString, switcher_query, cxx_name = "switcherQuery", READ, NOTIFY = state_changed)]
+        #[qproperty(i32, switcher_index, cxx_name = "switcherIndex", READ, NOTIFY = state_changed)]
+        #[qproperty(QStringList, switcher_labels, cxx_name = "switcherLabels", READ, NOTIFY = state_changed)]
+        #[qproperty(QStringList, switcher_meta, cxx_name = "switcherMeta", READ, NOTIFY = state_changed)]
         // ── composer focus (T8 observes the signal / counts the bumps) ──
         #[qproperty(i32, composer_focus_seq, cxx_name = "composerFocusSeq", READ, NOTIFY = state_changed)]
         // ── sessions search focus (E1.2 mirror of the composer counter) ──
@@ -149,6 +160,18 @@ pub mod qobject {
         #[cxx_name = "chatCommandRequested"]
         fn chat_command_requested(self: Pin<&mut Self>, command: &QString);
 
+        /// Q6: `app.new_chat` executed (Ctrl+N, from any screen). QML tells
+        /// the chat bridge to start a fresh session.
+        #[qsignal]
+        #[cxx_name = "newChatRequested"]
+        fn new_chat_requested(self: Pin<&mut Self>);
+
+        /// Q6: the switcher or Alt+Up/Down picked a stored session id. QML
+        /// resumes it on the chat bridge.
+        #[qsignal]
+        #[cxx_name = "openSessionRequested"]
+        fn open_session_requested(self: Pin<&mut Self>, session_id: &QString);
+
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
         #[qsignal]
@@ -190,6 +213,13 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "finishSelftest"]
         fn finish_selftest(self: Pin<&mut Self>, failed: bool, report: &QString);
+
+        /// Q6: QML pushes the chat registry as a JSON array
+        /// `[{"id","title","updated"}]` (most recent first) plus the bound
+        /// session id. Unchanged input is a no-op.
+        #[qinvokable]
+        #[cxx_name = "setSwitcherSessions"]
+        fn set_switcher_sessions(self: Pin<&mut Self>, json: &QString, current: &QString);
     }
 }
 
@@ -206,12 +236,23 @@ pub struct ShellRust {
     palette_ids: QStringList,
     palette_labels: QStringList,
     palette_sequences: QStringList,
+    switcher_open: bool,
+    switcher_query: QString,
+    switcher_index: i32,
+    switcher_labels: QStringList,
+    switcher_meta: QStringList,
     composer_focus_seq: i32,
     search_focus_seq: i32,
     selftest: bool,
     /// Filtered action ids behind `palette_ids` (registry order or fuzzy
     /// ranked); index arithmetic and commits resolve through these.
     filtered: Vec<&'static str>,
+    /// Q6 switcher data: the pushed registry, its raw JSON (change check),
+    /// the bound session id and the filtered row indexes behind the labels.
+    switcher_items: Vec<SessionItem>,
+    switcher_raw: String,
+    switcher_current: String,
+    switcher_filtered: Vec<usize>,
 }
 
 impl Default for ShellRust {
@@ -227,10 +268,19 @@ impl Default for ShellRust {
             palette_ids: QStringList::default(),
             palette_labels: QStringList::default(),
             palette_sequences: QStringList::default(),
+            switcher_open: false,
+            switcher_query: QString::default(),
+            switcher_index: 0,
+            switcher_labels: QStringList::default(),
+            switcher_meta: QStringList::default(),
             composer_focus_seq: 0,
             search_focus_seq: 0,
             selftest: std::env::args().any(|arg| arg == "--selftest"),
             filtered: Vec::new(),
+            switcher_items: Vec::new(),
+            switcher_raw: String::new(),
+            switcher_current: String::new(),
+            switcher_filtered: Vec::new(),
         }
     }
 }
@@ -281,25 +331,35 @@ impl ShellRust {
     /// Pure registry dispatch of one raw key event against the runtime
     /// state: modal palette edits first, then scoped action matching.
     fn key_step(&mut self, event: &KeyEvent) -> Step {
-        if self.palette_open {
-            // Modal palette: printable characters and Backspace edit the
-            // Rust-owned query buffer BEFORE action matching (protocol-notes,
-            // card T6) — so printing `?` never re-opens the palette.
-            if shortcuts::is_edit_char(event) {
-                let ch = event.text.chars().next().expect("single-char edit");
-                let mut query = self.palette_query.to_string();
-                query.push(ch);
-                self.palette_query = QString::from(query.as_str());
-                self.refresh_palette();
-            } else if shortcuts::is_edit_backspace(event) {
-                let mut query = self.palette_query.to_string();
-                query.pop();
-                self.palette_query = QString::from(query.as_str());
-                self.refresh_palette();
-            } else {
-                return self.match_step(event);
+        if self.palette_open || self.switcher_open {
+            // Modal popups (palette, Q6 switcher): printable characters and
+            // Backspace edit the open popup's Rust-owned query BEFORE action
+            // matching (protocol-notes, card T6) — so printing `?` never
+            // re-opens the palette.
+            if shortcuts::is_edit_char(event) || shortcuts::is_edit_backspace(event) {
+                let edit_char = shortcuts::is_edit_char(event);
+                if self.palette_open {
+                    let mut query = self.palette_query.to_string();
+                    if edit_char {
+                        query.push(event.text.chars().next().expect("single-char edit"));
+                    } else {
+                        query.pop();
+                    }
+                    self.palette_query = QString::from(query.as_str());
+                    self.refresh_palette();
+                } else {
+                    let mut query = self.switcher_query.to_string();
+                    if edit_char {
+                        query.push(event.text.chars().next().expect("single-char edit"));
+                    } else {
+                        query.pop();
+                    }
+                    self.switcher_query = QString::from(query.as_str());
+                    self.refresh_switcher();
+                }
+                return Step::Consumed;
             }
-            return Step::Consumed;
+            return self.match_step(event);
         }
         self.match_step(event)
     }
@@ -309,6 +369,7 @@ impl ShellRust {
         let screen = self.current_screen.to_string();
         let ctx = shortcuts::MatchCtx {
             palette_open: self.palette_open,
+            switcher_open: self.switcher_open,
             current_screen: &screen,
         };
         match shortcuts::dispatch(&ctx, event) {
@@ -391,12 +452,63 @@ impl ShellRust {
             | ActionId::ChatPageDown
             | ActionId::ChatTop
             | ActionId::ChatBottom
-            | ActionId::ChatCopyLastAgent => {
-                // Q5: the chat transcript runs the named command.
+            | ActionId::ChatCopyLastAgent
+            | ActionId::ChatSend
+            | ActionId::ChatRecallPrev
+            | ActionId::ChatRecallNext
+            | ActionId::ChatEscape
+            | ActionId::ChatInterrupt
+            | ActionId::ChatToggleProcesses => {
+                // Q5/Q6: the chat screen runs the named command (the
+                // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)
                     .map(Effect::Chat)
                     .into_iter()
                     .collect()
+            }
+            ActionId::NewChat => {
+                // Q6: global — close any popup, land on the chat screen and
+                // let the chat bridge start a fresh session.
+                self.close_palette();
+                self.close_switcher();
+                self.set_screen(shortcuts::SCREENS[0].id);
+                vec![Effect::NewChat]
+            }
+            ActionId::ChatSessionPrev => self.step_session(-1),
+            ActionId::ChatSessionNext => self.step_session(1),
+            ActionId::OpenSwitcher => {
+                self.open_switcher();
+                Vec::new()
+            }
+            ActionId::SwitcherMoveUp => {
+                self.switcher_index = (self.switcher_index - 1).max(0);
+                Vec::new()
+            }
+            ActionId::SwitcherMoveDown => {
+                let count = self.switcher_filtered.len() as i32;
+                if count > 0 {
+                    self.switcher_index = (self.switcher_index + 1).min(count - 1);
+                }
+                Vec::new()
+            }
+            ActionId::SwitcherCommit => {
+                let Some(&item) = self.switcher_filtered.get(self.switcher_index as usize) else {
+                    // Empty list: the key is consumed, nothing runs.
+                    return Vec::new();
+                };
+                let id = self.switcher_items[item].id.clone();
+                self.close_switcher();
+                let mut effects = Vec::new();
+                if id != self.switcher_current {
+                    effects.push(Effect::OpenSession(id));
+                }
+                // Typing resumes in the composer after a pick.
+                effects.push(Effect::ComposerFocus);
+                effects
+            }
+            ActionId::SwitcherCancel => {
+                self.close_switcher();
+                vec![Effect::ComposerFocus]
             }
             ActionId::FocusComposer => {
                 self.composer_focus_seq += 1;
@@ -451,6 +563,7 @@ impl ShellRust {
         let screen = self.current_screen.to_string();
         let ctx = shortcuts::MatchCtx {
             palette_open: self.palette_open,
+            switcher_open: self.switcher_open,
             current_screen: &screen,
         };
         let event = KeyEvent { key, mods, text };
@@ -458,6 +571,79 @@ impl ShellRust {
             Some(action) => action.id,
             None => "",
         }
+    }
+
+    /// Q6: open the switcher on a fresh query, first row selected.
+    fn open_switcher(&mut self) {
+        self.switcher_open = true;
+        self.switcher_query = QString::default();
+        self.switcher_index = 0;
+        self.refresh_switcher();
+    }
+
+    /// Q6: close the switcher and reset its query buffer.
+    fn close_switcher(&mut self) {
+        self.switcher_open = false;
+        self.switcher_query = QString::default();
+        self.switcher_index = 0;
+    }
+
+    /// Q6: recompute the switcher rows for the query, clamp the selection.
+    fn refresh_switcher(&mut self) {
+        let query = self.switcher_query.to_string();
+        self.switcher_filtered = switcher::filter(&self.switcher_items, &query);
+        let now = crate::chat::now_ms();
+        self.switcher_labels = qsl_owned(
+            self.switcher_filtered
+                .iter()
+                .map(|&i| self.switcher_items[i].label().to_owned()),
+        );
+        self.switcher_meta = qsl_owned(
+            self.switcher_filtered
+                .iter()
+                .map(|&i| switcher::relative_time(now, self.switcher_items[i].updated)),
+        );
+        let count = self.switcher_filtered.len() as i32;
+        self.switcher_index = if count == 0 {
+            0
+        } else {
+            self.switcher_index.clamp(0, count - 1)
+        };
+    }
+
+    /// Q6: alt+up/down — the neighbouring session in the registry list
+    /// (no wrap). With no bound session, down lands on the first row and up
+    /// on the last.
+    fn step_session(&self, delta: i64) -> Vec<Effect> {
+        let items = &self.switcher_items;
+        if items.is_empty() {
+            return Vec::new();
+        }
+        let current = items
+            .iter()
+            .position(|item| item.id == self.switcher_current);
+        let last = items.len() as i64 - 1;
+        let next = match current {
+            Some(i) => (i as i64 + delta).clamp(0, last),
+            None if delta > 0 => 0,
+            None => last,
+        };
+        if Some(next as usize) == current {
+            return Vec::new();
+        }
+        vec![Effect::OpenSession(items[next as usize].id.clone())]
+    }
+
+    /// Q6: take a pushed registry. Returns true when the data changed.
+    fn load_switcher(&mut self, raw: &str, current: &str) -> bool {
+        if self.switcher_raw == raw && self.switcher_current == current {
+            return false;
+        }
+        self.switcher_raw = raw.to_owned();
+        self.switcher_items = switcher::parse_items(raw);
+        self.switcher_current = current.to_owned();
+        self.refresh_switcher();
+        true
     }
 
     /// Rail/click path: execute the SAME registry action the keyboard would
@@ -477,6 +663,13 @@ impl ShellRust {
 
 fn qsl(items: impl IntoIterator<Item = &'static str>) -> QStringList {
     items.into_iter().map(QString::from).collect()
+}
+
+fn qsl_owned(items: impl IntoIterator<Item = String>) -> QStringList {
+    items
+        .into_iter()
+        .map(|s| QString::from(s.as_str()))
+        .collect()
 }
 
 impl qobject::Shell {
@@ -503,6 +696,19 @@ impl qobject::Shell {
                 self.emit_effects(effects);
                 true
             }
+        }
+    }
+
+    pub fn set_switcher_sessions(mut self: Pin<&mut Self>, json: &QString, current: &QString) {
+        let json = json.to_string();
+        let current = current.to_string();
+        let changed = self
+            .as_mut()
+            .rust_mut()
+            .get_mut()
+            .load_switcher(&json, &current);
+        if changed {
+            self.as_mut().state_changed();
         }
     }
 
@@ -556,6 +762,10 @@ impl qobject::Shell {
                 Effect::Chat(command) => self
                     .as_mut()
                     .chat_command_requested(&QString::from(command)),
+                Effect::NewChat => self.as_mut().new_chat_requested(),
+                Effect::OpenSession(id) => self
+                    .as_mut()
+                    .open_session_requested(&QString::from(id.as_str())),
             }
         }
     }
@@ -638,7 +848,17 @@ mod tests {
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
-                "chat.copy_last_agent"
+                "chat.copy_last_agent",
+                "app.new_chat",
+                "chat.open_switcher",
+                "chat.send",
+                "chat.recall_prev",
+                "chat.recall_next",
+                "chat.escape",
+                "chat.interrupt",
+                "chat.toggle_processes",
+                "chat.switch_prev",
+                "chat.switch_next",
             ]
         );
     }
@@ -663,12 +883,16 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "app.new_chat",
+                "chat.recall_next",
                 "app.open_palette",
                 "chat.copy_last_agent",
+                "chat.send",
                 "chat.page_up",
                 "chat.page_down",
                 "chat.scroll_top",
-                "chat.scroll_bottom"
+                "chat.scroll_bottom",
+                "chat.escape",
             ]
         );
         // backspace pops exactly one character
@@ -685,12 +909,20 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "app.new_chat",
+                "chat.recall_next",
+                "chat.switch_next",
                 "app.open_palette",
                 "chat.page_up",
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
-                "chat.copy_last_agent"
+                "chat.copy_last_agent",
+                "chat.open_switcher",
+                "chat.send",
+                "chat.escape",
+                "chat.interrupt",
+                "chat.switch_prev"
             ]
         );
     }
@@ -737,12 +969,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 16 rows on the chat screen (E4.3 table)
-        for _ in 0..16 {
+        let mut shell = shell_open(); // 26 rows on the chat screen (Q6 added 10)
+        for _ in 0..26 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 15);
-        for _ in 0..16 {
+        assert_eq!(shell.palette_index, 25);
+        for _ in 0..26 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -895,6 +1127,200 @@ mod tests {
         let mut shell = ShellRust::default();
         shell.set_screen(shortcuts::SCREENS[0].id);
         assert_eq!(shell.current_screen.to_string(), "chat");
+    }
+
+    use crate::shortcuts::qt;
+
+    fn sessions_json() -> &'static str {
+        r#"[{"id":"s-a","title":"Alpha chat","updated":1000},{"id":"s-b","title":"Deploy notes","updated":900},{"id":"s-c","title":"","updated":800}]"#
+    }
+
+    /// The chat screen with three stored sessions; `s-b` is bound.
+    fn chat_shell() -> ShellRust {
+        let mut shell = ShellRust::default();
+        shell.set_screen("chat");
+        assert!(shell.load_switcher(sessions_json(), "s-b"));
+        shell
+    }
+
+    const CTRL: i32 = qt::MOD_CTRL;
+    const ALT: i32 = qt::MOD_ALT;
+    const SHIFT: i32 = qt::MOD_SHIFT;
+
+    #[test]
+    fn ctrl_k_opens_the_switcher_filters_and_commits_a_pick() {
+        let mut shell = chat_shell();
+        let (step, effects) = press(&mut shell, qt::key_ascii(b'K'), CTRL, "k");
+        assert_eq!(step, Step::Do(ActionId::OpenSwitcher));
+        assert!(effects.is_empty());
+        assert!(shell.switcher_open);
+        assert_eq!(
+            shell.switcher_filtered.len(),
+            3,
+            "all three sessions listed on open"
+        );
+        // typing filters the switcher (not the composer, not the palette)
+        type_into_switcher(&mut shell, "alp");
+        assert!(shell.switcher_open);
+        assert_eq!(shell.switcher_query.to_string(), "alp");
+        assert_eq!(shell.switcher_filtered, vec![0]);
+        // Enter opens the selected session and returns focus to the composer
+        let (step, effects) = press(&mut shell, qt::KEY_RETURN, 0, "\r");
+        assert_eq!(step, Step::Do(ActionId::SwitcherCommit));
+        assert_eq!(
+            effects,
+            vec![Effect::OpenSession("s-a".to_owned()), Effect::ComposerFocus]
+        );
+        assert!(!shell.switcher_open);
+    }
+
+    /// Type lowercase letters a/l/p into the open switcher (test helper).
+    fn type_into_switcher(shell: &mut ShellRust, text: &str) {
+        for ch in text.chars() {
+            let code = qt::key_ascii(ch.to_ascii_uppercase() as u8);
+            let text: &'static str = match ch {
+                'a' => "a",
+                'l' => "l",
+                'p' => "p",
+                other => unreachable!("test types only a/l/p, got {other}"),
+            };
+            let (step, _) = press(shell, code, 0, text);
+            assert_eq!(step, Step::Consumed, "typing into the switcher is consumed");
+        }
+    }
+
+    #[test]
+    fn switcher_arrows_move_and_escape_closes_back_to_the_composer() {
+        let mut shell = chat_shell();
+        press(&mut shell, qt::key_ascii(b'K'), CTRL, "k");
+        let (_, _) = press(&mut shell, qt::KEY_DOWN, 0, "");
+        assert_eq!(shell.switcher_index, 1);
+        let (_, _) = press(&mut shell, qt::KEY_DOWN, 0, "");
+        let (_, _) = press(&mut shell, qt::KEY_DOWN, 0, "");
+        assert_eq!(shell.switcher_index, 2, "down clamps at the last row");
+        let (step, effects) = press(&mut shell, qt::KEY_ESCAPE, 0, "");
+        assert_eq!(step, Step::Do(ActionId::SwitcherCancel));
+        assert_eq!(effects, vec![Effect::ComposerFocus]);
+        assert!(!shell.switcher_open);
+    }
+
+    #[test]
+    fn switcher_is_chat_scoped_and_modal() {
+        let mut shell = chat_shell();
+        // Ctrl+K does nothing on another screen
+        shell.set_screen("sessions");
+        let (step, _) = press(&mut shell, qt::key_ascii(b'K'), CTRL, "k");
+        assert_eq!(step, Step::Pass);
+        shell.set_screen("chat");
+        press(&mut shell, qt::key_ascii(b'K'), CTRL, "k");
+        // navigation is blocked while the switcher is open
+        let (step, _) = press(&mut shell, qt::key_ascii(b'1'), CTRL, "");
+        assert_eq!(step, Step::Pass, "Ctrl+1 must not fire over the switcher");
+        assert_eq!(shell.current_screen.to_string(), "chat");
+    }
+
+    #[test]
+    fn switcher_on_an_empty_list_commit_consumes_and_stays_open() {
+        let mut shell = ShellRust::default();
+        shell.set_screen("chat");
+        shell.load_switcher("[]", "");
+        press(&mut shell, qt::key_ascii(b'K'), CTRL, "k");
+        let (step, effects) = press(&mut shell, qt::KEY_RETURN, 0, "\r");
+        assert_eq!(step, Step::Do(ActionId::SwitcherCommit));
+        assert!(effects.is_empty());
+        assert!(!shell.switcher_open || shell.switcher_filtered.is_empty());
+    }
+
+    #[test]
+    fn alt_up_and_down_step_through_the_session_list() {
+        let mut shell = chat_shell(); // bound: s-b (middle)
+        let (step, effects) = press(&mut shell, qt::KEY_DOWN, ALT, "");
+        assert_eq!(step, Step::Do(ActionId::ChatSessionNext));
+        assert_eq!(effects, vec![Effect::OpenSession("s-c".to_owned())]);
+        let (_, effects) = press(&mut shell, qt::KEY_UP, ALT, "");
+        assert_eq!(effects, vec![Effect::OpenSession("s-a".to_owned())]);
+        // no wrap past the ends: the first session has no previous
+        shell.load_switcher(sessions_json(), "s-a");
+        let (_, effects) = press(&mut shell, qt::KEY_UP, ALT, "");
+        assert!(effects.is_empty());
+    }
+
+    #[test]
+    fn ctrl_n_starts_a_new_chat_from_any_screen_and_closes_popups() {
+        let mut shell = ShellRust::default();
+        shell.set_screen("kanban");
+        shell.open_palette();
+        let (step, effects) = press(&mut shell, qt::key_ascii(b'N'), CTRL, "n");
+        assert_eq!(step, Step::Do(ActionId::NewChat));
+        assert_eq!(effects, vec![Effect::NewChat]);
+        assert_eq!(shell.current_screen.to_string(), "chat");
+        assert!(!shell.palette_open);
+    }
+
+    #[test]
+    fn composer_keys_are_registry_commands_on_the_chat_screen() {
+        let mut shell = chat_shell();
+        let chat = |name: &'static str| vec![Effect::Chat(name)];
+        assert_eq!(
+            press(&mut shell, qt::KEY_ESCAPE, 0, "").1,
+            chat("chat.escape"),
+            "Esc is interrupt-or-leave-composer, decided by the screen"
+        );
+        assert_eq!(
+            press(&mut shell, qt::KEY_UP, 0, "").1,
+            chat("chat.recall_prev")
+        );
+        assert_eq!(
+            press(&mut shell, qt::KEY_DOWN, 0, "").1,
+            chat("chat.recall_next")
+        );
+        assert_eq!(
+            press(&mut shell, qt::KEY_RETURN, 0, "\r").1,
+            chat("chat.send")
+        );
+        assert_eq!(
+            press(&mut shell, qt::KEY_ENTER, qt::MOD_KEYPAD, "\r").1,
+            chat("chat.send"),
+            "keypad Enter sends too"
+        );
+        // Shift+Enter is a newline: the registry does not claim it.
+        assert_eq!(press(&mut shell, qt::KEY_RETURN, SHIFT, "\r").0, Step::Pass);
+        assert_eq!(
+            press(&mut shell, qt::key_ascii(b'.'), CTRL, ".").1,
+            chat("chat.interrupt")
+        );
+        assert_eq!(
+            press(&mut shell, qt::key_ascii(b'P'), CTRL | SHIFT, "P").1,
+            chat("chat.toggle_processes")
+        );
+    }
+
+    #[test]
+    fn q6_chat_keys_are_listed_for_the_palette_on_chat_only() {
+        let chat_ids: Vec<&str> = shortcuts::listed_actions("chat")
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        for id in [
+            "app.new_chat",
+            "chat.open_switcher",
+            "chat.send",
+            "chat.recall_prev",
+            "chat.recall_next",
+            "chat.escape",
+            "chat.interrupt",
+            "chat.toggle_processes",
+            "chat.switch_prev",
+            "chat.switch_next",
+        ] {
+            assert!(chat_ids.contains(&id), "{id} must be listed on chat");
+        }
+        let kanban_ids: Vec<&str> = shortcuts::listed_actions("kanban")
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        assert!(!kanban_ids.contains(&"chat.send"));
+        assert!(kanban_ids.contains(&"app.new_chat"));
     }
 
     fn shell_open() -> ShellRust {

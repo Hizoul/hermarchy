@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::chat::ChatSnapshot;
 use crate::chat_engine::ChatEngine;
+use crate::drafts::{DraftStore, default_drafts_path};
 
 /// Chatsmoke verdict statics — consumed by main.rs after the event loop
 /// exits (SELFTEST_* pattern from shell.rs). No secrets ever ride here.
@@ -160,6 +161,18 @@ pub mod qobject {
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
+        // ── Q6 session switcher + composer: the bridge's own parallel data.
+        // session_updated: epoch-ms strings parallel to sessionIds (the
+        // switcher's relative times). composer_recalled: the Up/Down history
+        // walk is active (the composer forwards Up/Down while it is).
+        #[qproperty(
+            QStringList,
+            session_updated,
+            cxx_name = "sessionUpdated",
+            READ,
+            NOTIFY = chat_changed
+        )]
+        #[qproperty(bool, composer_recalled, cxx_name = "composerRecalled", READ, NOTIFY = chat_changed)]
         type Chat = super::ChatRust;
 
         /// Shared property-change notification for every property above.
@@ -250,6 +263,30 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "fixtureOps"]
         fn fixture_ops(self: Pin<&mut Self>) -> QString;
+
+        // ── Q6 composer: Up/Down recall walk over this session's user rows ──
+
+        /// Step back to an older user message; empty when there is none.
+        #[qinvokable]
+        #[cxx_name = "recallPrevious"]
+        fn recall_previous(self: Pin<&mut Self>) -> QString;
+
+        /// Step toward the newest message; past the newest the walk ends
+        /// and the composer returns to empty (returns "").
+        #[qinvokable]
+        #[cxx_name = "recallNext"]
+        fn recall_next(self: Pin<&mut Self>) -> QString;
+
+        // ── Q6 per-session drafts (keyed by session id, "" = new chat) ──
+
+        /// Store the composer text as the draft for `key` (empty clears it).
+        #[qinvokable]
+        #[cxx_name = "setDraft"]
+        fn set_draft(self: Pin<&mut Self>, key: &QString, text: &QString);
+
+        /// The saved draft for `key` ("" when none).
+        #[qinvokable]
+        fn draft(&self, key: &QString) -> QString;
     }
 }
 
@@ -289,12 +326,33 @@ pub struct ChatRust {
     engine: ChatEngine,
     /// Snapshot channel drained by `pump_chats` on the GUI thread.
     engine_rx: Arc<Mutex<std::sync::mpsc::Receiver<ChatSnapshot>>>,
+    /// Q6: the switcher's epoch-ms strings (parallel to session_ids).
+    session_updated: QStringList,
+    /// Q6: the Up/Down walk is active.
+    composer_recalled: bool,
+    /// Q6: this session's user messages, oldest first (plain text).
+    recall_texts: Vec<String>,
+    /// Q6: steps back from the newest user message (None = not recalling).
+    recall_back: Option<usize>,
+    /// Q6: per-session composer drafts (persisted unless smoke/screenshot).
+    drafts: DraftStore,
 }
 
 impl Default for ChatRust {
     fn default() -> Self {
         let engine = ChatEngine::new();
         let engine_rx = engine.receiver();
+        // --screenshot shares the fixture gating: the chat page must not
+        // activate a real gateway while the canned fixture is armed.
+        let chatsmoke = std::env::args().any(|arg| arg == "--chatsmoke" || arg == "--screenshot");
+        // Smoke and screenshot runs never touch the user's drafts file.
+        let drafts = if chatsmoke {
+            DraftStore::in_memory()
+        } else {
+            default_drafts_path()
+                .map(DraftStore::load)
+                .unwrap_or_else(DraftStore::in_memory)
+        };
         Self {
             row_ids: QStringList::default(),
             row_kinds: QStringList::default(),
@@ -327,11 +385,14 @@ impl Default for ChatRust {
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
-            // --screenshot shares the fixture gating: the chat page must not
-            // activate a real gateway while the canned fixture is armed.
-            chatsmoke: std::env::args().any(|arg| arg == "--chatsmoke" || arg == "--screenshot"),
+            chatsmoke,
             engine,
             engine_rx,
+            session_updated: QStringList::default(),
+            composer_recalled: false,
+            recall_texts: Vec::new(),
+            recall_back: None,
+            drafts,
         }
     }
 }
@@ -373,6 +434,20 @@ impl qobject::Chat {
             rust.title = QString::from(snapshot.title.as_str());
             rust.session_ids = qsl(snapshot.sessions.iter().map(|s| s.session_id.clone()));
             rust.session_titles = qsl(snapshot.sessions.iter().map(|s| s.title.clone()));
+            rust.session_updated = qsl(snapshot.sessions.iter().map(|s| s.updated_at.to_string()));
+            // Q6 recall history: this session's user messages, oldest first.
+            rust.recall_texts = snapshot
+                .rows
+                .iter()
+                .filter(|r| r.kind == crate::chat::KIND_USER)
+                .map(|r| {
+                    if r.raw.is_empty() {
+                        r.text.clone()
+                    } else {
+                        r.raw.clone()
+                    }
+                })
+                .collect();
             rust.gateway_label = QString::from(gateway_label);
             rust.can_submit = snapshot.can_submit;
             rust.turning = snapshot.turning;
@@ -405,6 +480,7 @@ impl qobject::Chat {
 
     pub fn send(mut self: Pin<&mut Self>, text: &QString) {
         let steer = self.as_ref().rust().turning;
+        self.as_mut().rust_mut().get_mut().end_recall();
         self.as_ref().rust().engine.send(&text.to_string(), steer);
         self.as_mut().chat_changed();
     }
@@ -415,16 +491,42 @@ impl qobject::Chat {
     }
 
     pub fn new_session(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().end_recall();
         self.as_ref().rust().engine.new_session();
         self.as_mut().chat_changed();
     }
 
     pub fn open_session(mut self: Pin<&mut Self>, session_id: &QString) {
+        self.as_mut().rust_mut().get_mut().end_recall();
         self.as_ref()
             .rust()
             .engine
             .resume_session(&session_id.to_string());
         self.as_mut().chat_changed();
+    }
+
+    pub fn recall_previous(mut self: Pin<&mut Self>) -> QString {
+        let text = self.as_mut().rust_mut().get_mut().recall_older();
+        self.as_mut().chat_changed();
+        QString::from(text.as_str())
+    }
+
+    pub fn recall_next(mut self: Pin<&mut Self>) -> QString {
+        let text = self.as_mut().rust_mut().get_mut().recall_newer();
+        self.as_mut().chat_changed();
+        QString::from(text.as_str())
+    }
+
+    pub fn set_draft(mut self: Pin<&mut Self>, key: &QString, text: &QString) {
+        self.as_mut()
+            .rust_mut()
+            .get_mut()
+            .drafts
+            .set(&key.to_string(), &text.to_string());
+    }
+
+    pub fn draft(&self, key: &QString) -> QString {
+        QString::from(self.rust().drafts.get(&key.to_string()).as_str())
     }
 
     pub fn activate(mut self: Pin<&mut Self>, profile_id: &QString) {
@@ -493,6 +595,55 @@ impl qobject::Chat {
         // See qobjects.rs: ChatRust is a plain data struct (Unpin); the
         // pinned cxx-qt wrapper yields &mut for the closure.
         f(self.as_mut().rust_mut().get_mut());
+    }
+}
+
+impl ChatRust {
+    /// Q6 recall: the text `back` steps behind the newest user message.
+    fn recall_text(&self, back: usize) -> String {
+        let len = self.recall_texts.len();
+        if back < len {
+            self.recall_texts[len - 1 - back].clone()
+        } else {
+            String::new()
+        }
+    }
+
+    /// Q6 recall: one step older (the first Up recalls the newest message).
+    fn recall_older(&mut self) -> String {
+        let len = self.recall_texts.len();
+        if len == 0 {
+            return String::new();
+        }
+        let back = match self.recall_back {
+            None => 0,
+            Some(b) => (b + 1).min(len - 1),
+        };
+        self.recall_back = Some(back);
+        self.composer_recalled = true;
+        self.recall_text(back)
+    }
+
+    /// Q6 recall: one step toward the newest; past it the walk ends (the
+    /// empty string tells the composer to clear).
+    fn recall_newer(&mut self) -> String {
+        match self.recall_back {
+            None => String::new(),
+            Some(0) => {
+                self.end_recall();
+                String::new()
+            }
+            Some(b) => {
+                self.recall_back = Some(b - 1);
+                self.recall_text(b - 1)
+            }
+        }
+    }
+
+    /// Q6 recall: leave the walk (a send, a new session or a session switch).
+    fn end_recall(&mut self) {
+        self.recall_back = None;
+        self.composer_recalled = false;
     }
 }
 

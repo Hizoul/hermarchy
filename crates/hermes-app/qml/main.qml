@@ -278,6 +278,22 @@ ApplicationWindow {
             anchors.fill: parent
         }
 
+        // Card Q6 session switcher (Ctrl+K): the same modal shape as the
+        // palette; Shell owns the query, the selection and the filtering.
+        SessionSwitcher {
+            anchors.fill: parent
+        }
+
+        // Modal popups take the keys: when one opens, the key sink (not a
+        // focused composer) receives the typed query characters.
+        Connections {
+            target: shell
+            function onStateChanged() {
+                if (shell.paletteOpen || shell.switcherOpen)
+                    keyRoot.forceActiveFocus()
+            }
+        }
+
         // Card-T6 offscreen replay driver, instantiated ONLY in selftest
         // mode; it drives shell.handleKey with synthetic Qt key codes.
         Loader {
@@ -294,6 +310,27 @@ ApplicationWindow {
         target: shell
         function onQuitRequested() { Qt.quit() }
         function onSelftestDone() { Qt.quit() }
+        // Q6: Ctrl+N starts a fresh chat; the switcher or Alt+Up/Down
+        // resumes a stored session on the chat bridge.
+        function onNewChatRequested() { chat.newSession() }
+        function onOpenSessionRequested(sessionId) { chat.openSession(sessionId) }
+    }
+
+    // Q6: the switcher's rows come from the chat registry. Pushed on every
+    // chat change; the shell ignores unchanged data.
+    Connections {
+        target: chat
+        function onChatChanged() {
+            const items = []
+            for (let i = 0; i < chat.sessionIds.length; ++i) {
+                items.push({
+                    id: chat.sessionIds[i],
+                    title: chat.sessionTitles[i],
+                    updated: Number(chat.sessionUpdated[i])
+                })
+            }
+            shell.setSwitcherSessions(JSON.stringify(items), chat.storedId)
+        }
     }
 
     // Selftest watchdog: if the replay driver never finishes (broken load, a

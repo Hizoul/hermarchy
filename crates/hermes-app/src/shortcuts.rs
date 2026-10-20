@@ -66,6 +66,22 @@ pub enum ActionId {
     ChatTop,
     ChatBottom,
     ChatCopyLastAgent,
+    /// Q6 composer and chat shortcuts (rows under the chat registry block).
+    NewChat,
+    ChatSend,
+    ChatRecallPrev,
+    ChatRecallNext,
+    ChatEscape,
+    ChatInterrupt,
+    ChatToggleProcesses,
+    ChatSessionPrev,
+    ChatSessionNext,
+    /// Q6 session switcher (Ctrl+K): open it and drive the popup.
+    OpenSwitcher,
+    SwitcherMoveUp,
+    SwitcherMoveDown,
+    SwitcherCommit,
+    SwitcherCancel,
 }
 
 /// Screens exposed by the nav rail. The registry derives their nav actions
@@ -214,6 +230,8 @@ pub enum Scope {
     Screen(&'static str),
     /// Only while the command palette is open.
     Palette,
+    /// Only while the session switcher is open (Q6).
+    Switcher,
 }
 
 /// One registered action.
@@ -254,6 +272,13 @@ const KEYS_ALT_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), ALT)];
 const KEYS_ALT_S: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'S'), ALT)];
 const KEYS_ALT_D: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'D'), ALT)];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
+// Q6 chat shortcuts. Ctrl+N is global; the rest are chat-scoped.
+const KEYS_CTRL_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), CTRL)];
+const KEYS_CTRL_K: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'K'), CTRL)];
+const KEYS_CTRL_PERIOD: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'.'), CTRL)];
+const KEYS_CTRL_SHIFT_P: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'P'), CTRL | qt::MOD_SHIFT)];
+const KEYS_ALT_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, ALT)];
+const KEYS_ALT_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_DOWN, ALT)];
 const KEYS_CTRL_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), CTRL)];
 const KEYS_QUESTION: [KeyCombo; 1] = [KeyCombo::text(qt::KEY_QUESTION, "?")];
 const KEYS_CTRL_Q: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Q'), CTRL)];
@@ -311,6 +336,7 @@ const KEYS_CTRL_END: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_END, CTRL)];
 const KEYS_CTRL_SHIFT_C: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'C'), CTRL | qt::MOD_SHIFT)];
 const KEYS_KANBAN_SUBMIT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
+const SCOPE_SWITCHER: [Scope; 1] = [Scope::Switcher];
 const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
 const SCOPE_PALETTE: [Scope; 1] = [Scope::Palette];
 const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
@@ -319,7 +345,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 46] = [
+pub static REGISTRY: [ShortcutAction; 60] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -698,6 +724,124 @@ pub static REGISTRY: [ShortcutAction; 46] = [
         keys: &KEYS_CTRL_SHIFT_C,
         scopes: &SCOPE_SCREEN_CHAT,
     },
+    // Q6 new chat: global, from any screen (switches to the chat screen).
+    ShortcutAction {
+        id: "app.new_chat",
+        action_id: ActionId::NewChat,
+        label: "New chat",
+        sequence: "Ctrl+N",
+        keys: &KEYS_CTRL_N,
+        scopes: &SCOPE_ALWAYS,
+    },
+    // Q6 composer-local keys. The composer forwards these keys to the
+    // registry only under the conditions QML checks (Enter always; Up/Down
+    // in an empty or recalled composer; PgUp/PgDn in an empty composer), so
+    // the palette lists exactly what the keyboard does.
+    ShortcutAction {
+        id: "chat.open_switcher",
+        action_id: ActionId::OpenSwitcher,
+        label: "Switch session",
+        sequence: "Ctrl+K",
+        keys: &KEYS_CTRL_K,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.send",
+        action_id: ActionId::ChatSend,
+        label: "Send message (steers a running turn)",
+        sequence: "Enter",
+        keys: &KEYS_COMMIT,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.recall_prev",
+        action_id: ActionId::ChatRecallPrev,
+        label: "Recall previous message (empty composer)",
+        sequence: "Up",
+        keys: &KEYS_UP,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.recall_next",
+        action_id: ActionId::ChatRecallNext,
+        label: "Recall next message, or clear back to empty",
+        sequence: "Down",
+        keys: &KEYS_DOWN,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.escape",
+        action_id: ActionId::ChatEscape,
+        label: "Interrupt running turn, or leave the composer",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.interrupt",
+        action_id: ActionId::ChatInterrupt,
+        label: "Interrupt running turn",
+        sequence: "Ctrl+.",
+        keys: &KEYS_CTRL_PERIOD,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.toggle_processes",
+        action_id: ActionId::ChatToggleProcesses,
+        label: "Toggle processes drawer",
+        sequence: "Ctrl+Shift+P",
+        keys: &KEYS_CTRL_SHIFT_P,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.switch_prev",
+        action_id: ActionId::ChatSessionPrev,
+        label: "Previous session in the list",
+        sequence: "Alt+Up",
+        keys: &KEYS_ALT_UP,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.switch_next",
+        action_id: ActionId::ChatSessionNext,
+        label: "Next session in the list",
+        sequence: "Alt+Down",
+        keys: &KEYS_ALT_DOWN,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    // Q6 session switcher keys (Switcher scope: the popup is open).
+    ShortcutAction {
+        id: "switcher.move_up",
+        action_id: ActionId::SwitcherMoveUp,
+        label: "Switcher: move selection up",
+        sequence: "Up",
+        keys: &KEYS_UP,
+        scopes: &SCOPE_SWITCHER,
+    },
+    ShortcutAction {
+        id: "switcher.move_down",
+        action_id: ActionId::SwitcherMoveDown,
+        label: "Switcher: move selection down",
+        sequence: "Down",
+        keys: &KEYS_DOWN,
+        scopes: &SCOPE_SWITCHER,
+    },
+    ShortcutAction {
+        id: "switcher.commit",
+        action_id: ActionId::SwitcherCommit,
+        label: "Switcher: open selected session",
+        sequence: "Enter",
+        keys: &KEYS_COMMIT,
+        scopes: &SCOPE_SWITCHER,
+    },
+    ShortcutAction {
+        id: "switcher.cancel",
+        action_id: ActionId::SwitcherCancel,
+        label: "Switcher: close",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_SWITCHER,
+    },
 ];
 
 /// The QML command name a chat registry action runs on the chat transcript
@@ -709,6 +853,12 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::ChatTop => "chat.scroll_top",
         ActionId::ChatBottom => "chat.scroll_bottom",
         ActionId::ChatCopyLastAgent => "chat.copy_last_agent",
+        ActionId::ChatSend => "chat.send",
+        ActionId::ChatRecallPrev => "chat.recall_prev",
+        ActionId::ChatRecallNext => "chat.recall_next",
+        ActionId::ChatEscape => "chat.escape",
+        ActionId::ChatInterrupt => "chat.interrupt",
+        ActionId::ChatToggleProcesses => "chat.toggle_processes",
         _ => return None,
     })
 }
@@ -766,6 +916,8 @@ pub struct KeyEvent<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MatchCtx<'a> {
     pub palette_open: bool,
+    /// Q6: the session switcher popup is open (modal, like the palette).
+    pub switcher_open: bool,
     pub current_screen: &'a str,
 }
 
@@ -800,9 +952,10 @@ fn combo_matches(combo: &KeyCombo, ev: &KeyEvent) -> bool {
 fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
     scopes.iter().any(|s| match *s {
         Scope::Always => true,
-        Scope::Main => !ctx.palette_open,
-        Scope::Screen(id) => !ctx.palette_open && ctx.current_screen == id,
+        Scope::Main => !ctx.palette_open && !ctx.switcher_open,
+        Scope::Screen(id) => !ctx.palette_open && !ctx.switcher_open && ctx.current_screen == id,
         Scope::Palette => ctx.palette_open,
+        Scope::Switcher => ctx.switcher_open,
     })
 }
 
@@ -823,6 +976,7 @@ pub fn dispatch(ctx: &MatchCtx, ev: &KeyEvent) -> Option<&'static ShortcutAction
 pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
     let ctx = MatchCtx {
         palette_open: false,
+        switcher_open: false,
         current_screen,
     };
     registry()
@@ -862,7 +1016,7 @@ fn fuzzy_over(action: &ShortcutAction, query: &str) -> Option<i32> {
 /// Case-insensitive subsequence match with a small deterministic score:
 /// +10 word start, +8 adjacency, gap penalty. Higher is better, `None` is
 /// no match.
-fn fuzzy_match(haystack: &str, needle: &str) -> Option<i32> {
+pub(crate) fn fuzzy_match(haystack: &str, needle: &str) -> Option<i32> {
     if needle.is_empty() {
         return Some(0);
     }
@@ -903,6 +1057,7 @@ mod tests {
     fn ctx(screen: &str) -> MatchCtx<'_> {
         MatchCtx {
             palette_open: false,
+            switcher_open: false,
             current_screen: screen,
         }
     }
@@ -910,6 +1065,7 @@ mod tests {
     fn ctx_open(screen: &str) -> MatchCtx<'_> {
         MatchCtx {
             palette_open: true,
+            switcher_open: false,
             current_screen: screen,
         }
     }
@@ -1045,7 +1201,7 @@ mod tests {
             dispatch(&ctx_open("chat"), &ev(qt::KEY_UP, 0, "")).map(|a| a.id),
             Some("palette.move_up")
         );
-        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_UP, 0, "")).is_none());
+        assert!(dispatch(&ctx("connect"), &ev(qt::KEY_UP, 0, "")).is_none());
         assert_eq!(
             dispatch(&ctx_open("chat"), &ev(qt::KEY_ENTER, qt::MOD_KEYPAD, "\r")).map(|a| a.id),
             Some("palette.commit")
@@ -1085,14 +1241,14 @@ mod tests {
         let kanban = listed_actions("kanban");
         let settings = listed_actions("settings");
         let analytics = listed_actions("analytics");
-        assert_eq!(chat.len(), 16); // 8 nav + composer + palette + quit + Q5: 5 transcript keys
-        assert_eq!(sessions.len(), 11); // 8 nav + focus_search + palette + quit
-        assert_eq!(connect.len(), 10); // 8 nav + palette + quit
-        assert_eq!(logs.len(), 10); // E1.4: 8 nav + palette + quit (no screen action)
-        assert_eq!(cron.len(), 10); // E2.2: 8 nav + palette + quit
-        assert_eq!(kanban.len(), 30); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys
-        assert_eq!(settings.len(), 10); // E3.4: 8 nav + palette + quit
-        assert_eq!(analytics.len(), 15); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit
+        assert_eq!(chat.len(), 26); // 8 nav + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + palette + quit
+        assert_eq!(sessions.len(), 12); // 8 nav + Ctrl+N + focus_search + palette + quit
+        assert_eq!(connect.len(), 11); // 8 nav + Ctrl+N + palette + quit
+        assert_eq!(logs.len(), 11); // E1.4: 8 nav + Ctrl+N + palette + quit (no screen action)
+        assert_eq!(cron.len(), 11); // E2.2: 8 nav + Ctrl+N + palette + quit
+        assert_eq!(kanban.len(), 31); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N
+        assert_eq!(settings.len(), 11); // E3.4: 8 nav + Ctrl+N + palette + quit
+        assert_eq!(analytics.len(), 16); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
@@ -1117,6 +1273,7 @@ mod tests {
                 "nav.analytics",
                 "app.open_palette",
                 "app.quit",
+                "app.new_chat",
             ],
             "the logs screen lists the full nav row + shell actions"
         );
@@ -1179,7 +1336,17 @@ mod tests {
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
-                "chat.copy_last_agent"
+                "chat.copy_last_agent",
+                "app.new_chat",
+                "chat.open_switcher",
+                "chat.send",
+                "chat.recall_prev",
+                "chat.recall_next",
+                "chat.escape",
+                "chat.interrupt",
+                "chat.toggle_processes",
+                "chat.switch_prev",
+                "chat.switch_next",
             ]
         );
         assert_eq!(
@@ -1193,12 +1360,16 @@ mod tests {
                 "nav.kanban",
                 "nav.settings",
                 "nav.analytics",
+                "app.new_chat",
+                "chat.recall_next",
                 "app.open_palette",
                 "chat.copy_last_agent",
+                "chat.send",
                 "chat.page_up",
                 "chat.page_down",
                 "chat.scroll_top",
-                "chat.scroll_bottom"
+                "chat.scroll_bottom",
+                "chat.escape"
             ]
         );
         assert_eq!(ids("zzz"), Vec::<&'static str>::new());

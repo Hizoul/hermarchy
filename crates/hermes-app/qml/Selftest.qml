@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,app.new_chat,chat.open_switcher,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.toggle_processes,chat.switch_prev,chat.switch_next",
                 "registry order before filtering")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -93,8 +93,8 @@ Item {
         // ── the palette listing is screen-scoped ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            driver.expect(shell.paletteIds.length === 10,
-                          "connect screen lists 10 commands (E4.3: 8 nav rows)",
+            driver.expect(shell.paletteIds.length === 11,
+                          "connect screen lists 11 commands (E4.3: 8 nav rows; Q6: Ctrl+N)",
                           shell.paletteIds.length)
             driver.expect(shell.paletteIds.indexOf("chat.focus_composer") === -1,
                           "chat-scoped composer action is absent on connect")
@@ -133,12 +133,12 @@ Item {
         // ── selection clamps at both ends; no rows keeps the palette sane ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            for (var i = 0; i < 17; i++)
+            for (var i = 0; i < 27; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 15,
-                          "Down clamps at the last of 16 chat rows (E4.3 table)",
+            driver.expect(shell.paletteIndex === 25,
+                          "Down clamps at the last of 26 chat rows (Q6 table)",
                           shell.paletteIndex)
-            for (var j = 0; j < 15; j++)
+            for (var j = 0; j < 25; j++)
                 shell.handleKey(driver.keyUp, 0, "")
             driver.expect(shell.paletteIndex === 0,
                           "Up clamps back at the first row",
