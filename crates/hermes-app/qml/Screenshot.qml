@@ -246,6 +246,16 @@ Window {
         }
     }
 
+    // grabToImage() renders the content item only: the window's clear color
+    // is not part of that grab, so uncovered pixels were written out as
+    // transparent black. Paint the theme background under the page so the
+    // capture shows what the window shows.
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.colorBackground
+        z: -1
+    }
+
     Loader {
         id: pageLoader
         anchors {
