@@ -11,3 +11,4 @@ build/
 callgrind.out.*
 dist/
 packaging/arch/*.tar.gz
+.cache/
