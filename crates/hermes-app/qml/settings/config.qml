@@ -99,7 +99,7 @@ Item {
 
             Loader {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: active
                 active: config.yamlLoading
                 sourceComponent: LoadingState { subtitle: qsTr("Loading raw config…") }
             }
@@ -165,14 +165,14 @@ Item {
 
             Loader {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: active
                 active: config.loading
                 sourceComponent: LoadingState { subtitle: qsTr("Loading config…") }
             }
 
             Loader {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: active
                 active: !config.loading && config.error !== "" && config.rowKeys.length === 0
                 sourceComponent: ErrorState {
                     message: config.error
@@ -182,7 +182,7 @@ Item {
 
             Loader {
                 Layout.fillWidth: true
-                Layout.fillHeight: true
+                Layout.fillHeight: active
                 active: !config.loading && config.error === "" && config.rowKeys.length === 0
                 sourceComponent: EmptyState {
                     title: qsTr("No fields in this category")
