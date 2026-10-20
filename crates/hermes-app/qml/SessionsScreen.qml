@@ -82,7 +82,7 @@ Item {
             Layout.margins: Theme.spaceSm
             spacing: Theme.spaceSm
 
-            TextField {
+            HTextField {
                 id: searchField
                 Layout.fillWidth: true
                 activeFocusOnTab: true
@@ -91,7 +91,7 @@ Item {
                 // text binding (idempotent, one-way forward only).
                 onTextChanged: sessions.setSearch(text)
             }
-            ToolButton {
+            HToolButton {
                 visible: sessions.searchQuery.length > 0
                 text: qsTr("Clear")
                 activeFocusOnTab: true

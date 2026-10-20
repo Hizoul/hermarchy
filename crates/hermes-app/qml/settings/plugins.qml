@@ -124,7 +124,7 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            HButton {
                 text: plugins.rescanBusy ? qsTr("Rescanning…") : qsTr("Rescan")
                 enabled: !plugins.rescanBusy
                 activeFocusOnTab: true
@@ -136,13 +136,13 @@ Item {
         RowLayout {
             spacing: Theme.spaceXs
 
-            Button {
+            HButton {
                 text: qsTr("Installed")
                 highlighted: plugins.tab === "installed"
                 activeFocusOnTab: true
                 onClicked: plugins.setTab("installed")
             }
-            Button {
+            HButton {
                 text: qsTr("Catalog")
                 highlighted: plugins.tab === "catalog"
                 activeFocusOnTab: true
@@ -172,7 +172,7 @@ Item {
             currentIndex: plugins.tab === "catalog" ? 1 : 0
 
             // ════════ installed ════════
-            ScrollView {
+            HScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: availableWidth
@@ -208,7 +208,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 wrapMode: Text.Wrap
                             }
-                            TextField {
+                            HTextField {
                                 id: installField
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("owner/repo or https://…")
@@ -220,14 +220,14 @@ Item {
                             RowLayout {
                                 spacing: Theme.spaceMd
 
-                                CheckBox {
+                                HCheckBox {
                                     text: qsTr("Force reinstall")
                                     checked: root.installForce
                                     enabled: !plugins.installBusy
                                     activeFocusOnTab: true
                                     onToggled: root.installForce = checked
                                 }
-                                CheckBox {
+                                HCheckBox {
                                     text: qsTr("Enable after install")
                                     checked: root.installEnable
                                     enabled: !plugins.installBusy
@@ -235,7 +235,7 @@ Item {
                                     onToggled: root.installEnable = checked
                                 }
                                 Item { Layout.fillWidth: true }
-                                Button {
+                                HButton {
                                     text: plugins.installBusy ? qsTr("Installing…") : qsTr("Install")
                                     enabled: !plugins.installBusy && root.installUrl.trim() !== ""
                                     activeFocusOnTab: true
@@ -278,7 +278,7 @@ Item {
                                 color: Theme.colorTextDim
                                 font.pixelSize: Theme.fontSmall
                             }
-                            ComboBox {
+                            HComboBox {
                                 id: memoryBox
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
@@ -291,7 +291,7 @@ Item {
                                 color: Theme.colorTextDim
                                 font.pixelSize: Theme.fontSmall
                             }
-                            ComboBox {
+                            HComboBox {
                                 id: contextBox
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
@@ -299,7 +299,7 @@ Item {
                                 currentIndex: (root.providers.context_choices || []).indexOf(root.providers.context_engine || "")
                                 onActivated: plugins.setContextEngine(root.providers.context_choices[index])
                             }
-                            Button {
+                            HButton {
                                 text: plugins.providersBusy ? qsTr("Saving…") : qsTr("Save")
                                 enabled: !plugins.providersBusy
                                 activeFocusOnTab: true
@@ -401,14 +401,14 @@ Item {
                                 ColumnLayout {
                                     spacing: Theme.spaceXs
 
-                                    Switch {
+                                    HSwitch {
                                         visible: card.modelData.installed
                                         checked: card.modelData.enabled
                                         enabled: !card.busy
                                         activeFocusOnTab: true
                                         onToggled: plugins.toggle(card.modelData.name, checked)
                                     }
-                                    Button {
+                                    HButton {
                                         visible: card.modelData.installed && card.modelData.has_dashboard_manifest
                                         text: card.modelData.user_hidden ? qsTr("Show in sidebar")
                                                                          : qsTr("Hide from sidebar")
@@ -416,21 +416,21 @@ Item {
                                         activeFocusOnTab: true
                                         onClicked: plugins.setVisibility(card.modelData.name)
                                     }
-                                    Button {
+                                    HButton {
                                         visible: card.modelData.installed && card.modelData.can_update_git
                                         text: qsTr("Update")
                                         enabled: !card.busy
                                         activeFocusOnTab: true
                                         onClicked: plugins.update(card.modelData.name)
                                     }
-                                    Button {
+                                    HButton {
                                         visible: card.modelData.removable
                                         text: qsTr("Uninstall")
                                         enabled: !card.busy
                                         activeFocusOnTab: true
                                         onClicked: plugins.requestRemove(card.modelData.name)
                                     }
-                                    Button {
+                                    HButton {
                                         visible: !card.modelData.installed
                                         text: qsTr("Enable")
                                         enabled: !card.busy
@@ -488,7 +488,7 @@ Item {
                 Layout.fillHeight: true
                 spacing: Theme.spaceSm
 
-                TextField {
+                HTextField {
                     Layout.fillWidth: true
                     placeholderText: qsTr("Search plugins")
                     text: plugins.catalogQuery
@@ -502,7 +502,7 @@ Item {
                     Repeater {
                         model: [["", qsTr("All")], ["official", qsTr("Official")], ["community", qsTr("Community")]]
 
-                        delegate: Button {
+                        delegate: HButton {
                             required property var modelData
                             text: modelData[1]
                             highlighted: plugins.catalogTier === modelData[0]
@@ -527,7 +527,7 @@ Item {
                     color: Theme.colorTextDim
                 }
 
-                ScrollView {
+                HScrollView {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: availableWidth
@@ -615,19 +615,19 @@ Item {
                                         }
                                     }
 
-                                    Button {
+                                    HButton {
                                         visible: entry.modelData.installed && entry.modelData.update_available
                                         text: qsTr("Update")
                                         enabled: plugins.catalogInstalling === ""
                                         activeFocusOnTab: true
                                         onClicked: plugins.installCatalog(entry.modelData.name, true)
                                     }
-                                    Button {
+                                    HButton {
                                         visible: entry.modelData.installed && !entry.modelData.update_available
                                         text: qsTr("Installed")
                                         enabled: false
                                     }
-                                    Button {
+                                    HButton {
                                         visible: !entry.modelData.installed
                                         text: entry.installing ? qsTr("Installing…") : qsTr("Install")
                                         enabled: plugins.catalogInstalling === ""
@@ -646,7 +646,7 @@ Item {
     // ════════ dialogs ════════
 
     // Update consent (#1282): HTTP success alone is not an update.
-    Dialog {
+    HDialog {
         id: consentDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -669,12 +669,12 @@ Item {
         }
         footer: RowLayout {
             Item { Layout.fillWidth: true }
-            Button {
+            HButton {
                 text: qsTr("Cancel")
                 activeFocusOnTab: true
                 onClicked: plugins.cancelUpdate()
             }
-            Button {
+            HButton {
                 text: qsTr("Accept & update")
                 enabled: root.consent !== null && plugins.busyRow === ""
                 activeFocusOnTab: true
@@ -684,7 +684,7 @@ Item {
     }
 
     // Uninstall confirm (mobile requestRemovePlugin gate lives in the engine).
-    Dialog {
+    HDialog {
         id: removeDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -701,12 +701,12 @@ Item {
         }
         footer: RowLayout {
             Item { Layout.fillWidth: true }
-            Button {
+            HButton {
                 text: qsTr("Cancel")
                 activeFocusOnTab: true
                 onClicked: plugins.cancelRemove()
             }
-            Button {
+            HButton {
                 text: qsTr("Uninstall")
                 activeFocusOnTab: true
                 onClicked: plugins.confirmRemove()
@@ -716,7 +716,7 @@ Item {
 
     // Settings detail: servers + typed settings form. Opens for any row
     // (mobile); the form appears only when the gateway row carries a schema.
-    Dialog {
+    HDialog {
         id: detailDialog
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -727,7 +727,7 @@ Item {
         visible: root.detail !== null
         closePolicy: Popup.NoAutoClose
 
-        contentItem: ScrollView {
+        contentItem: HScrollView {
             contentWidth: availableWidth
             clip: true
 
@@ -813,14 +813,14 @@ Item {
                         }
 
                         // boolean → switch
-                        Switch {
+                        HSwitch {
                             visible: fieldRow.modelData.type === "boolean"
                             checked: root.editOf(fieldRow.modelData.key) === "true"
                             activeFocusOnTab: true
                             onToggled: plugins.setDetailEdit(fieldRow.modelData.key, checked ? "true" : "false")
                         }
                         // enum → combo
-                        ComboBox {
+                        HComboBox {
                             visible: fieldRow.modelData.type === "enum"
                             Layout.fillWidth: true
                             model: fieldRow.modelData.choices
@@ -829,7 +829,7 @@ Item {
                             onActivated: plugins.setDetailEdit(fieldRow.modelData.key, fieldRow.modelData.choices[index])
                         }
                         // string / number / json / secret → text
-                        TextField {
+                        HTextField {
                             visible: ["string", "number", "json", "secret"].indexOf(fieldRow.modelData.type) !== -1
                             Layout.fillWidth: true
                             echoMode: fieldRow.modelData.is_secret ? TextInput.Password : TextInput.Normal
@@ -845,12 +845,12 @@ Item {
         }
         footer: RowLayout {
             Item { Layout.fillWidth: true }
-            Button {
+            HButton {
                 text: qsTr("Close")
                 activeFocusOnTab: true
                 onClicked: plugins.closeDetail()
             }
-            Button {
+            HButton {
                 visible: root.detailFields.length > 0
                 text: root.detail && root.detail.saving ? qsTr("Saving…") : qsTr("Save Settings")
                 enabled: root.detail !== null && !root.detail.saving && !root.detail.loading

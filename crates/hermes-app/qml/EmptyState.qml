@@ -37,7 +37,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
         }
 
-        Button {
+        HButton {
             anchors.horizontalCenter: parent.horizontalCenter
             visible: root.showAction && root.actionLabel !== ""
             text: root.actionLabel

@@ -22,7 +22,7 @@ Item {
     property bool probeBrowserMode: app.probeDone && app.authMode === "browser"
     property bool providerComboVisible: root.probeBasicMode && app.providersDisplay.length > 1
 
-    ScrollView {
+    HScrollView {
         id: formScroll
         anchors.fill: parent
         visible: !app.connected
@@ -81,7 +81,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: 8
 
-                        Button {
+                        HButton {
                             Layout.fillWidth: true
                             text: qsTr("Enter as %1").arg(app.profileNames[index])
                             enabled: !app.busy
@@ -91,7 +91,7 @@ Item {
                             text: app.profileDetails[index]
                             opacity: 0.7
                         }
-                        ToolButton {
+                        HToolButton {
                             text: qsTr("Remove")
                             enabled: !app.busy
                             onClicked: app.removeProfile(app.profileIds[index])
@@ -107,7 +107,7 @@ Item {
                 subtitle: qsTr("Probe a dashboard below and connect — the connection is saved here for future runs.")
             }
 
-            MenuSeparator { Layout.fillWidth: true; visible: app.profilesLoaded }
+            Rectangle { Layout.fillWidth: true; height: Theme.borderWidth; color: Theme.colorBorder; visible: app.profilesLoaded }
 
             // ── New connection form ──
 
@@ -115,7 +115,7 @@ Item {
                 text: qsTr("Server URL")
                 font.bold: true
             }
-            TextField {
+            HTextField {
                 id: urlField
                 Layout.fillWidth: true
                 enabled: !app.busy
@@ -127,13 +127,13 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
 
-                Button {
+                HButton {
                     text: qsTr("Probe")
                     enabled: !app.busy && urlField.text.length > 0
                     visible: !app.probeDone || probeBrowserMode || app.authMode === ""
                     onClicked: app.probe(urlField.text)
                 }
-                ToolButton {
+                HToolButton {
                     visible: app.probeDone && !app.busy
                     text: qsTr("Re-probe")
                     onClicked: app.probe(urlField.text)
@@ -160,7 +160,7 @@ Item {
                       : qsTr("Dashboard gate is off — token mode")
             }
 
-            TextField {
+            HTextField {
                 id: tokenField
                 Layout.fillWidth: true
                 visible: probeTokenMode
@@ -171,7 +171,7 @@ Item {
 
                 RowLayout {
                     width: parent.width
-                    ToolButton {
+                    HToolButton {
                         text: tokenField.tokenRevealed ? qsTr("Hide") : qsTr("Show")
                         onClicked: tokenField.tokenRevealed = !tokenField.tokenRevealed
                     }
@@ -186,14 +186,14 @@ Item {
                 text: qsTr("No embedded session token found in the dashboard page — paste one (for example from ~/.hermes/dashboard-token.txt).")
             }
 
-            TextField {
+            HTextField {
                 id: usernameField
                 Layout.fillWidth: true
                 visible: probeBasicMode
                 enabled: !app.busy
                 placeholderText: qsTr("Username")
             }
-            TextField {
+            HTextField {
                 id: passwordField
                 Layout.fillWidth: true
                 visible: probeBasicMode
@@ -201,7 +201,7 @@ Item {
                 echoMode: TextInput.Password
                 placeholderText: qsTr("Password")
             }
-            ComboBox {
+            HComboBox {
                 id: providerCombo
                 Layout.fillWidth: true
                 visible: providerComboVisible
@@ -216,7 +216,7 @@ Item {
                 text: qsTr("Browser sign-in is not supported in the desktop app yet.")
             }
 
-            TextField {
+            HTextField {
                 id: nameField
                 Layout.fillWidth: true
                 visible: app.probeDone
@@ -237,7 +237,7 @@ Item {
                 visible: !app.busy
                 spacing: 8
 
-                Button {
+                HButton {
                     text: qsTr("Connect")
                     visible: app.probeDone && !probeBrowserMode
                     enabled: app.probeDone && !app.busy
@@ -251,7 +251,7 @@ Item {
                             : "")
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Refresh session token")
                     visible: app.formErrorAuth && app.failedConnection !== ""
                     enabled: !app.busy

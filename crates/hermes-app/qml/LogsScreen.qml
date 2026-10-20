@@ -51,7 +51,7 @@ Item {
     // One filter chip (mobile FilterChip): tap fires the one set* op the
     // engine reloads on. Desktop styling = the NavRail button shape; no
     // check icons (recorded delta).
-    component LogChip: Button {
+    component LogChip: HButton {
         id: chip
         required property string value
         required property string label
@@ -109,7 +109,7 @@ Item {
                 color: logs.autoRefresh ? Theme.colorSuccess : Theme.colorTextDim
                 font.pixelSize: Theme.fontSmall
             }
-            ToolButton {
+            HToolButton {
                 text: root.scrollPaused ? qsTr("Resume") : qsTr("Pause")
                 activeFocusOnTab: true
                 onClicked: root.scrollPaused = !root.scrollPaused
@@ -123,7 +123,7 @@ Item {
             Layout.margins: Theme.spaceSm
             spacing: Theme.spaceSm
 
-            TextField {
+            HTextField {
                 id: searchField
                 Layout.fillWidth: true
                 activeFocusOnTab: true
@@ -132,7 +132,7 @@ Item {
                 // forward only (idempotent, no two-way binding).
                 onTextChanged: logs.setSearch(text)
             }
-            ToolButton {
+            HToolButton {
                 visible: logs.searchQuery.length > 0
                 text: qsTr("Clear")
                 activeFocusOnTab: true
@@ -279,7 +279,7 @@ Item {
 
     // Jump-to-bottom affordance, visible only while scrolling is held
     // (mobile's paused-only FAB — desktop-native placement).
-    ToolButton {
+    HToolButton {
         id: jumpBottom
         visible: root.scrollPaused && logs.rowLines.length > 0
         text: qsTr("Scroll to bottom")

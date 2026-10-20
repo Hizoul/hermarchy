@@ -55,7 +55,7 @@ Item {
         panel.visible = false
         panel.closed()
     }
-    Dialog {
+    HDialog {
         id: killDialog
         modal: true
         title: qsTr("Kill process?")
@@ -73,13 +73,13 @@ Item {
             color: Theme.colorText
         }
         footer: DialogButtonBox {
-            Button {
+            HButton {
                 text: qsTr("Cancel")
                 flat: true
                 activeFocusOnTab: true
                 onClicked: killDialog.reject()
             }
-            Button {
+            HButton {
                 text: qsTr("Kill")
                 activeFocusOnTab: true
                 onClicked: killDialog.accept()
@@ -104,7 +104,7 @@ Item {
                 font.bold: true
                 color: Theme.colorText
             }
-            ToolButton {
+            HToolButton {
                 text: qsTr("Close")
                 activeFocusOnTab: true
                 onClicked: panel.requestClose()
@@ -142,7 +142,7 @@ Item {
 
                     // The row header toggles the expanded tail (mobile card
                     // tap parity); text content by Tab-visible Button.
-                    Button {
+                    HButton {
                         id: head
                         Layout.fillWidth: true
                         flat: true
@@ -216,7 +216,7 @@ Item {
                                    row.expanded ? -1 : row.index
                     }
 
-                    ToolButton {
+                    HToolButton {
                         text: qsTr("Kill")
                         activeFocusOnTab: true
                         onClicked: killDialog.openFor(row.rowId, row.procTitle)
@@ -262,7 +262,7 @@ Item {
         }
 
         // ── footer: stop-all = the /stop parity action ──
-        Button {
+        HButton {
             text: qsTr("Stop all")
             enabled: chat.procRunningCount > 0
             activeFocusOnTab: true

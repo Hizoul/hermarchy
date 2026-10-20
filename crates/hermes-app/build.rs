@@ -17,6 +17,22 @@ fn main() {
             .qml_file("qml/main.qml")
             .qml_files([
                 "qml/ConnectScreen.qml",
+                // Q2 themed control set (H* wrappers over QtQuick.Templates)
+                "qml/HButton.qml",
+                "qml/HToolButton.qml",
+                "qml/HTextField.qml",
+                "qml/HTextArea.qml",
+                "qml/HComboBox.qml",
+                "qml/HCheckBox.qml",
+                "qml/HSwitch.qml",
+                "qml/HScrollBar.qml",
+                "qml/HScrollView.qml",
+                "qml/HGroupBox.qml",
+                "qml/HPopup.qml",
+                "qml/HDialog.qml",
+                "qml/HDrawer.qml",
+                "qml/HMenu.qml",
+                "qml/HMenuItem.qml",
                 "qml/LoadingState.qml",
                 "qml/ErrorState.qml",
                 "qml/EmptyState.qml",

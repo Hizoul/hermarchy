@@ -62,21 +62,21 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            HButton {
                 text: qsTr("Installed")
                 highlighted: skills.view === "installed"
                 activeFocusOnTab: true
                 onClicked: skills.setView("installed")
             }
 
-            Button {
+            HButton {
                 text: qsTr("Browse Hub")
                 highlighted: skills.view === "hub"
                 activeFocusOnTab: true
                 onClicked: skills.setView("hub")
             }
 
-            Button {
+            HButton {
                 visible: skills.view === "installed"
                 text: skills.updating ? qsTr("Updating…") : qsTr("Update from hub")
                 enabled: !skills.updating
@@ -84,7 +84,7 @@ Item {
                 onClicked: skills.updateAll()
             }
 
-            Button {
+            HButton {
                 text: qsTr("Refresh")
                 activeFocusOnTab: true
                 onClicked: skills.view === "hub" ? skills.loadHubSources() : skills.refresh()
@@ -119,7 +119,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: Theme.spaceSm
 
-                TextField {
+                HTextField {
                     Layout.fillWidth: true
                     placeholderText: qsTr("Search skills…")
                     text: skills.searchQuery
@@ -127,21 +127,21 @@ Item {
                     onTextEdited: skills.setSearchQuery(text)
                 }
 
-                Button {
+                HButton {
                     text: qsTr("All statuses")
                     highlighted: skills.status === "all"
                     activeFocusOnTab: true
                     onClicked: skills.setStatusFilter("all")
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Enabled")
                     highlighted: skills.status === "enabled"
                     activeFocusOnTab: true
                     onClicked: skills.setStatusFilter("enabled")
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Disabled")
                     highlighted: skills.status === "disabled"
                     activeFocusOnTab: true
@@ -156,7 +156,7 @@ Item {
                 Repeater {
                     model: skills.categories
 
-                    delegate: Button {
+                    delegate: HButton {
                         required property string modelData
                         text: modelData
                         highlighted: skills.activeCategory === modelData
@@ -170,7 +170,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: Theme.spaceXs
 
-                Button {
+                HButton {
                     text: qsTr("All sources")
                     highlighted: skills.activeSource === ""
                     activeFocusOnTab: true
@@ -180,7 +180,7 @@ Item {
                 Repeater {
                     model: skills.sources
 
-                    delegate: Button {
+                    delegate: HButton {
                         required property string modelData
                         text: modelData
                         highlighted: skills.activeSource === modelData
@@ -213,7 +213,7 @@ Item {
                           : qsTr("Try another category, source or status.")
             }
 
-            ScrollView {
+            HScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -280,7 +280,7 @@ Item {
                                     }
                                 }
 
-                                Switch {
+                                HSwitch {
                                     checked: skills.skillEnabled[skillCard.index] === "true"
                                     enabled: skills.toggling === ""
                                     activeFocusOnTab: true
@@ -294,13 +294,13 @@ Item {
                                     }
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Edit")
                                     activeFocusOnTab: true
                                     onClicked: skills.openEditor(skills.skillNames[skillCard.index])
                                 }
 
-                                Button {
+                                HButton {
                                     visible: skills.skillUninstallable[skillCard.index] === "true"
                                     enabled: skills.uninstalling === ""
                                     text: skills.uninstalling === skills.skillNames[skillCard.index]
@@ -327,7 +327,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: Theme.spaceSm
 
-                TextField {
+                HTextField {
                     id: hubField
                     Layout.fillWidth: true
                     placeholderText: qsTr("Search skill hub…")
@@ -339,14 +339,14 @@ Item {
                     }
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Search Hub")
                     enabled: hubField.text.trim() !== "" && !skills.hubSearching
                     activeFocusOnTab: true
                     onClicked: skills.hubSearch(hubField.text.trim())
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Clear")
                     visible: !skills.hubLanding
                     activeFocusOnTab: true
@@ -388,7 +388,7 @@ Item {
             }
 
             // ── landing: sources + featured (before any search) ──
-            ScrollView {
+            HScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -488,13 +488,13 @@ Item {
                                     }
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Details")
                                     activeFocusOnTab: true
                                     onClicked: skills.preview(skills.hubFeaturedIdentifiers[featuredCard.index])
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Install")
                                     enabled: skills.installing === ""
                                     activeFocusOnTab: true
@@ -515,7 +515,7 @@ Item {
             }
 
             // ── results ──
-            ScrollView {
+            HScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -600,13 +600,13 @@ Item {
                                     }
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Details")
                                     activeFocusOnTab: true
                                     onClicked: skills.preview(skills.hubIdentifiers[hubCard.index])
                                 }
 
-                                Button {
+                                HButton {
                                     enabled: skills.installing === "" && skills.hubInstalled[hubCard.index] !== "true"
                                     text: skills.hubInstalled[hubCard.index] === "true" ? qsTr("Installed")
                                           : skills.installing === skills.hubIdentifiers[hubCard.index]
@@ -623,7 +623,7 @@ Item {
     }
 
     // ── content editor (SkillEditorDialog: read → edit → save) ──────────
-    Popup {
+    HPopup {
         id: editorPopup
         modal: true
         focus: true
@@ -655,7 +655,7 @@ Item {
                 Layout.fillHeight: true
                 active: skills.editorOpen
 
-                sourceComponent: TextArea {
+                sourceComponent: HTextArea {
                     text: skills.editorText
                     readOnly: skills.editorLoading || skills.editorSaving
                     placeholderText: skills.editorLoading ? qsTr("Loading…") : qsTr("Enter skill content…")
@@ -685,13 +685,13 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                HButton {
                     text: qsTr("Cancel")
                     activeFocusOnTab: true
                     onClicked: root.requestEditorClose()
                 }
 
-                Button {
+                HButton {
                     text: skills.editorSaving ? qsTr("Saving…") : qsTr("Save")
                     enabled: skills.editorDirty && !skills.editorSaving && !skills.editorLoading
                     highlighted: true
@@ -703,7 +703,7 @@ Item {
     }
 
     // ── discard confirm (cancel with unsaved changes) ──
-    Popup {
+    HPopup {
         id: discardPopup
         modal: true
         closePolicy: Popup.NoAutoClose
@@ -736,12 +736,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button {
+                HButton {
                     text: qsTr("Keep editing")
                     activeFocusOnTab: true
                     onClicked: root.discardOpen = false
                 }
-                Button {
+                HButton {
                     text: qsTr("Discard")
                     activeFocusOnTab: true
                     onClicked: {
@@ -754,7 +754,7 @@ Item {
     }
 
     // ── uninstall confirm (the engine refuses any write without it) ──
-    Popup {
+    HPopup {
         id: uninstallPopup
         modal: true
         closePolicy: Popup.NoAutoClose
@@ -787,12 +787,12 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button {
+                HButton {
                     text: qsTr("Cancel")
                     activeFocusOnTab: true
                     onClicked: skills.cancelUninstall()
                 }
-                Button {
+                HButton {
                     text: qsTr("Uninstall")
                     highlighted: true
                     activeFocusOnTab: true
@@ -803,7 +803,7 @@ Item {
     }
 
     // ── hub detail: full preview + the advisory scan (never installs) ──
-    Popup {
+    HPopup {
         id: detailPopup
         modal: true
         closePolicy: Popup.NoAutoClose
@@ -846,7 +846,7 @@ Item {
                 color: Theme.colorError
             }
 
-            ScrollView {
+            HScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -866,7 +866,7 @@ Item {
                 Layout.fillWidth: true
                 spacing: Theme.spaceSm
 
-                Button {
+                HButton {
                     text: skills.scanLoading ? qsTr("Scanning…") : qsTr("Scan")
                     enabled: !skills.scanLoading
                     activeFocusOnTab: true
@@ -912,7 +912,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
-                Button {
+                HButton {
                     text: qsTr("Close")
                     activeFocusOnTab: true
                     onClicked: root.closeDetail()

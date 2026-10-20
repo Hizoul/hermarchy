@@ -73,7 +73,7 @@ Item {
             font.pixelSize: Theme.fontSmall
             color: Theme.colorText
         }
-        TextField {
+        HTextField {
             Layout.fillWidth: true
             activeFocusOnTab: true
             text: deliverRoot.value
@@ -86,7 +86,7 @@ Item {
             Repeater {
                 model: cron.editorDeliveryOptions.length
 
-                delegate: ToolButton {
+                delegate: HToolButton {
                     id: deliverChip
                     required property int index
                     text: cron.editorDeliveryNames[deliverChip.index]
@@ -128,7 +128,7 @@ Item {
 
     // One quick action (mobile IconButton — desktop ToolButton shape with
     // the NavRail focus ring).
-    component RowAction: ToolButton {
+    component RowAction: HToolButton {
         id: actionRoot
         required property string label
         property color tint: Theme.colorText
@@ -177,12 +177,12 @@ Item {
                 color: Theme.colorTextDim
                 font.pixelSize: Theme.fontSmall
             }
-            ToolButton {
+            HToolButton {
                 text: qsTr("New job")
                 activeFocusOnTab: true
                 onClicked: cron.openEditorNew()
             }
-            ToolButton {
+            HToolButton {
                 text: qsTr("Refresh")
                 activeFocusOnTab: true
                 onClicked: cron.refresh()
@@ -427,12 +427,12 @@ Item {
                     spacing: Theme.spaceXs
 
                     Item { Layout.fillWidth: true; height: 1 }
-                    Button {
+                    HButton {
                         text: qsTr("Cancel")
                         activeFocusOnTab: true
                         onClicked: cron.cancelDelete()
                     }
-                    Button {
+                    HButton {
                         text: qsTr("Delete")
                         activeFocusOnTab: true
                         onClicked: cron.confirmDelete()
@@ -483,7 +483,7 @@ Item {
                         font.bold: true
                         color: Theme.colorText
                     }
-                    ToolButton {
+                    HToolButton {
                         text: qsTr("Cancel")
                         activeFocusOnTab: true
                         onClicked: root.editorCancel()
@@ -499,7 +499,7 @@ Item {
                 }
 
                 // ── the form (scrolls like mobile's verticalScroll column) ──
-                ScrollView {
+                HScrollView {
                     id: editorScroll
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -528,7 +528,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorText
                             }
-                            ComboBox {
+                            HComboBox {
                                 id: startFrom
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
@@ -593,7 +593,7 @@ Item {
 
                                 // enum / weekdays slots → the options combo
                                 // (mobile BlueprintSlotField 854-861).
-                                ComboBox {
+                                HComboBox {
                                     visible: name !== "deliver"
                                              && (t === "enum" || t === "weekdays")
                                     Layout.fillWidth: true
@@ -611,7 +611,7 @@ Item {
 
                                 // text slots (+ the time placeholder /
                                 // the help line, mobile 863-888).
-                                TextField {
+                                HTextField {
                                     visible: name !== "deliver" && t !== "enum"
                                              && t !== "weekdays"
                                     Layout.fillWidth: true
@@ -645,7 +645,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorText
                             }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorName
@@ -658,7 +658,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorText
                             }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorSchedule
@@ -679,7 +679,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorText
                             }
-                            TextArea {
+                            HTextArea {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 120
                                 activeFocusOnTab: true
@@ -711,7 +711,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorText
                             }
-                            TextArea {
+                            HTextArea {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 100
                                 activeFocusOnTab: true
@@ -721,7 +721,7 @@ Item {
                             }
 
                             Label { text: qsTr("Model"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorModel
@@ -729,7 +729,7 @@ Item {
                             }
 
                             Label { text: qsTr("Provider"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorProvider
@@ -737,7 +737,7 @@ Item {
                             }
 
                             Label { text: qsTr("Base URL"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorBaseUrl
@@ -745,7 +745,7 @@ Item {
                             }
 
                             Label { text: qsTr("Script"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorScript
@@ -753,7 +753,7 @@ Item {
                             }
 
                             Label { text: qsTr("Work Directory"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: cron.editorWorkdir
@@ -762,7 +762,7 @@ Item {
 
                             // No agent (mobile checkbox 611-625): monitor
                             // clears when it turns ON (engine rule).
-                            CheckBox {
+                            HCheckBox {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: qsTr("No agent (script-only)")
@@ -772,7 +772,7 @@ Item {
                             }
 
                             // Run continuity (mobile 627-649).
-                            CheckBox {
+                            HCheckBox {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 text: qsTr("Run continuity")
@@ -796,7 +796,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorText
                             }
-                            ComboBox {
+                            HComboBox {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 enabled: !cron.editorNoAgent
@@ -810,7 +810,7 @@ Item {
                                     cron.setMonitorMode(mode)
                                 }
                             }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 enabled: !cron.editorNoAgent
@@ -824,7 +824,7 @@ Item {
                                 font.pixelSize: Theme.fontSmall
                                 color: Theme.colorTextDim
                             }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 activeFocusOnTab: true
                                 enabled: !cron.editorNoAgent
@@ -864,7 +864,7 @@ Item {
                         color: Theme.colorError
                     }
                     Item { Layout.fillWidth: true; visible: cron.editorError.length === 0; height: 1 }
-                    Button {
+                    HButton {
                         text: qsTr("Save")
                         activeFocusOnTab: true
                         enabled: !cron.editorSaving && !cron.editorLoading
@@ -919,12 +919,12 @@ Item {
                     spacing: Theme.spaceXs
 
                     Item { Layout.fillWidth: true; height: 1 }
-                    Button {
+                    HButton {
                         text: qsTr("Cancel")
                         activeFocusOnTab: true
                         onClicked: root.editorDiscardPending = false
                     }
-                    Button {
+                    HButton {
                         text: qsTr("Discard")
                         activeFocusOnTab: true
                         onClicked: root.editorDiscard()

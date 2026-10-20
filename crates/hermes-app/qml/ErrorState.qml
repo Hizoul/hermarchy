@@ -26,7 +26,7 @@ Item {
             horizontalAlignment: Text.AlignHCenter
         }
 
-        Button {
+        HButton {
             visible: root.showRetry
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("Retry")

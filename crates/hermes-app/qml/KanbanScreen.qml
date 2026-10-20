@@ -151,7 +151,7 @@ Item {
     }
 
     // One board tab / affordance (NavRail/CronScreen focus-ring shape).
-    component TabAction: ToolButton {
+    component TabAction: HToolButton {
         id: actionRoot
 
         activeFocusOnTab: true
@@ -187,7 +187,7 @@ Item {
                 text: kanban.syncStatus
                 slot: kanban.syncSlot
             }
-            ToolButton {
+            HToolButton {
                 text: qsTr("Refresh")
                 activeFocusOnTab: true
                 onClicked: kanban.refresh()
@@ -333,7 +333,7 @@ Item {
                                     color: Theme.colorTextDim
                                 }
                                 Item { Layout.fillHeight: true }
-                                ToolButton {
+                                HToolButton {
                                     text: qsTr(">")
                                     activeFocusOnTab: true
                                     Layout.alignment: Qt.AlignHCenter
@@ -362,7 +362,7 @@ Item {
                                     font.bold: true
                                     color: Theme.colorText
                                 }
-                                ToolButton {
+                                HToolButton {
                                     text: qsTr("<")
                                     activeFocusOnTab: true
                                     onClicked: kanban.toggleCollapse(

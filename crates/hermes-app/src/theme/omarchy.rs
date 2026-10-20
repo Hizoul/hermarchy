@@ -905,7 +905,12 @@ mod tests {
         assert_eq!(scale.font_heading, 16, "base × 1.333");
         assert_eq!(scale.font_title, 14, "base × 1.167");
         assert_eq!(
-            (scale.space_xs, scale.space_sm, scale.space_md, scale.space_lg),
+            (
+                scale.space_xs,
+                scale.space_sm,
+                scale.space_md,
+                scale.space_lg
+            ),
             (3, 9, 18, 27),
             "spacing scale multiplies each token"
         );
@@ -952,7 +957,11 @@ mod tests {
         );
         let c = &theme.palette.controls;
         assert_eq!(hex(&c.hover_fill), "#ff0000", "hover uses its own colour");
-        assert_eq!(hex(&c.selected_fill), "#00ff00", "selected uses its own colour");
+        assert_eq!(
+            hex(&c.selected_fill),
+            "#00ff00",
+            "selected uses its own colour"
+        );
         assert!(
             (c.fill.alpha_f() - 0.04).abs() < 1e-2,
             "normal fill keeps the flat default alpha"

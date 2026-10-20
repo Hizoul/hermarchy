@@ -52,7 +52,7 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            TextField {
+            HTextField {
                 id: searchField
                 Layout.preferredWidth: 220
                 placeholderText: qsTr("Search keys…")
@@ -60,12 +60,12 @@ Item {
                 onTextEdited: envKeys.setSearchQuery(text)
             }
 
-            Button {
+            HButton {
                 text: qsTr("Add key")
                 onClicked: envKeys.openAdd()
             }
 
-            Button {
+            HButton {
                 text: qsTr("Refresh")
                 enabled: !envKeys.loading
                 onClicked: envKeys.refresh()
@@ -107,7 +107,7 @@ Item {
                     }
                 }
 
-                Button {
+                HButton {
                     text: envKeys.restarting ? qsTr("Restarting…") : qsTr("Restart gateway")
                     enabled: !envKeys.restarting
                     onClicked: envKeys.requestRestart()
@@ -137,7 +137,7 @@ Item {
             Layout.fillWidth: true
             spacing: Theme.spaceXs
 
-            Button {
+            HButton {
                 text: qsTr("All") + " (" + envKeys.totalCount + ")"
                 highlighted: envKeys.activeCategory === ""
                 font.pixelSize: Theme.fontSmall
@@ -147,7 +147,7 @@ Item {
             Repeater {
                 model: envKeys.categories.length
 
-                delegate: Button {
+                delegate: HButton {
                     id: chipButton
                     required property int index
 
@@ -275,7 +275,7 @@ Item {
                                 }
                             }
 
-                            Button {
+                            HButton {
                                 text: keyDelegate.rowDeleting ? qsTr("Deleting…") : qsTr("Delete")
                                 enabled: !keyDelegate.rowDeleting
                                 visible: !keyDelegate.editing
@@ -313,7 +313,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: Theme.spaceXs
 
-                            TextField {
+                            HTextField {
                                 id: editField
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("Key value")
@@ -326,17 +326,17 @@ Item {
 
                                 Item { Layout.fillWidth: true }
 
-                                Button {
+                                HButton {
                                     text: keyDelegate.editShown ? qsTr("Hide") : qsTr("Show")
                                     onClicked: keyDelegate.editShown = !keyDelegate.editShown
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Cancel")
                                     onClicked: keyDelegate.editing = false
                                 }
 
-                                Button {
+                                HButton {
                                     id: saveEdit
                                     text: qsTr("Save")
                                     onClicked: {
@@ -360,7 +360,7 @@ Item {
                                 color: keyDelegate.rowIsSet ? Theme.colorText : Theme.colorTextDim
                             }
 
-                            Button {
+                            HButton {
                                 visible: keyDelegate.rowIsSet
                                 text: keyDelegate.rowRevealed ? qsTr("Hide value") : qsTr("Reveal")
                                 font.pixelSize: Theme.fontSmall
@@ -369,14 +369,14 @@ Item {
                                            : envKeys.reveal(keyDelegate.rowKey)
                             }
 
-                            Button {
+                            HButton {
                                 visible: keyDelegate.rowRevealed && envKeys.rowValues[index] !== ""
                                 text: qsTr("Copy value")
                                 font.pixelSize: Theme.fontSmall
                                 onClicked: root.copyValue(envKeys.rowValues[index])
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Edit")
                                 font.pixelSize: Theme.fontSmall
                                 onClicked: {
@@ -393,7 +393,7 @@ Item {
     }
 
     // ── delete confirm (engine-owned gate) ──
-    Popup {
+    HPopup {
         id: deletePopup
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -424,12 +424,12 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                HButton {
                     text: qsTr("Cancel")
                     onClicked: envKeys.dismissDelete()
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Delete")
                     onClicked: envKeys.confirmDelete()
                 }
@@ -438,7 +438,7 @@ Item {
     }
 
     // ── restart confirm (engine-owned gate) ──
-    Popup {
+    HPopup {
         id: restartPopup
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -467,12 +467,12 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                HButton {
                     text: qsTr("Cancel")
                     onClicked: envKeys.dismissRestart()
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Restart gateway")
                     onClicked: envKeys.confirmRestart()
                 }
@@ -481,7 +481,7 @@ Item {
     }
 
     // ── add dialog (engine owns open/adding; the fields are typed text) ──
-    Popup {
+    HPopup {
         id: addPopup
         parent: Overlay.overlay
         anchors.centerIn: parent
@@ -506,7 +506,7 @@ Item {
                 color: Theme.colorText
             }
 
-            TextField {
+            HTextField {
                 id: nameField
                 Layout.fillWidth: true
                 enabled: !envKeys.adding
@@ -516,7 +516,7 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
 
-                TextField {
+                HTextField {
                     id: valueField
                     Layout.fillWidth: true
                     enabled: !envKeys.adding
@@ -524,7 +524,7 @@ Item {
                     echoMode: addPopup.valueShown ? TextInput.Normal : TextInput.Password
                 }
 
-                Button {
+                HButton {
                     text: addPopup.valueShown ? qsTr("Hide") : qsTr("Show")
                     onClicked: addPopup.valueShown = !addPopup.valueShown
                 }
@@ -535,13 +535,13 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                HButton {
                     text: qsTr("Cancel")
                     enabled: !envKeys.adding
                     onClicked: envKeys.dismissAdd()
                 }
 
-                Button {
+                HButton {
                     text: envKeys.adding ? qsTr("Adding…") : qsTr("Add key")
                     enabled: !envKeys.adding && nameField.text.trim() !== "" && valueField.text.trim() !== ""
                     onClicked: envKeys.addKey(nameField.text, valueField.text)

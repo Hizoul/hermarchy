@@ -33,7 +33,7 @@ Item {
                 Repeater {
                     model: settings.sectionIds.length
 
-                    delegate: Button {
+                    delegate: HButton {
                         id: sectionButton
                         required property int index
 

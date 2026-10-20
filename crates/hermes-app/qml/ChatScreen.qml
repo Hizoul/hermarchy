@@ -62,7 +62,7 @@ Item {
                 font.bold: true
                 color: Theme.colorText
             }
-            ToolButton {
+            HToolButton {
                 id: sessionsButton
                 text: chat.sessionIds.length > 1
                       ? qsTr("Sessions (%1)").arg(chat.sessionIds.length)
@@ -71,12 +71,12 @@ Item {
                 activeFocusOnTab: true
                 onClicked: sessionMenu.popup(sessionsButton, 0, sessionsButton.height)
             }
-            Button {
+            HButton {
                 text: qsTr("New chat")
                 activeFocusOnTab: true
                 onClicked: chat.newSession()
             }
-            Button {
+            HButton {
                 text: qsTr("Processes")
                 activeFocusOnTab: true
                 onClicked: root.processesOpen = true
@@ -88,11 +88,11 @@ Item {
             }
         }
 
-        Menu {
+        HMenu {
             id: sessionMenu
             Repeater {
                 model: chat.sessionIds.length
-                delegate: MenuItem {
+                delegate: HMenuItem {
                     required property int index
                     text: chat.sessionTitles[index].length > 0
                           ? chat.sessionTitles[index]
@@ -219,7 +219,7 @@ Item {
             Layout.margins: Theme.spaceSm
             spacing: Theme.spaceSm
 
-            TextArea {
+            HTextArea {
                 id: composer
                 Layout.fillWidth: true
                 wrapMode: TextArea.Wrap
@@ -237,13 +237,13 @@ Item {
                     }
                 }
             }
-            Button {
+            HButton {
                 visible: chat.turning
                 text: qsTr("Stop")
                 activeFocusOnTab: true
                 onClicked: chat.interrupt()
             }
-            Button {
+            HButton {
                 visible: !chat.turning
                 text: qsTr("Send")
                 activeFocusOnTab: true

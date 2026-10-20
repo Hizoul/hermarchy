@@ -62,7 +62,7 @@ Item {
                 font.pixelSize: Theme.fontSmall
             }
 
-            Button {
+            HButton {
                 text: qsTr("Refresh")
                 enabled: !modelSettings.loading && !modelSettings.catalogLoading
                 onClicked: modelSettings.refresh(true)
@@ -105,7 +105,7 @@ Item {
             }
         }
 
-        ScrollView {
+        HScrollView {
             id: scroll
             visible: !modelSettings.loading
             Layout.fillWidth: true
@@ -206,7 +206,7 @@ Item {
                                 wrapMode: Text.Wrap
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Change")
                                 onClicked: modelSettings.openPicker("main")
                             }
@@ -229,7 +229,7 @@ Item {
                                 color: Theme.colorTextDim
                             }
 
-                            Button {
+                            HButton {
                                 text: root.auxOpen ? qsTr("Hide") : qsTr("Configure")
                                 onClicked: root.auxOpen = !root.auxOpen
                             }
@@ -272,14 +272,14 @@ Item {
                                         }
                                     }
 
-                                    Button {
+                                    HButton {
                                         text: qsTr("Change")
                                         onClicked: modelSettings.openPicker("aux:" + modelSettings.auxKeys[auxRow.index])
                                     }
                                 }
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Reset all to auto")
                                 enabled: !modelSettings.busy
                                 onClicked: modelSettings.resetAux()
@@ -303,7 +303,7 @@ Item {
                                 color: Theme.colorTextDim
                             }
 
-                            Button {
+                            HButton {
                                 text: root.moaOpen ? qsTr("Hide") : qsTr("Configure")
                                 enabled: modelSettings.moaPresent
                                 onClicked: root.moaOpen = !root.moaOpen
@@ -341,7 +341,7 @@ Item {
                             Repeater {
                                 model: modelSettings.moaPresets.length
 
-                                delegate: Button {
+                                delegate: HButton {
                                     id: presetButton
                                     required property int index
                                     text: modelSettings.moaPresets[presetButton.index]
@@ -364,14 +364,14 @@ Item {
 
                             Item { Layout.fillWidth: true }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Set as default")
                                 enabled: modelSettings.moaPresets.length > 1
                                          && modelSettings.moaSelected !== modelSettings.moaDefault
                                 onClicked: modelSettings.moaSetDefault()
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Delete preset")
                                 enabled: modelSettings.moaPresets.length > 1
                                 onClicked: modelSettings.moaDeletePreset()
@@ -382,7 +382,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSm
 
-                            TextField {
+                            HTextField {
                                 id: newPreset
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("New preset name")
@@ -390,7 +390,7 @@ Item {
                                 onTextEdited: root.newPresetName = text
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Add preset")
                                 enabled: root.newPresetName.trim() !== ""
                                 onClicked: {
@@ -423,12 +423,12 @@ Item {
                                     wrapMode: Text.Wrap
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Change")
                                     onClicked: modelSettings.openPicker("moa-ref:" + refRow.index)
                                 }
 
-                                Button {
+                                HButton {
                                     text: qsTr("Remove")
                                     visible: modelSettings.moaRefRows.length > 1
                                     onClicked: modelSettings.moaRemoveReference(refRow.index)
@@ -440,7 +440,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSm
 
-                            Button {
+                            HButton {
                                 text: qsTr("Add reference")
                                 onClicked: modelSettings.moaAddReference()
                             }
@@ -452,13 +452,13 @@ Item {
                                 wrapMode: Text.Wrap
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Change aggregator")
                                 onClicked: modelSettings.openPicker("moa-agg")
                             }
                         }
 
-                        CheckBox {
+                        HCheckBox {
                             text: qsTr("Preset enabled")
                             checked: modelSettings.moaEnabled
                             onToggled: modelSettings.moaSetEnabled(checked)
@@ -472,7 +472,7 @@ Item {
                             rowSpacing: Theme.spaceXs
 
                             Label { text: qsTr("Reference temperature"); color: Theme.colorTextDim }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 text: modelSettings.moaReferenceTemperature
                                 placeholderText: qsTr("provider default")
@@ -480,7 +480,7 @@ Item {
                             }
 
                             Label { text: qsTr("Aggregator temperature"); color: Theme.colorTextDim }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 text: modelSettings.moaAggregatorTemperature
                                 placeholderText: qsTr("provider default")
@@ -488,7 +488,7 @@ Item {
                             }
 
                             Label { text: qsTr("Reference timeout (s)"); color: Theme.colorTextDim }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 text: modelSettings.moaReferenceTimeout
                                 placeholderText: qsTr("unset")
@@ -496,14 +496,14 @@ Item {
                             }
 
                             Label { text: qsTr("Max tokens"); color: Theme.colorTextDim }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 text: modelSettings.moaMaxTokens
                                 onEditingFinished: modelSettings.moaSetField("max_tokens", text)
                             }
 
                             Label { text: qsTr("Degraded reference policy"); color: Theme.colorTextDim }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 text: modelSettings.moaDegradedPolicy
                                 placeholderText: qsTr("loud")
@@ -511,7 +511,7 @@ Item {
                             }
 
                             Label { text: qsTr("Fanout"); color: Theme.colorTextDim }
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 text: modelSettings.moaFanout
                                 placeholderText: qsTr("unset")
@@ -525,13 +525,13 @@ Item {
 
                             Item { Layout.fillWidth: true }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Discard changes")
                                 enabled: modelSettings.moaDirty
                                 onClicked: modelSettings.moaDiscard()
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Save MoA config")
                                 enabled: modelSettings.moaDirty && !modelSettings.busy
                                 onClicked: modelSettings.moaSave()
@@ -567,7 +567,7 @@ Item {
                                 wrapMode: Text.Wrap
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Back to worker profile")
                                 enabled: modelSettings.pickerTargetKey !== "profile"
                                 onClicked: modelSettings.closePicker()
@@ -578,7 +578,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: Theme.spaceSm
 
-                            ComboBox {
+                            HComboBox {
                                 id: providerBox
                                 Layout.preferredWidth: 220
                                 model: root.providerChoices()
@@ -587,7 +587,7 @@ Item {
                                     index === 0 ? "" : modelSettings.providerSlugs[index - 1])
                             }
 
-                            TextField {
+                            HTextField {
                                 Layout.fillWidth: true
                                 placeholderText: qsTr("Search models or providers")
                                 text: modelSettings.pickerQuery
@@ -683,12 +683,12 @@ Item {
 
                             Item { Layout.fillWidth: true }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Cancel")
                                 onClicked: modelSettings.dismissExpensive()
                             }
 
-                            Button {
+                            HButton {
                                 text: qsTr("Continue")
                                 onClicked: modelSettings.confirmExpensive()
                             }

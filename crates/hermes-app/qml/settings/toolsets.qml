@@ -39,7 +39,7 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            TextField {
+            HTextField {
                 Layout.preferredWidth: 220
                 placeholderText: qsTr("Search toolsets")
                 text: toolsets.searchQuery
@@ -53,7 +53,7 @@ Item {
                     { key: "disabled", label: qsTr("Disabled") }
                 ]
 
-                delegate: Button {
+                delegate: HButton {
                     required property var modelData
                     text: modelData.label
                     highlighted: toolsets.statusFilter === modelData.key
@@ -63,7 +63,7 @@ Item {
                 }
             }
 
-            Button {
+            HButton {
                 text: qsTr("Refresh")
                 enabled: !toolsets.listLoading
                 onClicked: toolsets.refresh()
@@ -210,13 +210,13 @@ Item {
                         }
                     }
 
-                    Switch {
+                    HSwitch {
                         checked: rowCard.row.enabled
                         activeFocusOnTab: true
                         onClicked: toolsets.toggle(rowCard.row.name)
                     }
 
-                    Button {
+                    HButton {
                         id: rowOpen
                         text: qsTr("Open")
                         activeFocusOnTab: true

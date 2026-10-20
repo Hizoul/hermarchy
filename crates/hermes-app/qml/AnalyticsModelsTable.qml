@@ -128,7 +128,7 @@ Item {
                     spacing: 0
                     Repeater {
                         model: root.cols
-                        delegate: Button {
+                        delegate: HButton {
                             required property string modelData
                             required property int index
                             width: root.widthOf(modelData)

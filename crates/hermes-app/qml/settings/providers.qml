@@ -57,7 +57,7 @@ Item {
         return tone === "success" ? Theme.colorSuccess : Theme.colorWarning
     }
 
-    ScrollView {
+    HScrollView {
         anchors.fill: parent
         contentWidth: availableWidth
 
@@ -81,7 +81,7 @@ Item {
 
                 Item { Layout.fillWidth: true }
 
-                Button {
+                HButton {
                     text: providers.providersLoading ? qsTr("Loading…") : qsTr("Refresh")
                     enabled: !providers.providersLoading
                     activeFocusOnTab: true
@@ -103,7 +103,7 @@ Item {
                     wrapMode: Text.Wrap
                 }
 
-                Button {
+                HButton {
                     text: qsTr("Dismiss")
                     activeFocusOnTab: true
                     onClicked: providers.clearToast()
@@ -214,7 +214,7 @@ Item {
                             wrapMode: Text.Wrap
                         }
 
-                        Button {
+                        HButton {
                             visible: providerRow.action === "connect" || providerRow.action === "how_to_connect"
                                      || providerRow.action === "in_progress"
                             enabled: providerRow.action !== "in_progress" && !providers.actingId
@@ -223,7 +223,7 @@ Item {
                             onClicked: providers.startFlow(providerRow.providerId)
                         }
 
-                        Button {
+                        HButton {
                             visible: providerRow.action === "disconnect"
                             enabled: !providers.actingId
                             text: providerRow.acting ? qsTr("Disconnecting…") : root.actionLabel("disconnect")
@@ -292,7 +292,7 @@ Item {
                         Layout.fillWidth: true
                         spacing: Theme.spaceXs
 
-                        Button {
+                        HButton {
                             Layout.fillWidth: true
                             text: qsTr("Open browser to authorize")
                             enabled: providers.flowAuthUrl !== ""
@@ -309,7 +309,7 @@ Item {
                             font.pixelSize: Theme.fontSmall
                         }
 
-                        TextField {
+                        HTextField {
                             id: codeField
                             Layout.fillWidth: true
                             placeholderText: qsTr("Authorization code")
@@ -391,28 +391,28 @@ Item {
 
                         Item { Layout.fillWidth: true }
 
-                        Button {
+                        HButton {
                             visible: providers.flowPhase === "waiting_code"
                             text: qsTr("Submit code")
                             activeFocusOnTab: true
                             onClicked: providers.submitCode()
                         }
 
-                        Button {
+                        HButton {
                             visible: providers.flowPhase === "waiting_code" || providers.flowPhase === "polling"
                             text: qsTr("Cancel")
                             activeFocusOnTab: true
                             onClicked: providers.cancelFlow()
                         }
 
-                        Button {
+                        HButton {
                             visible: providers.flowPhase === "done"
                             text: qsTr("Done")
                             activeFocusOnTab: true
                             onClicked: providers.dismissFlow()
                         }
 
-                        Button {
+                        HButton {
                             visible: providers.flowPhase === "error" || providers.flowPhase === "show_cli"
                             text: qsTr("Close")
                             activeFocusOnTab: true
@@ -448,7 +448,7 @@ Item {
                 Layout.rightMargin: Theme.spaceMd
                 spacing: Theme.spaceSm
 
-                TextField {
+                HTextField {
                     id: providerField
                     Layout.preferredWidth: 140
                     text: "openrouter"
@@ -456,7 +456,7 @@ Item {
                     activeFocusOnTab: true
                 }
 
-                TextField {
+                HTextField {
                     id: keyField
                     Layout.fillWidth: true
                     placeholderText: qsTr("API key")
@@ -464,14 +464,14 @@ Item {
                     activeFocusOnTab: true
                 }
 
-                TextField {
+                HTextField {
                     id: labelField
                     Layout.preferredWidth: 140
                     placeholderText: qsTr("Label")
                     activeFocusOnTab: true
                 }
 
-                Button {
+                HButton {
                     text: providers.poolAdding ? qsTr("Adding…") : qsTr("Add key")
                     enabled: keyField.text.trim() !== "" && !providers.poolAdding
                     activeFocusOnTab: true
@@ -539,7 +539,7 @@ Item {
                         }
                     }
 
-                    Button {
+                    HButton {
                         visible: poolRow.removable
                         text: qsTr("Remove")
                         activeFocusOnTab: true
@@ -558,7 +558,7 @@ Item {
     }
 
     // ── destructive confirmations ──
-    Dialog {
+    HDialog {
         id: disconnectDialog
         modal: true
         anchors.centerIn: Overlay.overlay
@@ -574,7 +574,7 @@ Item {
         onAccepted: providers.disconnect(root.pendingDisconnectId)
     }
 
-    Dialog {
+    HDialog {
         id: removeDialog
         modal: true
         anchors.centerIn: Overlay.overlay

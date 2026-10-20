@@ -23,7 +23,7 @@ Item {
         Repeater {
             model: shell.screenLabels.length
 
-            delegate: Button {
+            delegate: HButton {
                 id: navButton
                 required property int index
 

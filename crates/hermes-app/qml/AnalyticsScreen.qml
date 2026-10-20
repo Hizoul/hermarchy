@@ -118,7 +118,7 @@ Item {
     }
 
     // One day-window chip (mirrors the NavRail button shape).
-    component DayChip: Button {
+    component DayChip: HButton {
         required property string value
         readonly property bool current: Number(value) === analytics.days
         highlighted: current
@@ -144,7 +144,7 @@ Item {
         }
     }
 
-    ScrollView {
+    HScrollView {
         anchors.fill: parent
         contentWidth: availableWidth
         clip: true

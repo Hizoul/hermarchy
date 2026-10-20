@@ -37,7 +37,7 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            TextField {
+            HTextField {
                 id: searchField
                 visible: !config.yamlMode
                 Layout.preferredWidth: 220
@@ -46,19 +46,19 @@ Item {
                 onTextEdited: config.setSearchQuery(text)
             }
 
-            Button {
+            HButton {
                 text: config.yamlMode ? qsTr("Form view") : qsTr("Raw YAML")
                 onClicked: config.toggleYamlMode()
             }
 
-            Button {
+            HButton {
                 visible: !config.yamlMode
                 text: config.saving ? qsTr("Saving…") : qsTr("Save")
                 enabled: config.hasPendingChanges && !config.saving
                 onClicked: config.saveConfig()
             }
 
-            Button {
+            HButton {
                 visible: config.yamlMode
                 text: config.yamlSaving ? qsTr("Saving…") : qsTr("Save YAML")
                 enabled: !config.yamlSaving && !config.yamlLoading
@@ -100,16 +100,17 @@ Item {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: active
+                visible: active
                 active: config.yamlLoading
                 sourceComponent: LoadingState { subtitle: qsTr("Loading raw config…") }
             }
 
-            ScrollView {
+            HScrollView {
                 visible: !config.yamlLoading
                 Layout.fillWidth: true
                 Layout.fillHeight: true
 
-                TextArea {
+                HTextArea {
                     id: yamlArea
                     text: config.yamlText
                     wrapMode: TextArea.NoWrap
@@ -133,7 +134,7 @@ Item {
                 Repeater {
                     model: config.categories.length
 
-                    delegate: Button {
+                    delegate: HButton {
                         id: tabButton
                         required property int index
 
@@ -166,6 +167,7 @@ Item {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: active
+                visible: active
                 active: config.loading
                 sourceComponent: LoadingState { subtitle: qsTr("Loading config…") }
             }
@@ -173,6 +175,7 @@ Item {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: active
+                visible: active
                 active: !config.loading && config.error !== "" && config.rowKeys.length === 0
                 sourceComponent: ErrorState {
                     message: config.error
@@ -183,6 +186,7 @@ Item {
             Loader {
                 Layout.fillWidth: true
                 Layout.fillHeight: active
+                visible: active
                 active: !config.loading && config.error === "" && config.rowKeys.length === 0
                 sourceComponent: EmptyState {
                     title: qsTr("No fields in this category")
@@ -190,15 +194,20 @@ Item {
                 }
             }
 
-            ScrollView {
+            // A bare ListView (a Flickable) instead of ScrollView: the
+            // ScrollView wrapper left a large empty band above the rows.
+            Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 visible: !config.loading && config.rowKeys.length > 0
 
                 ListView {
                     id: rowList
+                    anchors.fill: parent
+                    clip: true
                     model: config.rowKeys.length
                     spacing: Theme.spaceXs
+                    ScrollBar.vertical: HScrollBar { policy: ScrollBar.AsNeeded }
 
                     delegate: RowLayout {
                         id: rowDelegate
@@ -226,19 +235,19 @@ Item {
                             }
                         }
 
-                        TextField {
+                        HTextField {
                             id: valueField
                             Layout.fillWidth: true
                             text: config.rowValues[index]
                             onEditingFinished: config.setField(rowDelegate.rowKey, text)
                         }
 
-                        Button {
+                        HButton {
                             text: qsTr("Default")
                             onClicked: config.resetField(rowDelegate.rowKey)
                         }
 
-                        Button {
+                        HButton {
                             visible: rowDelegate.rowClearable
                             text: qsTr("Clear")
                             onClicked: config.clearField(rowDelegate.rowKey)

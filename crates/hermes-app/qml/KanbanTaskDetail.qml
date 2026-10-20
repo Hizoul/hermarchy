@@ -90,7 +90,7 @@ Item {
             Layout.margins: Theme.spaceSm
             spacing: Theme.spaceSm
 
-            ToolButton {
+            HToolButton {
                 text: qsTr("←")
                 activeFocusOnTab: true
                 onClicked: root.backRequested()
@@ -130,7 +130,7 @@ Item {
             onRetry: kanban.openTask(kanban.detailTaskId)
         }
 
-        ScrollView {
+        HScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: kanban.detailTitle.length > 0
@@ -204,7 +204,7 @@ Item {
 
                 // ── meta (mobile table): status / assignee / priority /
                 // links / last failure ──
-                GroupBox {
+                HGroupBox {
                     title: qsTr("Details")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
@@ -230,7 +230,7 @@ Item {
 
                 // ── the task body (read-only on desktop — the editing flow
                 // is a recorded delta) ──
-                GroupBox {
+                HGroupBox {
                     visible: kanban.detailBody.length > 0
                     title: qsTr("Description")
                     Layout.fillWidth: true
@@ -245,7 +245,7 @@ Item {
                 }
 
                 // ── result / summary (mobile: result ?: latestSummary) ──
-                GroupBox {
+                HGroupBox {
                     visible: kanban.detailResult.length > 0
                     title: qsTr("Result")
                     Layout.fillWidth: true
@@ -258,7 +258,7 @@ Item {
                         color: Theme.colorText
                     }
                 }
-                GroupBox {
+                HGroupBox {
                     visible: kanban.detailSummary.length > 0
                              && kanban.detailSummary !== kanban.detailResult
                     title: qsTr("Summary")
@@ -298,7 +298,7 @@ Item {
                     Repeater {
                         model: kanban.detailActionLabels.length
 
-                        Button {
+                        HButton {
                             id: actionButton
                             required property int index
 
@@ -326,7 +326,7 @@ Item {
                         font.bold: true
                         color: Theme.colorTextDim
                     }
-                    TextArea {
+                    HTextArea {
                         id: answerArea
                         Layout.fillWidth: true
                         placeholderText: qsTr("Write the answer…")
@@ -336,7 +336,7 @@ Item {
                         placeholderTextColor: Theme.colorTextDim
                         selectByMouse: true
                     }
-                    Button {
+                    HButton {
                         text: qsTr("Answer & unblock")
                         activeFocusOnTab: true
                         enabled: !kanban.detailBusy && answerArea.text.trim().length > 0
@@ -348,7 +348,7 @@ Item {
                 }
 
                 // ── comments (author/body rows, mobile DiscussionTab) ──
-                GroupBox {
+                HGroupBox {
                     title: qsTr("Comments")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
@@ -390,7 +390,7 @@ Item {
                             }
                         }
 
-                        TextArea {
+                        HTextArea {
                             id: commentArea
                             Layout.fillWidth: true
                             placeholderText: qsTr("Write a comment…")
@@ -400,7 +400,7 @@ Item {
                             placeholderTextColor: Theme.colorTextDim
                             selectByMouse: true
                         }
-                        Button {
+                        HButton {
                             text: qsTr("Comment")
                             activeFocusOnTab: true
                             enabled: !kanban.detailBusy
@@ -414,7 +414,7 @@ Item {
                 }
 
                 // ── activity timeline (the KanbanEventFormatter rows) ──
-                GroupBox {
+                HGroupBox {
                     title: qsTr("Activity")
                     Layout.fillWidth: true
                     Layout.leftMargin: Theme.spaceSm
@@ -460,7 +460,7 @@ Item {
                     Layout.bottomMargin: Theme.spaceMd
                     spacing: Theme.spaceXs
 
-                    Button {
+                    HButton {
                         id: logToggle
                         activeFocusOnTab: true
                         text: logExpander.visible ? qsTr("Hide worker log") : qsTr("Show worker log")
@@ -554,13 +554,13 @@ Item {
                     spacing: Theme.spaceXs
 
                     Item { Layout.fillWidth: true; height: 1 }
-                    Button {
+                    HButton {
                         id: confirmCancel
                         text: qsTr("Cancel")
                         activeFocusOnTab: true
                         onClicked: root.confirmAction = ""
                     }
-                    Button {
+                    HButton {
                         text: root.confirmAction
                         activeFocusOnTab: true
                         onClicked: {
@@ -612,7 +612,7 @@ Item {
                     font.pixelSize: Theme.fontSmall
                     color: Theme.colorTextDim
                 }
-                TextArea {
+                HTextArea {
                     id: summaryArea
                     Layout.fillWidth: true
                     placeholderText: qsTr("Completion summary")
@@ -633,7 +633,7 @@ Item {
                     spacing: Theme.spaceXs
 
                     Item { Layout.fillWidth: true; height: 1 }
-                    Button {
+                    HButton {
                         text: qsTr("Cancel")
                         activeFocusOnTab: true
                         onClicked: {
@@ -641,7 +641,7 @@ Item {
                             root.summaryOpen = false
                         }
                     }
-                    Button {
+                    HButton {
                         text: qsTr("Complete")
                         activeFocusOnTab: true
                         enabled: summaryArea.text.trim().length > 0

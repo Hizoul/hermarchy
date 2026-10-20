@@ -18,6 +18,21 @@ ApplicationWindow {
     width: 720
     title: qsTr("rusty-hermes desktop")
     color: Theme.colorBackground
+    font.family: Theme.fontFamily
+    font.pixelSize: Theme.fontDefault
+    palette.window: Theme.colorBackground
+    palette.windowText: Theme.colorText
+    palette.text: Theme.colorText
+    palette.base: Theme.colorSurface
+    palette.alternateBase: Theme.colorSurfaceAlt
+    palette.button: Theme.colorControlFill
+    palette.buttonText: Theme.colorText
+    palette.highlight: Theme.colorAccent
+    palette.highlightedText: Theme.colorTextOnAccent
+    palette.placeholderText: Theme.colorTextDim
+    palette.mid: Theme.colorBorder
+    palette.toolTipBase: Theme.colorTooltipBackground
+    palette.toolTipText: Theme.colorTooltipText
 
     App {
         id: app

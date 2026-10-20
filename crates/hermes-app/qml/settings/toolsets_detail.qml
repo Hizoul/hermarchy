@@ -25,7 +25,7 @@ Item {
             Layout.fillWidth: true
             spacing: Theme.spaceSm
 
-            Button {
+            HButton {
                 text: qsTr("Back")
                 activeFocusOnTab: true
                 onClicked: toolsets.closeDetail()
@@ -40,7 +40,7 @@ Item {
 
             Item { Layout.fillWidth: true }
 
-            Button {
+            HButton {
                 text: qsTr("Refresh")
                 enabled: !toolsets.detailLoading
                 activeFocusOnTab: true
@@ -113,7 +113,7 @@ Item {
         }
 
         // ── provider cards ──
-        ScrollView {
+        HScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: toolsets.providerRows.length > 0
@@ -186,7 +186,7 @@ Item {
 
                                 Item { Layout.fillWidth: true }
 
-                                Button {
+                                HButton {
                                     text: card.provider.expanded ? qsTr("Hide") : qsTr("Show")
                                     activeFocusOnTab: true
                                     onClicked: toolsets.toggleProviderExpanded(card.provider.name)
@@ -199,7 +199,7 @@ Item {
                                 visible: card.provider.expanded
                                 spacing: Theme.spaceXs
 
-                                Button {
+                                HButton {
                                     visible: !card.provider.is_active
                                     text: qsTr("Use this backend")
                                     enabled: toolsets.selectingProvider === ""
@@ -251,7 +251,7 @@ Item {
 
                                             Item { Layout.fillWidth: true }
 
-                                            Button {
+                                            HButton {
                                                 visible: envRow.modelData.revealed === null
                                                 text: qsTr("Reveal")
                                                 enabled: envRow.modelData.is_set && !envRow.modelData.saving && !envRow.modelData.deleting
@@ -259,14 +259,14 @@ Item {
                                                 onClicked: toolsets.revealEnv(envRow.modelData.key)
                                             }
 
-                                            Button {
+                                            HButton {
                                                 visible: envRow.modelData.revealed !== null
                                                 text: qsTr("Hide")
                                                 activeFocusOnTab: true
                                                 onClicked: toolsets.hideEnv(envRow.modelData.key)
                                             }
 
-                                            Button {
+                                            HButton {
                                                 text: qsTr("Clear")
                                                 visible: envRow.modelData.is_set
                                                 enabled: !envRow.modelData.saving && !envRow.modelData.deleting
@@ -289,7 +289,7 @@ Item {
                                             Layout.fillWidth: true
                                             spacing: Theme.spaceSm
 
-                                            TextField {
+                                            HTextField {
                                                 id: valueField
                                                 Layout.fillWidth: true
                                                 placeholderText: envRow.modelData.prompt
@@ -298,7 +298,7 @@ Item {
                                                 activeFocusOnTab: true
                                             }
 
-                                            Button {
+                                            HButton {
                                                 text: qsTr("Save")
                                                 enabled: valueField.text.trim() !== ""
                                                          && !envRow.modelData.saving
@@ -356,7 +356,7 @@ Item {
                                                        ? Theme.colorSuccess : Theme.colorError
                                             }
 
-                                            Button {
+                                            HButton {
                                                 text: card.provider.runner_running
                                                       ? qsTr("Running…")
                                                       : (card.provider.installed ? qsTr("Re-run setup") : qsTr("Run setup"))
@@ -366,7 +366,7 @@ Item {
                                             }
                                         }
 
-                                        TextArea {
+                                        HTextArea {
                                             visible: card.provider.runner_running || card.provider.runner_lines.length > 0
                                             Layout.fillWidth: true
                                             readOnly: true
@@ -389,7 +389,7 @@ Item {
 
     // Destructive gate (mobile AlertDialog "Remove key?"): the engine only
     // sends the DELETE after Confirm; Cancel/Escape clears the pending key.
-    Dialog {
+    HDialog {
         id: deleteDialog
         title: qsTr("Remove key?")
         modal: true
