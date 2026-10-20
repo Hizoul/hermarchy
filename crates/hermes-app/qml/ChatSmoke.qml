@@ -289,6 +289,7 @@ ApplicationWindow {
         interval: 20000
         running: true
         onTriggered: {
+            root.failures++  // a timeout is a failed check, never a silent pass
             root.report.push("FAIL watchdog timeout — the chat smoke never finished (step " + root.step + ")")
             root.finish()
         }
