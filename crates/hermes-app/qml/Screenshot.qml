@@ -30,6 +30,9 @@ Window {
 
     Shell {
         id: shell
+        // Q7: the saved (or --zoom) percent drives the Theme tokens from the
+        // first frame, so the capture shows the requested zoom.
+        Component.onCompleted: Theme.setZoomPercent(shell.zoomPercent)
     }
 
     Chat {
@@ -316,6 +319,16 @@ Window {
                 bottom: parent.bottom
                 left: parent.left
             }
+            screenIds: shell.screenIds
+            screenLabels: shell.screenLabels
+            screenHints: shell.screenHints
+            screenShortLabels: shell.screenShortLabels
+            currentScreen: shell.currentScreen
+            collapsed: shell.railCollapsed
+            connectionState: shell.connectionState(chat.gatewayLabel)
+            profileName: app.connectedName
+            onNavRequested: (index) => shell.navTo(index)
+            onToggleRequested: shell.toggleRail()
         }
 
         // grabToImage() renders the content item only: the window's clear color

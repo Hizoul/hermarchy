@@ -14,9 +14,13 @@ import com.m57.rustyhermes 1.0
 ApplicationWindow {
     id: root
     visible: true
-    height: 600
-    width: 720
-    title: qsTr("rusty-hermes desktop")
+    // Q7: 1100x750 by default, never below 640x480; a saved geometry is
+    // restored in Component.onCompleted below.
+    height: 750
+    width: 1100
+    minimumWidth: 640
+    minimumHeight: 480
+    title: windowTitle()
     color: Theme.colorBackground
     font.family: Theme.fontFamily
     font.pixelSize: Theme.fontDefault
@@ -33,6 +37,121 @@ ApplicationWindow {
     palette.mid: Theme.colorBorder
     palette.toolTipBase: Theme.colorTooltipBackground
     palette.toolTipText: Theme.colorTooltipText
+
+    // ── Q7 window state ──────────────────────────────────────────────────
+    // The last WINDOWED geometry (a maximized window reports the screen size,
+    // so the restore size is remembered only while Windowed).
+    property var geo: ({})
+
+    function rememberGeometry() {
+        if (root.visibility === Window.Windowed)
+            geo = { x: root.x, y: root.y, width: root.width, height: root.height }
+    }
+
+    // Debounced: geometry and shell-state changes restart one timer; the
+    // Rust side writes the file (no-op in selftest, which never persists).
+    function scheduleSave() {
+        saveTimer.restart()
+    }
+
+    function persistWindow() {
+        if (shell.selftest)
+            return
+        rememberGeometry()
+        const state = Object.assign({}, geo,
+                                    { maximized: root.visibility === Window.Maximized })
+        shell.persistWindowGeometry(JSON.stringify(state))
+    }
+
+    onXChanged: { rememberGeometry(); scheduleSave() }
+    onYChanged: { rememberGeometry(); scheduleSave() }
+    onWidthChanged: { rememberGeometry(); scheduleSave() }
+    onHeightChanged: { rememberGeometry(); scheduleSave() }
+    onVisibilityChanged: { rememberGeometry(); scheduleSave() }
+    onClosing: persistWindow()
+
+    Timer {
+        id: saveTimer
+        interval: 600
+        repeat: false
+        onTriggered: root.persistWindow()
+    }
+
+    // Restore order: zoom first (every token binding reads it), then the
+    // geometry. The screen + rail come from the Shell's own restore.
+    Component.onCompleted: {
+        Theme.setZoomPercent(shell.zoomPercent)
+        const saved = shell.savedGeometryJson()
+        if (saved !== "") {
+            const g = JSON.parse(saved)
+            root.width = Math.max(root.minimumWidth, g.width)
+            root.height = Math.max(root.minimumHeight, g.height)
+            if (g.x !== undefined && g.y !== undefined) {
+                root.x = g.x
+                root.y = g.y
+            }
+            geo = { x: g.x, y: g.y, width: root.width, height: root.height }
+            if (g.maximized)
+                root.visibility = Window.Maximized
+        }
+    }
+
+    // Title: "Hermes — <screen or chat title> — <profile>".
+    function windowTitle() {
+        const profile = app.connectedName !== "" ? app.connectedName : qsTr("no profile")
+        let screen = shell.currentLabel
+        if (shell.currentScreen === "chat" && chat.title !== "")
+            screen = chat.title
+        return qsTr("Hermes") + " \u2014 " + screen + " \u2014 " + profile
+    }
+
+    // Q7 zoom and rail/screen changes both arrive as shell state: mirror the
+    // zoom into the Theme tokens and schedule a state save.
+    Connections {
+        target: shell
+        function onStateChanged() {
+            Theme.setZoomPercent(shell.zoomPercent)
+            root.scheduleSave()
+        }
+        function onRefreshRequested() {
+            root.refreshCurrent()
+        }
+    }
+
+    // F5 / Ctrl+R: reload the current screen through its own bridge. Connect
+    // has nothing to reload (its state is the connection itself).
+    function refreshCurrent() {
+        switch (shell.currentScreen) {
+        case "chat": chat.reloadSessions(); break
+        case "sessions": sessions.refresh(); break
+        case "logs": logs.refresh(); break
+        case "cron": cron.refresh(); break
+        case "kanban": kanban.refresh(); break
+        case "analytics": analytics.refresh(); break
+        case "settings":
+            switch (settings.activeSection) {
+            case "config": config.refresh(); break
+            case "model": modelSettings.refresh(false); break
+            case "toolsets": toolsets.refresh(); break
+            case "skills": skills.refresh(); break
+            case "plugins": plugins.refresh(); break
+            case "providers": providers.refresh(); break
+            case "keys": envKeys.refresh(); break
+            default: break
+            }
+            break
+        default: break
+        }
+    }
+
+    // The rail's "connect" entry (the status indicator's click target).
+    function connectIndex() {
+        for (let i = 0; i < shell.screenIds.length; ++i) {
+            if (shell.screenIds[i] === "connect")
+                return i
+        }
+        return 0
+    }
 
     App {
         id: app
@@ -189,6 +308,17 @@ ApplicationWindow {
                 bottom: parent.bottom
                 left: parent.left
             }
+            screenIds: shell.screenIds
+            screenLabels: shell.screenLabels
+            screenHints: shell.screenHints
+            screenShortLabels: shell.screenShortLabels
+            currentScreen: shell.currentScreen
+            collapsed: shell.railCollapsed
+            connectionState: shell.connectionState(chat.gatewayLabel)
+            profileName: app.connectedName
+            onNavRequested: (index) => shell.navTo(index)
+            onToggleRequested: shell.toggleRail()
+            onConnectRequested: shell.navTo(root.connectIndex())
         }
 
         // StackView keyed on the registry's screen id — rail, palette and
