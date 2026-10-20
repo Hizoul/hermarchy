@@ -12,7 +12,8 @@
 > 5. Git: stage your own files BY PATH (never `git add -A` / `git add .`); retry on `index.lock`.
 >    Commit identity if unset: `git -c user.name="Matthias MB" -c user.email="git@mmb2.click" commit ...`.
 > 6. UI changes: verify visually with `--screenshot` (card Q0) and LOOK at the PNG before completing;
->    attach the key screenshots to the card (kanban_attach) and list them in `artifacts`.
+>    do NOT kanban_attach them (localhost URLs are refused, base64 is impractical): list their absolute
+>    paths in your summary and in `artifacts` of kanban_complete (that copies them to the card).
 > 6b. `computer_use` (desktop driver) is available to workers. Use it for INTERACTIVE checks the offscreen
 >    screenshots cannot prove: mouse text selection, scrolling, keyboard shortcuts, popups, focus rings.
 >    Run the app on that desktop (the release binary from `container/run.sh release` ->
