@@ -5263,3 +5263,14 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 - Drafts: unsent composer text is keyed by session id (`""` = new chat), stored in `drafts.json` next to `chat.db` (0600, atomic rename, corrupt file = empty). Smoke/screenshot runs use an in-memory store. The composer swaps drafts when the bound session id changes; a send clears the draft.
 - Composer auto-grow: one line up to eight lines of `TextMetrics` height, then the TextArea scrolls internally.
 - `--screenshot <screen> out.png --overlay palette|switcher` opens the palette (`?`) or switcher (Ctrl+K) through the registry before the capture; the Rust parser ignores the flag.
+
+## Q7 app shell: window state, zoom, rail, global shortcuts
+
+- Window state lives in `<XDG_CONFIG_HOME or ~/.config>/rusty-hermes/window.json` (`chrome.rs`): geometry (x/y omitted on Wayland), maximized flag, zoom percent, rail collapse and the last screen. Missing or out-of-range fields fall back to the defaults (1100x750, minimum 640x480). Selftest and unit tests never read the file; `--screenshot ... --zoom N --rail collapsed` seeds the temp config dir only.
+- Zoom is a percent (70..200, steps 70/80/90/100/110/125/150/175/200) applied to the font and spacing tokens through `Theme.setZoomPercent`; the tokens are NOTIFY so every binding re-reads. Integer rounding keeps 100% identical to the Q1 scale.
+- Registry rows added (Main scope, so they never fire over the palette): Ctrl+Tab / Ctrl+PgDn next screen, Ctrl+Shift+Tab / Ctrl+PgUp previous (both wrap), Ctrl+= / Ctrl+- / Ctrl+0 zoom, Ctrl+B rail collapse, Ctrl+, settings, F5 / Ctrl+R refresh (`app.refresh`, listed last so kanban F5 keeps its screen-scoped row). The palette alias is `?` and F1.
+- `app.refresh` emits `refreshRequested`; main.qml runs the current screen bridge reload (chat.reloadSessions, sessions/logs/cron/kanban/analytics refresh, the active settings section bridge). Connect has nothing to reload.
+- Connection indicator (rail foot): dot + profile + state word from `chat.gatewayLabel` through `Shell.connectionState` (connected / reconnecting; connecting shows as reconnecting; everything else is offline). Click goes to Connect.
+- Rail hints show the registry sequence with `Ctrl+` shortened to `^` (`^1`); tooltips spell it out (`Chat (Ctrl+1)`).
+- Window title is `Hermes — <screen or chat title> — <profile>`; the profile comes from `App.connectedName`.
+- Not in Q7: status bar (toasts and last error stay on their screens) and tooltips on every icon button across screens.
