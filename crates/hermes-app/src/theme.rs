@@ -31,6 +31,8 @@ use cxx_qt_lib::{QColor, QString};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::chrome;
+
 // ── numeric scale (pinned by tests; mobile DESIGN.md Spacing/Shapes/Type) ──
 
 pub const SPACE_XS: i32 = 2;
@@ -673,6 +675,9 @@ pub mod qobject {
         #[qproperty(i32, radius_sm, cxx_name = "radiusSm", READ, CONSTANT)]
         #[qproperty(i32, radius_md, cxx_name = "radiusMd", READ, CONSTANT)]
         #[qproperty(i32, border_width, cxx_name = "borderWidth", READ, NOTIFY = palette_changed)]
+        // ── Q7 zoom: a percent (70..200) applied to the font + spacing tokens
+        // above; NOTIFY so every binding re-reads on a zoom step ──
+        #[qproperty(i32, zoom_percent, cxx_name = "zoomPercent", READ, NOTIFY = palette_changed)]
         // ── resolution state (what is currently applied) ──
         #[qproperty(QString, theme_source, cxx_name = "themeSource", READ, NOTIFY = palette_changed)]
         #[qproperty(bool, is_dark, cxx_name = "isDark", READ, NOTIFY = palette_changed)]
@@ -687,6 +692,13 @@ pub mod qobject {
         /// either changed (main.qml's 2 s Timer; keep Qt on the GUI thread).
         #[qinvokable]
         fn poll(self: Pin<&mut Self>);
+
+        /// Q7 zoom: set the UI zoom percent (clamped to 70..200). Re-derives
+        /// the font + spacing tokens and notifies every binding; a no-op when
+        /// the value is unchanged. Shell owns the steps; QML forwards them.
+        #[qinvokable]
+        #[cxx_name = "setZoomPercent"]
+        fn set_zoom_percent(self: Pin<&mut Self>, percent: i32);
 
         /// Selftest probe (T6 debugMatchAction precedent): force the DEFAULT
         /// preset regardless of host state — the fallback path.
@@ -827,6 +839,10 @@ pub struct ThemeRust {
     radius_sm: i32,
     radius_md: i32,
     border_width: i32,
+    /// Q7 zoom percent and the UNZOOMED type/spacing scale it applies to
+    /// (`sync_scale` derives the NOTIFY token fields from the two).
+    zoom_percent: i32,
+    base_scale: Scale,
     theme_source: QString,
     is_dark: bool,
     watch: WatchState,
@@ -907,6 +923,8 @@ impl ThemeRust {
             radius_sm: RADIUS_SM,
             radius_md: RADIUS_MD,
             border_width: c.border_width,
+            zoom_percent: chrome::ZOOM_DEFAULT,
+            base_scale: scale,
             theme_source: QString::from(resolution.source.as_str()),
             is_dark: resolution.is_dark,
             watch: WatchState {
@@ -966,17 +984,26 @@ impl ThemeRust {
         self.color_tooltip_background = next.color_tooltip_background;
         self.color_tooltip_text = next.color_tooltip_text;
         self.color_tooltip_border = next.color_tooltip_border;
-        self.font_small = next.font_small;
-        self.font_default = next.font_default;
-        self.font_heading = next.font_heading;
-        self.font_title = next.font_title;
-        self.space_xs = next.space_xs;
-        self.space_sm = next.space_sm;
-        self.space_md = next.space_md;
-        self.space_lg = next.space_lg;
+        self.base_scale = next.base_scale;
+        self.sync_scale();
         self.theme_source = next.theme_source;
         self.is_dark = next.is_dark;
         self.border_width = next.border_width;
+    }
+
+    /// Derive the zoomed type + spacing tokens from the base scale. At 100%
+    /// the tokens equal the base scale exactly (zoom_token is the identity).
+    fn sync_scale(&mut self) {
+        let z = self.zoom_percent;
+        let s = self.base_scale;
+        self.font_small = chrome::zoom_token(s.font_small, z);
+        self.font_default = chrome::zoom_token(s.font_default, z);
+        self.font_heading = chrome::zoom_token(s.font_heading, z);
+        self.font_title = chrome::zoom_token(s.font_title, z);
+        self.space_xs = chrome::zoom_token(s.space_xs, z);
+        self.space_sm = chrome::zoom_token(s.space_sm, z);
+        self.space_md = chrome::zoom_token(s.space_md, z);
+        self.space_lg = chrome::zoom_token(s.space_lg, z);
     }
 }
 
@@ -984,6 +1011,19 @@ impl qobject::Theme {
     /// Mutate the Rust state in one borrow (T7's pattern; plain data is Unpin).
     fn rust_set(mut self: Pin<&mut Self>, f: impl FnOnce(&mut ThemeRust)) {
         f(self.as_mut().rust_mut().get_mut());
+    }
+
+    /// Q7 zoom: clamp, store, re-derive the scaled tokens, notify once.
+    pub fn set_zoom_percent(mut self: Pin<&mut Self>, percent: i32) {
+        let next = chrome::clamp_zoom(percent);
+        if self.as_ref().rust().zoom_percent == next {
+            return;
+        }
+        self.as_mut().rust_set(|rust| {
+            rust.zoom_percent = next;
+            rust.sync_scale();
+        });
+        self.as_mut().palette_changed();
     }
 
     /// Watcher tick (2 s Timer in main.qml; selftest calls it directly too).

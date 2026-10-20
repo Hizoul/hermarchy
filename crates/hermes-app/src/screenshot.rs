@@ -53,6 +53,9 @@ pub struct ShotRequest {
     pub theme: ThemeFixture,
     pub width: u32,
     pub height: u32,
+    /// Q7: `--zoom <pct>` / `--rail collapsed|expanded` seed the temp
+    /// window state (None = no flags, nothing seeded).
+    pub window: Option<crate::chrome::SavedWindow>,
 }
 
 /// Parse the process argv. `Ok(None)` = `--screenshot` absent (normal run).
@@ -84,6 +87,8 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
     let mut theme = ThemeFixture::None;
     let mut width = DEFAULT_WIDTH;
     let mut height = DEFAULT_HEIGHT;
+    let mut zoom: Option<i32> = None;
+    let mut rail: Option<bool> = None;
     let mut rest = args[flag + 3..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -95,10 +100,35 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
                 let value = rest.next().ok_or("--size needs a value like 1280x800")?;
                 (width, height) = parse_size(value)?;
             }
+            "--zoom" => {
+                let value = rest.next().ok_or("--zoom needs a percent like 125")?;
+                let percent: i32 = value
+                    .parse()
+                    .map_err(|_| format!("--zoom must be a percent (got {value:?})"))?;
+                zoom = Some(crate::chrome::clamp_zoom(percent));
+            }
+            "--rail" => {
+                let value = rest.next().ok_or("--rail needs collapsed or expanded")?;
+                rail = Some(match value.as_str() {
+                    "collapsed" => true,
+                    "expanded" => false,
+                    other => {
+                        return Err(format!(
+                            "--rail must be collapsed or expanded (got {other:?})"
+                        ));
+                    }
+                });
+            }
             // Other argv entries belong to the normal app/smoke flags.
             _ => {}
         }
     }
+
+    let window = (zoom.is_some() || rail.is_some()).then(|| crate::chrome::SavedWindow {
+        zoom_percent: zoom.unwrap_or(crate::chrome::ZOOM_DEFAULT),
+        rail_collapsed: rail.unwrap_or(false),
+        ..crate::chrome::SavedWindow::default()
+    });
 
     Ok(Some(ShotRequest {
         screen: screen.clone(),
@@ -106,6 +136,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
         theme,
         width,
         height,
+        window,
     }))
 }
 
@@ -169,7 +200,17 @@ pub fn prepare(request: &ShotRequest) -> std::io::Result<()> {
     if let Some(parent) = request.out.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
     }
-    prepare_state(request.theme)
+    prepare_state(request.theme)?;
+    // Q7: seed the temp config dir (XDG_CONFIG_HOME, set above) so the shell
+    // starts with the requested zoom / rail state — never the user's file.
+    if let Some(window) = &request.window {
+        let path = temp_root()
+            .join("config")
+            .join("rusty-hermes")
+            .join(crate::chrome::WINDOW_FILE_NAME);
+        crate::chrome::save_to(&path, window)?;
+    }
+    Ok(())
 }
 
 /// The isolation half of [`prepare`], shared with `--demo` (no output file).

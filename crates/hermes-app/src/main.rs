@@ -14,6 +14,7 @@ mod analytics_models;
 mod chat;
 mod chat_bridge;
 mod chat_engine;
+mod chrome;
 mod config;
 mod config_bridge;
 mod connect;
