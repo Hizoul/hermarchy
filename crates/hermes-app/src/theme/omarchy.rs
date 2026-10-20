@@ -23,15 +23,17 @@ use std::fs;
 use std::path::Path;
 
 use super::{
-    ControlSpec, Mode, ModePalette, Palette, SchemeColors, col, control_tokens,
-    default_control_spec, default_preset, rgba, veiled,
+    ControlSpec, Mode, ModePalette, Palette, Scale, SchemeColors, Surface, Surfaces, col,
+    control_tokens, default_control_spec, default_preset, rgba, veiled,
 };
+use cxx_qt_lib::QColor;
 
 /// A resolved Omarchy theme: display name, resolved mode, mapped palette.
 pub(crate) struct OmarchyTheme {
     pub name: String,
     pub mode: Mode,
     pub palette: ModePalette,
+    pub scale: Scale,
 }
 
 /// Canonical ↔ legacy short-name pairs (upstream `legacy_palette_alias`).
@@ -62,6 +64,7 @@ pub(crate) fn load(dir: &Path) -> Option<OmarchyTheme> {
         name,
         mode,
         palette: map_tokens(&palette, mode, &shell),
+        scale: shell_scale(&shell),
     })
 }
 
@@ -247,25 +250,84 @@ fn map_tokens(p: &Palette, mode: Mode, shell: &Shell) -> ModePalette {
     } else {
         p.dark_foreground
     };
+    let scheme = SchemeColors {
+        background: col(p.background),
+        surface: col(p.lighter_background),
+        surface_hover: col(p.selection),
+        surface_selected: col(p.selection),
+        surface_alt: col(p.darker_background),
+        border: col(border),
+        text: col(p.foreground),
+        text_dim: col(p.dark_foreground),
+        accent: col(p.accent),
+        scrim: veiled(p.background),
+        selection: rgba(p.selection, spec.selection_fill_alpha),
+        text_on_accent: col(p.background),
+        link: col(p.accent),
+    };
+    let fallback = Surfaces::from_scheme(&scheme);
     ModePalette {
-        scheme: SchemeColors {
-            background: col(p.background),
-            surface: col(p.lighter_background),
-            surface_hover: col(p.selection),
-            surface_selected: col(p.selection),
-            surface_alt: col(p.darker_background),
-            border: col(border),
-            text: col(p.foreground),
-            text_dim: col(p.dark_foreground),
-            accent: col(p.accent),
-            scrim: veiled(p.background),
-            selection: rgba(p.selection, spec.selection_fill_alpha),
-            text_on_accent: col(p.background),
-            link: col(p.accent),
-        },
+        surfaces: shell_surfaces(shell, &fallback),
+        scheme,
         status: default_preset().palette(mode).status.clone(),
         controls: control_tokens(&spec, p.accent),
     }
+}
+
+/// Floating surfaces from shell.toml `[menu]`, `[popups]` and `[tooltip]`;
+/// any key a section omits keeps the scheme-derived fallback.
+fn shell_surfaces(shell: &Shell, fallback: &Surfaces) -> Surfaces {
+    let surface = |section: &str, base: &Surface| Surface {
+        background: shell_color(shell, section, "background").unwrap_or(base.background.clone()),
+        text: shell_color(shell, section, "text").unwrap_or(base.text.clone()),
+        border: shell_color(shell, section, "border").unwrap_or(base.border.clone()),
+        selected_background: shell_color(shell, section, "selected-background")
+            .unwrap_or(base.selected_background.clone()),
+        selected_text: shell_color(shell, section, "selected-text")
+            .unwrap_or(base.selected_text.clone()),
+    };
+    Surfaces {
+        menu: surface("menu", &fallback.menu),
+        popup: surface("popups", &fallback.popup),
+        tooltip: surface("tooltip", &fallback.tooltip),
+    }
+}
+
+/// A shell.toml colour key at its `<key>-alpha` companion (default opaque).
+/// `hyprland.<name>` values resolve against `[hyprland]`; a gradient counts
+/// as its first colour.
+fn shell_color(shell: &Shell, section: &str, key: &str) -> Option<QColor> {
+    let raw = section_value(shell, section, key)?;
+    let raw = match raw.strip_prefix("hyprland.") {
+        Some(name) => section_value(shell, "hyprland", name)?,
+        None => raw,
+    };
+    let rgb = first_hex(raw)?;
+    let alpha = section_value(shell, section, &format!("{key}-alpha"))
+        .and_then(first_number)
+        .unwrap_or(1.0)
+        .clamp(0.0, 1.0);
+    Some(rgba(rgb, alpha))
+}
+
+/// Type and spacing scale from shell.toml `[font] base-size` and
+/// `[spacing] scale`. Missing or invalid values keep the DEFAULT numbers.
+fn shell_scale(shell: &Shell) -> Scale {
+    let base = section_value(shell, "font", "base-size")
+        .and_then(first_number)
+        .map(|v| v.round() as i32)
+        .filter(|v| *v > 0);
+    let mut scale = match base {
+        Some(base) => Scale::from_base_font(base),
+        None => Scale::DEFAULT,
+    };
+    if let Some(factor) = section_value(shell, "spacing", "scale")
+        .and_then(first_number)
+        .filter(|f| f.is_finite() && *f > 0.0)
+    {
+        scale = scale.with_space_factor(factor);
+    }
+    scale
 }
 
 /// shell.toml, parsed: section → key → value (quotes stripped, comments dropped).
@@ -335,6 +397,12 @@ fn control_spec(shell: &Shell, p: &Palette) -> ControlSpec {
     };
     if let Some(c) = hex("normal-color") {
         spec.fill = c;
+    }
+    if let Some(c) = hex("hover-cursor-color") {
+        spec.hover_color = c;
+    }
+    if let Some(c) = hex("selected-color") {
+        spec.selected_color = c;
     }
     if let Some(c) = hex("normal-border") {
         spec.border = c;
@@ -813,6 +881,81 @@ mod tests {
         assert!(
             (c.hover_fill.alpha_f() - 0.08).abs() < 1e-2,
             "missing key falls back"
+        );
+    }
+
+    /// Owner type scale: `[font] base-size = 12` derives the Omarchy ratios,
+    /// `[spacing] scale` multiplies the space tokens, a missing file keeps
+    /// the Q1 numbers.
+    #[test]
+    fn shell_toml_derives_type_and_spacing_scale() {
+        let dir = write_state("scale-owner", SELFTEST_FIXTURE, None, false);
+        let flat = load(&dir).expect("resolves").scale;
+        assert_eq!(flat, Scale::DEFAULT, "no shell.toml keeps the Q1 numbers");
+        let owner = concat!(
+            "[font]\n",
+            "base-size = 12\n",
+            "[spacing]\n",
+            "scale = 1.5\n",
+        );
+        fs::write(dir.join("shell.toml"), owner).expect("owner shell");
+        let scale = load(&dir).expect("resolves").scale;
+        assert_eq!(scale.font_default, 12, "body = base");
+        assert_eq!(scale.font_small, 11, "base × 0.917");
+        assert_eq!(scale.font_heading, 16, "base × 1.333");
+        assert_eq!(scale.font_title, 14, "base × 1.167");
+        assert_eq!(
+            (scale.space_xs, scale.space_sm, scale.space_md, scale.space_lg),
+            (3, 9, 18, 27),
+            "spacing scale multiplies each token"
+        );
+    }
+
+    /// Owner surfaces: `[menu]`, `[popups]` and `[tooltip]` read their own
+    /// colours, `hyprland.*` references resolve, and per-state control colours
+    /// (hover-cursor-color, selected-color) feed their own fills.
+    #[test]
+    fn shell_toml_maps_surfaces_and_state_colors() {
+        let dir = write_state("surfaces", SELFTEST_FIXTURE, None, false);
+        let shell = concat!(
+            "[hyprland]\n",
+            "active-border = \"#3264eb\"\n",
+            "[controls]\n",
+            "hover-cursor-color = \"#ff0000\"\n",
+            "hover-cursor-fill-alpha = 0.5\n",
+            "selected-color = \"#00ff00\"\n",
+            "selected-fill-alpha = 0.5\n",
+            "[menu]\n",
+            "background = \"#fafafa\"\n",
+            "selected-background = \"#212121\"\n",
+            "selected-background-alpha = 0.08\n",
+            "[popups]\n",
+            "border = \"hyprland.active-border\"\n",
+            "border-alpha = 1.0\n",
+            "[tooltip]\n",
+            "background = \"#101010\"\n",
+            "background-alpha = 0.97\n",
+        );
+        fs::write(dir.join("shell.toml"), shell).expect("surface shell");
+        let theme = load(&dir).expect("resolves");
+        let s = &theme.palette.surfaces;
+        assert_eq!(hex(&s.menu.background), "#fafafa", "menu background");
+        assert!(
+            (s.menu.selected_background.alpha_f() - 0.08).abs() < 1e-2,
+            "selected-background-alpha baked in"
+        );
+        assert_eq!(hex(&s.popup.border), "#3264eb", "hyprland ref resolved");
+        assert_eq!(hex(&s.tooltip.background), "#101010", "tooltip background");
+        assert!(
+            (s.tooltip.background.alpha_f() - 0.97).abs() < 1e-2,
+            "tooltip alpha baked in"
+        );
+        let c = &theme.palette.controls;
+        assert_eq!(hex(&c.hover_fill), "#ff0000", "hover uses its own colour");
+        assert_eq!(hex(&c.selected_fill), "#00ff00", "selected uses its own colour");
+        assert!(
+            (c.fill.alpha_f() - 0.04).abs() < 1e-2,
+            "normal fill keeps the flat default alpha"
         );
     }
 

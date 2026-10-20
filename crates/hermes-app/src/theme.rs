@@ -117,6 +117,61 @@ pub(crate) struct ModePalette {
     pub scheme: SchemeColors,
     pub status: StatusColors,
     pub controls: ControlTokens,
+    pub surfaces: Surfaces,
+}
+
+/// One floating surface (menu, popup, tooltip): background + text + border,
+/// plus the selected row pair (only menus draw selected rows).
+#[derive(Clone)]
+pub(crate) struct Surface {
+    pub background: QColor,
+    pub text: QColor,
+    pub border: QColor,
+    pub selected_background: QColor,
+    pub selected_text: QColor,
+}
+
+/// Floating-surface tokens (Q2): Omarchy `[menu]`, `[popups]`, `[tooltip]`.
+#[derive(Clone)]
+pub(crate) struct Surfaces {
+    pub menu: Surface,
+    pub popup: Surface,
+    pub tooltip: Surface,
+}
+
+impl Surfaces {
+    /// Non-Omarchy hosts: menus, popups and tooltips use the scheme tiers.
+    pub(crate) fn from_scheme(s: &SchemeColors) -> Surfaces {
+        let surface = |background: &QColor| Surface {
+            background: background.clone(),
+            text: s.text.clone(),
+            border: s.border.clone(),
+            selected_background: s.surface_selected.clone(),
+            selected_text: s.text.clone(),
+        };
+        Surfaces {
+            menu: surface(&s.surface),
+            popup: surface(&s.surface),
+            tooltip: surface(&s.surface_alt),
+        }
+    }
+
+    /// Placeholder for a literal palette; `default_preset` derives the real
+    /// values from the scheme right after construction.
+    pub(crate) fn unset() -> Surfaces {
+        let blank = || Surface {
+            background: col((0, 0, 0)),
+            text: col((0, 0, 0)),
+            border: col((0, 0, 0)),
+            selected_background: col((0, 0, 0)),
+            selected_text: col((0, 0, 0)),
+        };
+        Surfaces {
+            menu: blank(),
+            popup: blank(),
+            tooltip: blank(),
+        }
+    }
 }
 
 /// Control chrome tokens (Q1). Alpha is baked into each QColor; Q2 applies
@@ -142,11 +197,13 @@ pub(crate) struct ControlSpec {
     pub border: (u8, u8, u8),
     pub border_alpha: f32,
     pub border_width: i32,
+    pub hover_color: (u8, u8, u8),
     pub hover_fill_alpha: f32,
     pub hover_border: (u8, u8, u8),
     pub hover_border_alpha: f32,
     pub focus_border: (u8, u8, u8),
     pub focus_border_alpha: f32,
+    pub selected_color: (u8, u8, u8),
     pub selected_fill_alpha: f32,
     pub pressed_fill_alpha: f32,
     pub selection_fill_alpha: f32,
@@ -162,11 +219,13 @@ pub(crate) fn default_control_spec(fg: (u8, u8, u8)) -> ControlSpec {
         border: fg,
         border_alpha: 0.4,
         border_width: BORDER_WIDTH,
+        hover_color: fg,
         hover_fill_alpha: 0.08,
         hover_border: fg,
         hover_border_alpha: 0.25,
         focus_border: fg,
         focus_border_alpha: 0.25,
+        selected_color: fg,
         selected_fill_alpha: 0.18,
         pressed_fill_alpha: 0.22,
         selection_fill_alpha: 0.35,
@@ -176,7 +235,8 @@ pub(crate) fn default_control_spec(fg: (u8, u8, u8)) -> ControlSpec {
 /// Resolve a spec into tokens. Focus rule (Q1 decision): when the focus ring
 /// has the same color as the hover border and an alpha under 0.6 (Omarchy's
 /// default makes focus identical to hover), the ring is the accent at full
-/// alpha, so keyboard focus stays clearly visible.
+/// alpha, so keyboard focus stays clearly visible. Hover and selected fills
+/// use their own state colors (Q2); pressed darkens the normal fill.
 pub(crate) fn control_tokens(spec: &ControlSpec, accent: (u8, u8, u8)) -> ControlTokens {
     let (focus, focus_alpha) =
         if spec.focus_border == spec.hover_border && spec.focus_border_alpha < 0.6 {
@@ -187,10 +247,10 @@ pub(crate) fn control_tokens(spec: &ControlSpec, accent: (u8, u8, u8)) -> Contro
     ControlTokens {
         fill: rgba(spec.fill, spec.fill_alpha),
         border: rgba(spec.border, spec.border_alpha),
-        hover_fill: rgba(spec.fill, spec.hover_fill_alpha),
+        hover_fill: rgba(spec.hover_color, spec.hover_fill_alpha),
         hover_border: rgba(spec.hover_border, spec.hover_border_alpha),
         focus_border: rgba(focus, focus_alpha),
-        selected_fill: rgba(spec.fill, spec.selected_fill_alpha),
+        selected_fill: rgba(spec.selected_color, spec.selected_fill_alpha),
         pressed_fill: rgba(spec.fill, spec.pressed_fill_alpha),
         border_width: spec.border_width,
     }
@@ -245,6 +305,7 @@ fn veiled(c: (u8, u8, u8)) -> QColor {
 pub(crate) fn default_preset() -> ModePalettePair {
     // Dark (Slate Dark — "bright" high-visibility accents on dark surfaces).
     let dark = ModePalette {
+        surfaces: Surfaces::unset(),
         scheme: SchemeColors {
             background: col((0x0f, 0x14, 0x16)),       // SlateDarkBg0
             surface: col((0x1b, 0x20, 0x22)),          // surfaceContainer = SlateDarkBg2
@@ -284,6 +345,7 @@ pub(crate) fn default_preset() -> ModePalettePair {
 
     // Light (Slate Light — "faded" muted accents for light-surface contrast).
     let light = ModePalette {
+        surfaces: Surfaces::unset(),
         scheme: SchemeColors {
             background: col((0xf5, 0xfa, 0xfc)),       // SlateLightBg0
             surface: col((0xe9, 0xee, 0xf0)),          // surfaceContainer = SlateLightBg2
@@ -321,7 +383,10 @@ pub(crate) fn default_preset() -> ModePalettePair {
         ),
     };
 
-    ModePalettePair { dark, light }
+    let mut pair = ModePalettePair { dark, light };
+    pair.dark.surfaces = Surfaces::from_scheme(&pair.dark.scheme);
+    pair.light.surfaces = Surfaces::from_scheme(&pair.light.scheme);
+    pair
 }
 
 pub(crate) struct ModePalettePair {
@@ -345,6 +410,61 @@ pub(crate) struct Resolution {
     pub palette: ModePalette,
     pub source: String,
     pub is_dark: bool,
+    pub scale: Scale,
+}
+
+/// Type and spacing scale (Q2 owner decisions). The DEFAULT preset keeps the
+/// Q1 values; an Omarchy shell.toml derives them from `[font] base-size` and
+/// `[spacing] scale`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Scale {
+    pub font_small: i32,
+    pub font_default: i32,
+    pub font_heading: i32,
+    pub font_title: i32,
+    pub space_xs: i32,
+    pub space_sm: i32,
+    pub space_md: i32,
+    pub space_lg: i32,
+}
+
+impl Scale {
+    /// The DEFAULT preset scale (the Q1 numbers, unscaled).
+    pub(crate) const DEFAULT: Scale = Scale {
+        font_small: FONT_SMALL,
+        font_default: FONT_DEFAULT,
+        font_heading: FONT_HEADING,
+        font_title: 16,
+        space_xs: SPACE_XS,
+        space_sm: SPACE_SM,
+        space_md: SPACE_MD,
+        space_lg: SPACE_LG,
+    };
+
+    /// Type scale from the Omarchy `[font] base-size` (the rem root): body =
+    /// base, small = base × 0.917, heading = base × 1.333, title = base × 1.167.
+    pub(crate) fn from_base_font(base: i32) -> Scale {
+        let scaled = |factor: f32| (base as f32 * factor).round() as i32;
+        Scale {
+            font_small: scaled(0.917),
+            font_default: base,
+            font_heading: scaled(1.333),
+            font_title: scaled(1.167),
+            ..Scale::DEFAULT
+        }
+    }
+
+    /// Multiply every spacing token by the Omarchy `[spacing] scale` factor.
+    pub(crate) fn with_space_factor(self, factor: f32) -> Scale {
+        let scaled = |v: i32| (v as f32 * factor).round() as i32;
+        Scale {
+            space_xs: scaled(self.space_xs),
+            space_sm: scaled(self.space_sm),
+            space_md: scaled(self.space_md),
+            space_lg: scaled(self.space_lg),
+            ..self
+        }
+    }
 }
 
 /// The Omarchy current-theme state dir: `<XDG_STATE_HOME>/omarchy/current/
@@ -375,13 +495,14 @@ fn default_mode() -> Mode {
 /// Resolve a theme against an explicit state dir (`None` = force the
 /// DEFAULT preset — the tests and the selftest fallback probe use this).
 pub(crate) fn resolve(dir: Option<&Path>, default_mode: Mode) -> Resolution {
-    if let Some(path) = dir
-        && let Some(theme) = omarchy::load(path)
+    if let Some(dir) = dir
+        && let Some(theme) = omarchy::load(dir)
     {
         return Resolution {
             palette: theme.palette,
             source: format!("omarchy:{}", theme.name),
             is_dark: matches!(theme.mode, Mode::Dark),
+            scale: theme.scale,
         };
     }
     let pair = default_preset();
@@ -389,6 +510,7 @@ pub(crate) fn resolve(dir: Option<&Path>, default_mode: Mode) -> Resolution {
         palette: pair.palette(default_mode).clone(),
         source: String::from("default"),
         is_dark: matches!(default_mode, Mode::Dark),
+        scale: Scale::DEFAULT,
     }
 }
 
@@ -524,16 +646,30 @@ pub mod qobject {
         #[qproperty(QColor, color_control_focus_border, cxx_name = "colorControlFocusBorder", READ, NOTIFY = palette_changed)]
         #[qproperty(QColor, color_control_selected_fill, cxx_name = "colorControlSelectedFill", READ, NOTIFY = palette_changed)]
         #[qproperty(QColor, color_control_pressed_fill, cxx_name = "colorControlPressedFill", READ, NOTIFY = palette_changed)]
-        // ── numeric scale (CONSTANT — never change) ──
-        #[qproperty(i32, font_small, cxx_name = "fontSmall", READ, CONSTANT)]
-        #[qproperty(i32, font_default, cxx_name = "fontDefault", READ, CONSTANT)]
-        #[qproperty(i32, font_heading, cxx_name = "fontHeading", READ, CONSTANT)]
+        // ── floating surfaces (Q2: Omarchy [menu] / [popups] / [tooltip]) ──
+        #[qproperty(QColor, color_menu_background, cxx_name = "colorMenuBackground", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_menu_text, cxx_name = "colorMenuText", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_menu_border, cxx_name = "colorMenuBorder", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_menu_selected_background, cxx_name = "colorMenuSelectedBackground", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_menu_selected_text, cxx_name = "colorMenuSelectedText", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_popup_background, cxx_name = "colorPopupBackground", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_popup_text, cxx_name = "colorPopupText", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_popup_border, cxx_name = "colorPopupBorder", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_tooltip_background, cxx_name = "colorTooltipBackground", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_tooltip_text, cxx_name = "colorTooltipText", READ, NOTIFY = palette_changed)]
+        #[qproperty(QColor, color_tooltip_border, cxx_name = "colorTooltipBorder", READ, NOTIFY = palette_changed)]
+        // ── type + spacing scale (Q2: shell.toml [font] base-size, [spacing] scale;
+        // NOTIFY so an Omarchy theme switch re-derives them) ──
+        #[qproperty(i32, font_small, cxx_name = "fontSmall", READ, NOTIFY = palette_changed)]
+        #[qproperty(i32, font_default, cxx_name = "fontDefault", READ, NOTIFY = palette_changed)]
+        #[qproperty(i32, font_heading, cxx_name = "fontHeading", READ, NOTIFY = palette_changed)]
+        #[qproperty(i32, font_title, cxx_name = "fontTitle", READ, NOTIFY = palette_changed)]
         #[qproperty(QString, font_mono_family, cxx_name = "fontMonoFamily", READ, CONSTANT)]
         #[qproperty(QString, font_family, cxx_name = "fontFamily", READ, CONSTANT)]
-        #[qproperty(i32, space_xs, cxx_name = "spaceXs", READ, CONSTANT)]
-        #[qproperty(i32, space_sm, cxx_name = "spaceSm", READ, CONSTANT)]
-        #[qproperty(i32, space_md, cxx_name = "spaceMd", READ, CONSTANT)]
-        #[qproperty(i32, space_lg, cxx_name = "spaceLg", READ, CONSTANT)]
+        #[qproperty(i32, space_xs, cxx_name = "spaceXs", READ, NOTIFY = palette_changed)]
+        #[qproperty(i32, space_sm, cxx_name = "spaceSm", READ, NOTIFY = palette_changed)]
+        #[qproperty(i32, space_md, cxx_name = "spaceMd", READ, NOTIFY = palette_changed)]
+        #[qproperty(i32, space_lg, cxx_name = "spaceLg", READ, NOTIFY = palette_changed)]
         #[qproperty(i32, radius_sm, cxx_name = "radiusSm", READ, CONSTANT)]
         #[qproperty(i32, radius_md, cxx_name = "radiusMd", READ, CONSTANT)]
         #[qproperty(i32, border_width, cxx_name = "borderWidth", READ, NOTIFY = palette_changed)]
@@ -667,9 +803,21 @@ pub struct ThemeRust {
     color_control_focus_border: QColor,
     color_control_selected_fill: QColor,
     color_control_pressed_fill: QColor,
+    color_menu_background: QColor,
+    color_menu_text: QColor,
+    color_menu_border: QColor,
+    color_menu_selected_background: QColor,
+    color_menu_selected_text: QColor,
+    color_popup_background: QColor,
+    color_popup_text: QColor,
+    color_popup_border: QColor,
+    color_tooltip_background: QColor,
+    color_tooltip_text: QColor,
+    color_tooltip_border: QColor,
     font_small: i32,
     font_default: i32,
     font_heading: i32,
+    font_title: i32,
     font_mono_family: QString,
     font_family: QString,
     space_xs: i32,
@@ -698,6 +846,8 @@ impl ThemeRust {
         let s = &resolution.palette.scheme;
         let status = &resolution.palette.status;
         let c = &resolution.palette.controls;
+        let m = &resolution.palette.surfaces;
+        let scale = resolution.scale;
         Self {
             color_background: s.background.clone(),
             color_surface: s.surface.clone(),
@@ -733,15 +883,27 @@ impl ThemeRust {
             color_control_focus_border: c.focus_border.clone(),
             color_control_selected_fill: c.selected_fill.clone(),
             color_control_pressed_fill: c.pressed_fill.clone(),
-            font_small: FONT_SMALL,
-            font_default: FONT_DEFAULT,
-            font_heading: FONT_HEADING,
+            color_menu_background: m.menu.background.clone(),
+            color_menu_text: m.menu.text.clone(),
+            color_menu_border: m.menu.border.clone(),
+            color_menu_selected_background: m.menu.selected_background.clone(),
+            color_menu_selected_text: m.menu.selected_text.clone(),
+            color_popup_background: m.popup.background.clone(),
+            color_popup_text: m.popup.text.clone(),
+            color_popup_border: m.popup.border.clone(),
+            color_tooltip_background: m.tooltip.background.clone(),
+            color_tooltip_text: m.tooltip.text.clone(),
+            color_tooltip_border: m.tooltip.border.clone(),
+            font_small: scale.font_small,
+            font_default: scale.font_default,
+            font_heading: scale.font_heading,
+            font_title: scale.font_title,
             font_mono_family: QString::from(FONT_MONO_FAMILY),
             font_family: QString::from(FONT_FAMILY),
-            space_xs: SPACE_XS,
-            space_sm: SPACE_SM,
-            space_md: SPACE_MD,
-            space_lg: SPACE_LG,
+            space_xs: scale.space_xs,
+            space_sm: scale.space_sm,
+            space_md: scale.space_md,
+            space_lg: scale.space_lg,
             radius_sm: RADIUS_SM,
             radius_md: RADIUS_MD,
             border_width: c.border_width,
@@ -793,6 +955,25 @@ impl ThemeRust {
         self.color_control_focus_border = next.color_control_focus_border;
         self.color_control_selected_fill = next.color_control_selected_fill;
         self.color_control_pressed_fill = next.color_control_pressed_fill;
+        self.color_menu_background = next.color_menu_background;
+        self.color_menu_text = next.color_menu_text;
+        self.color_menu_border = next.color_menu_border;
+        self.color_menu_selected_background = next.color_menu_selected_background;
+        self.color_menu_selected_text = next.color_menu_selected_text;
+        self.color_popup_background = next.color_popup_background;
+        self.color_popup_text = next.color_popup_text;
+        self.color_popup_border = next.color_popup_border;
+        self.color_tooltip_background = next.color_tooltip_background;
+        self.color_tooltip_text = next.color_tooltip_text;
+        self.color_tooltip_border = next.color_tooltip_border;
+        self.font_small = next.font_small;
+        self.font_default = next.font_default;
+        self.font_heading = next.font_heading;
+        self.font_title = next.font_title;
+        self.space_xs = next.space_xs;
+        self.space_sm = next.space_sm;
+        self.space_md = next.space_md;
+        self.space_lg = next.space_lg;
         self.theme_source = next.theme_source;
         self.is_dark = next.is_dark;
         self.border_width = next.border_width;
