@@ -294,7 +294,8 @@ Item {
                         readonly property bool collapsed:
                             kanban.colCollapsed[colDelegate.colIndex] === "true"
 
-                        width: 280
+                        width: colDelegate.collapsed ? 56 : 280
+                        height: columnsFlickable.height - 2 * Theme.spaceXs
                         spacing: Theme.spaceXs
 
                         // ── collapsed rail (status dot + count + 3-letter
@@ -490,10 +491,8 @@ Item {
                                                 // ── summary (latest ?: body) ──
                                                 Label {
                                                     Layout.fillWidth: true
-                                                    visible: kanban.cardSummaries[
-                                                                 cardDelegate.flatIndex].length > 0
-                                                    text: kanban.cardSummaries[
-                                                              cardDelegate.flatIndex]
+                                                    visible: (kanban.cardSummaries[cardDelegate.flatIndex] || "").length > 0
+                                                    text: (kanban.cardSummaries[cardDelegate.flatIndex] || "")
                                                     elide: Text.ElideRight
                                                     font.pixelSize: Theme.fontSmall
                                                     color: Theme.colorTextDim
@@ -505,10 +504,8 @@ Item {
                                                     spacing: Theme.spaceXs
 
                                                     Label {
-                                                        visible: kanban.cardAssignees[
-                                                                     cardDelegate.flatIndex].length > 0
-                                                        text: kanban.cardAssignees[
-                                                                  cardDelegate.flatIndex]
+                                                        visible: (kanban.cardAssignees[cardDelegate.flatIndex] || "").length > 0
+                                                        text: (kanban.cardAssignees[cardDelegate.flatIndex] || "")
                                                         elide: Text.ElideRight
                                                         font.pixelSize: Theme.fontSmall
                                                         color: Theme.colorTextDim
@@ -518,42 +515,32 @@ Item {
                                                         height: 1
                                                     }
                                                     Label {
-                                                        visible: kanban.cardPriorities[
-                                                                     cardDelegate.flatIndex].length > 0
-                                                        text: kanban.cardPriorities[
-                                                                  cardDelegate.flatIndex]
+                                                        visible: (kanban.cardPriorities[cardDelegate.flatIndex] || "").length > 0
+                                                        text: (kanban.cardPriorities[cardDelegate.flatIndex] || "")
                                                         font.pixelSize: Theme.fontSmall
                                                         color: Theme.colorWarning
                                                     }
                                                     Label {
-                                                        visible: kanban.cardProgresses[
-                                                                     cardDelegate.flatIndex].length > 0
-                                                        text: kanban.cardProgresses[
-                                                                  cardDelegate.flatIndex]
+                                                        visible: (kanban.cardProgresses[cardDelegate.flatIndex] || "").length > 0
+                                                        text: (kanban.cardProgresses[cardDelegate.flatIndex] || "")
                                                         font.pixelSize: Theme.fontSmall
                                                         color: Theme.colorTextDim
                                                     }
                                                     Label {
-                                                        visible: kanban.cardComments[
-                                                                     cardDelegate.flatIndex].length > 0
-                                                        text: kanban.cardComments[
-                                                                  cardDelegate.flatIndex]
+                                                        visible: (kanban.cardComments[cardDelegate.flatIndex] || "").length > 0
+                                                        text: (kanban.cardComments[cardDelegate.flatIndex] || "")
                                                         font.pixelSize: Theme.fontSmall
                                                         color: Theme.colorTextDim
                                                     }
                                                     Label {
-                                                        visible: kanban.cardLinks[
-                                                                     cardDelegate.flatIndex].length > 0
-                                                        text: kanban.cardLinks[
-                                                                  cardDelegate.flatIndex]
+                                                        visible: (kanban.cardLinks[cardDelegate.flatIndex] || "").length > 0
+                                                        text: (kanban.cardLinks[cardDelegate.flatIndex] || "")
                                                         font.pixelSize: Theme.fontSmall
                                                         color: Theme.colorTextDim
                                                     }
                                                     Label {
-                                                        visible: kanban.cardWarnings[
-                                                                     cardDelegate.flatIndex].length > 0
-                                                        text: kanban.cardWarnings[
-                                                                  cardDelegate.flatIndex]
+                                                        visible: (kanban.cardWarnings[cardDelegate.flatIndex] || "").length > 0
+                                                        text: (kanban.cardWarnings[cardDelegate.flatIndex] || "")
                                                         font.pixelSize: Theme.fontSmall
                                                         color: Theme.colorError
                                                     }
