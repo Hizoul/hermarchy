@@ -50,7 +50,7 @@ mod toolsets;
 mod toolsets_bridge;
 mod usage;
 
-use cxx_qt_lib::{QGuiApplication, QQmlApplicationEngine, QUrl};
+use cxx_qt_lib::{QFont, QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 use std::sync::atomic::Ordering;
 
 use crate::analytics_bridge::{ANALYTICSSMOKE_DONE, ANALYTICSSMOKE_FAILED, ANALYTICSSMOKE_REPORT};
@@ -180,6 +180,14 @@ fn main() {
 
     // QGuiApplication must exist before the engine is created.
     let mut qt_app = QGuiApplication::new();
+    // Q-font: the theme's font family becomes the application default so plain
+    // Text items (transcript, nav rail, tabs) inherit it, not only the Qt Quick
+    // Controls that read `font.family` on the window. Set before the engine loads.
+    if let Some(app) = qt_app.as_mut() {
+        let mut app_font = QFont::default();
+        app_font.set_family(&QString::from(theme::FONT_FAMILY));
+        app.set_application_font(&app_font);
+    }
     let mut engine = QQmlApplicationEngine::new();
 
     if let Some(engine) = engine.as_mut() {
