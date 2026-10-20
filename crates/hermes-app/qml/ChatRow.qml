@@ -1,0 +1,389 @@
+// Card Q5 transcript row: one message as a flat rusty-bui block. ONE row
+// component renders all four roles (user / agent / tool / system) through a
+// Loader over the inline Components below, so every role reads the same
+// parallel bridge arrays (chat.rowKinds / rowTexts / rowRaws / rowTimes /
+// rowReasonings / rowCodeBlocks / rowStatuses) at `index`. Logic stays in
+// Rust; this file only lays out, binds and forwards commands to the
+// transcript (`transcript`), which owns the clipboard, the menu and scrolling.
+//
+// Selection: every text body is a read-only TextEdit with selectByMouse, so
+// a mouse drag selects text (the transcript Flickable is not drag-scrollable).
+import QtQuick
+import QtQuick.Controls
+
+import com.m57.rustyhermes 1.0
+
+Item {
+    id: row
+
+    required property int index
+    required property var chat
+    // The owning ChatTranscript (clipboard, context menu, command surface).
+    required property var transcript
+
+    readonly property string kind: chat.rowKinds[index]
+    readonly property string rowStatus: chat.rowStatuses[index]
+    readonly property string plainText: chat.rowTexts[index]
+    readonly property string raw: chat.rowRaws[index]
+    readonly property string reasoning: chat.rowReasonings[index]
+    readonly property var codeBlocks: JSON.parse(chat.rowCodeBlocks[index] || "[]")
+    readonly property string stamp: {
+        var ms = parseInt(chat.rowTimes[index], 10)
+        return ms > 0 ? Qt.formatTime(new Date(ms), "HH:mm") : ""
+    }
+
+    // The main body TextEdit of the current variant (tests + the context
+    // menu reach the selectable text through this).
+    function bodyEdit() {
+        return body.item && body.item.edit ? body.item.edit : null
+    }
+
+    // Links: Qt's rich text paints anchors in its built-in blue, unreadable on
+    // dark themes, and TextEdit has no linkColor. The theme's link token goes
+    // inline on each anchor (computed from the token; no literals here).
+    function cssColor(c) {
+        function hex(v) {
+            var s = Math.round(v * 255).toString(16)
+            return s.length < 2 ? "0" + s : s
+        }
+        return "#" + hex(c.r) + hex(c.g) + hex(c.b)
+    }
+    function linked(html) {
+        return html.replace(/<a href=/g, "<a style=\"color:" + cssColor(Theme.colorLink) + "\" href=")
+    }
+
+    width: parent ? parent.width : 0
+    height: body.item ? body.item.height : 0
+
+    HoverHandler {
+        id: hover
+    }
+
+    Loader {
+        id: body
+        width: row.width
+        sourceComponent: row.kind === "user" ? userRow
+                       : row.kind === "agent" ? agentRow
+                       : row.kind === "tool" ? toolRow
+                       : systemRow
+    }
+
+    // ── user: right-aligned bordered block, at most ~75% of the row ──
+    Component {
+        id: userRow
+        Item {
+            id: userRoot
+            property alias edit: userEdit
+            width: row.width
+            height: userBox.height + stampLine.height + Theme.spaceXs
+
+            Text {
+                id: measure
+                visible: false
+                text: row.raw
+                font.pixelSize: Theme.fontDefault
+            }
+            Rectangle {
+                id: userBox
+                anchors.right: parent.right
+                width: Math.min(userRoot.width * 0.75,
+                                measure.implicitWidth + 2 * Theme.spaceSm + Theme.borderWidth * 2)
+                height: userEdit.height + 2 * Theme.spaceSm
+                color: Theme.colorSurface
+                border.width: Theme.borderWidth
+                border.color: Theme.colorBorder
+
+                TextEdit {
+                    id: userEdit
+                    x: Theme.spaceSm
+                    y: Theme.spaceSm
+                    width: userBox.width - 2 * Theme.spaceSm
+                    height: contentHeight
+                    readOnly: true
+                    selectByMouse: true
+                    activeFocusOnPress: false
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    text: row.raw
+                    color: Theme.colorText
+                    selectionColor: Theme.colorSelection
+                    selectedTextColor: Theme.colorTextOnAccent
+                    font.pixelSize: Theme.fontDefault
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    onClicked: (mouse) => row.transcript.openMenu(userEdit, row.raw, mouse.x, mouse.y)
+                }
+            }
+            Row {
+                id: userTools
+                anchors.right: userBox.left
+                anchors.rightMargin: Theme.spaceSm
+                anchors.bottom: userBox.bottom
+                spacing: Theme.spaceXs
+                visible: hover.hovered
+                HButton {
+                    text: qsTr("Copy")
+                    activeFocusOnTab: true
+                    onClicked: row.transcript.copyText(row.raw)
+                }
+            }
+            Text {
+                id: stampLine
+                anchors.right: parent.right
+                anchors.top: userBox.bottom
+                anchors.topMargin: Theme.spaceXs
+                text: row.stamp
+                visible: row.stamp.length > 0
+                color: Theme.colorTextDim
+                font.pixelSize: Theme.fontSmall
+            }
+        }
+    }
+
+    // ── agent: full width, no border; markdown (RichText) body ──
+    Component {
+        id: agentRow
+        Column {
+            id: agentRoot
+            property alias edit: bodyText
+            width: row.width
+            spacing: Theme.spaceXs
+
+            // Collapsed "Thinking…" expander (state.reasoning, Q5 §6).
+            Item {
+                id: thinkingHead
+                visible: row.reasoning.length > 0
+                width: parent.width
+                height: thinkingLabel.height
+                property bool open: false
+
+                Text {
+                    id: thinkingLabel
+                    text: (thinkingHead.open ? "▾ " : "▸ ") + qsTr("Thinking…")
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                }
+                MouseArea {
+                    anchors.fill: thinkingLabel
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: thinkingHead.open = !thinkingHead.open
+                }
+            }
+            TextEdit {
+                visible: thinkingHead.visible && thinkingHead.open
+                width: parent.width
+                height: contentHeight
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnPress: false
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                text: row.reasoning
+                color: Theme.colorTextDim
+                selectionColor: Theme.colorSelection
+                selectedTextColor: Theme.colorTextOnAccent
+                font.pixelSize: Theme.fontSmall
+            }
+
+            Item {
+                width: parent.width
+                height: bodyText.height
+
+                TextEdit {
+                    id: bodyText
+                    width: parent.width
+                    height: contentHeight
+                    readOnly: true
+                    selectByMouse: true
+                    activeFocusOnPress: false
+                    textFormat: TextEdit.RichText
+                    wrapMode: TextEdit.Wrap
+                    text: row.linked(row.plainText)
+                    color: Theme.colorText
+                    selectionColor: Theme.colorSelection
+                    selectedTextColor: Theme.colorTextOnAccent
+                    font.pixelSize: Theme.fontDefault
+                    onLinkActivated: (link) => Qt.openUrlExternally(link)
+                }
+                // Right-click menu, and the hover link affordance: the
+                // MouseArea accepts no drag buttons, so selection stays intact.
+                MouseArea {
+                    id: bodyHover
+                    anchors.fill: parent
+                    acceptedButtons: Qt.RightButton
+                    hoverEnabled: true
+                    property string linkUnder: ""
+                    cursorShape: linkUnder.length > 0 ? Qt.PointingHandCursor : Qt.IBeamCursor
+                    onPositionChanged: (mouse) => {
+                        linkUnder = bodyText.linkAt(mouse.x, mouse.y)
+                    }
+                    onExited: linkUnder = ""
+                    onClicked: (mouse) => row.transcript.openMenu(bodyText, row.raw, mouse.x, mouse.y)
+                    ToolTip.visible: linkUnder.length > 0 && containsMouse
+                    ToolTip.text: linkUnder
+                    ToolTip.delay: 300
+                }
+            }
+
+            // Copy buttons per fenced code block (Q4 rowCodeBlocks).
+            Flow {
+                width: parent.width
+                spacing: Theme.spaceXs
+                visible: row.codeBlocks.length > 0
+                Repeater {
+                    model: row.codeBlocks.length
+                    delegate: HButton {
+                        required property int index
+                        text: row.codeBlocks.length > 1
+                              ? qsTr("Copy code %1").arg(index + 1)
+                              : qsTr("Copy code")
+                        activeFocusOnTab: true
+                        onClicked: row.transcript.copyText(row.codeBlocks[index])
+                    }
+                }
+            }
+            Row {
+                spacing: Theme.spaceSm
+                Text {
+                    text: row.stamp
+                    visible: row.stamp.length > 0
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                    anchors.verticalCenter: parent.verticalCenter
+                }
+                HButton {
+                    text: qsTr("Copy")
+                    visible: hover.hovered
+                    activeFocusOnTab: true
+                    onClicked: row.transcript.copyText(row.raw)
+                }
+            }
+        }
+    }
+
+    // ── tool: compact mono one-liner, collapsed; click or Enter expands ──
+    Component {
+        id: toolRow
+        Column {
+            id: toolRoot
+            property alias edit: detailEdit
+            property bool open: false
+            width: row.width
+            spacing: Theme.spaceXs
+
+            function toggle() { toolRoot.open = !toolRoot.open }
+
+            Item {
+                id: toolLine
+                width: parent.width
+                height: Math.max(glyph.height, toolText.height) + 2 * Theme.spaceXs
+                activeFocusOnTab: true
+                Keys.onReturnPressed: toolRoot.toggle()
+                Keys.onEnterPressed: toolRoot.toggle()
+
+                Rectangle {
+                    anchors.fill: parent
+                    visible: toolLine.activeFocus
+                    color: Theme.colorSurfaceHover
+                    border.width: Theme.borderWidth
+                    border.color: Theme.colorControlFocusBorder
+                }
+                Text {
+                    id: glyph
+                    x: Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: row.rowStatus === "failed" ? "✗"
+                        : row.rowStatus === "completed" ? "✓"
+                        : row.rowStatus === "running" || row.rowStatus === "streaming" ? "…"
+                        : "·"
+                    color: row.rowStatus === "failed" ? Theme.colorError
+                         : row.rowStatus === "completed" ? Theme.colorSuccess
+                         : Theme.colorTextDim
+                    font.family: Theme.fontMonoFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+                Text {
+                    id: toolText
+                    anchors.left: glyph.right
+                    anchors.leftMargin: Theme.spaceSm
+                    anchors.right: toggleGlyph.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: row.plainText
+                    elide: Text.ElideRight
+                    textFormat: Text.PlainText
+                    color: Theme.colorTextDim
+                    font.family: Theme.fontMonoFamily
+                    font.pixelSize: Theme.fontSmall
+                }
+                Text {
+                    id: toggleGlyph
+                    anchors.right: parent.right
+                    anchors.rightMargin: Theme.spaceXs
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: toolRoot.open ? "▾" : "▸"
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                }
+                MouseArea {
+                    anchors.fill: parent
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: (mouse) => {
+                        if (mouse.button === Qt.RightButton)
+                            row.transcript.openMenu(detailEdit, row.raw, mouse.x, mouse.y)
+                        else
+                            toolRoot.toggle()
+                    }
+                }
+            }
+            TextEdit {
+                id: detailEdit
+                visible: toolRoot.open
+                width: parent.width - Theme.spaceMd
+                x: Theme.spaceMd
+                height: contentHeight
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnPress: false
+                textFormat: TextEdit.PlainText
+                wrapMode: TextEdit.Wrap
+                text: row.raw
+                color: Theme.colorText
+                selectionColor: Theme.colorSelection
+                selectedTextColor: Theme.colorTextOnAccent
+                font.family: Theme.fontMonoFamily
+                font.pixelSize: Theme.fontSmall
+            }
+        }
+    }
+
+    // ── system: dim, centered, small (a TextEdit so the notice is selectable) ──
+    Component {
+        id: systemRow
+        Item {
+            id: systemRoot
+            property alias edit: systemEdit
+            width: row.width
+            height: systemEdit.height
+
+            TextEdit {
+                id: systemEdit
+                width: parent.width
+                height: contentHeight
+                readOnly: true
+                selectByMouse: true
+                activeFocusOnPress: false
+                textFormat: TextEdit.PlainText
+                horizontalAlignment: TextEdit.AlignHCenter
+                wrapMode: TextEdit.Wrap
+                text: row.raw
+                color: Theme.colorTextDim
+                selectionColor: Theme.colorSelection
+                selectedTextColor: Theme.colorTextOnAccent
+                font.pixelSize: Theme.fontSmall
+            }
+        }
+    }
+}

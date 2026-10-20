@@ -35,6 +35,23 @@ ApplicationWindow {
         visible: false
     }
 
+    // Card Q5: the transcript view ChatScreen hosts, under test here too.
+    // Fixed size: the smoke window is never shown.
+    ChatTranscript {
+        id: transcript
+        chat: chat
+        x: 0
+        y: 0
+        width: 640
+        height: 220
+    }
+
+    // Clipboard probe: paste() reads what the transcript copied.
+    TextEdit {
+        id: pasteProbe
+        visible: false
+    }
+
     property var report: []
     property int failures: 0
     // Whether the steer was sent while the fixture turn streamed (captured
@@ -283,6 +300,55 @@ ApplicationWindow {
             check(opsLog().indexOf("process.stop {}") !== -1,
                   "process.stop wire shape (session_id omitted)", opsLog())
             root.step = 9
+            return
+        }
+        case 9: {
+            // Card Q5 transcript checks: the fixture transcript is complete.
+            const finalIdx = root.findRow(function(kind, text, status) {
+                return kind === "agent" && text.indexOf("The answer is") !== -1
+            })
+            const finalRow = transcript.rowAt(finalIdx)
+            const edit = finalRow ? finalRow.bodyEdit() : null
+            check(edit !== null && edit.readOnly && edit.selectByMouse
+                  && edit.textFormat === TextEdit.RichText,
+                  "Q5: agent text is a read-only selectable TextEdit (selectByMouse)")
+            check(edit !== null && typeof edit.linkAt === "function",
+                  "Q5: TextEdit.linkAt exists for the link affordance")
+            check(!transcript.flick.interactive,
+                  "Q5: the transcript does not drag-scroll (drags select)")
+
+            // Copy the last agent message: the RAW store text lands on the
+            // clipboard (paste it back through the probe). Which agent row is
+            // last can vary with the interrupted turn's partial (timing), so
+            // the expectation is read from the transcript, not hard-coded.
+            var lastAgent = -1
+            for (var i = chat.rowKinds.length - 1; i >= 0; --i) {
+                if (chat.rowKinds[i] === "agent") {
+                    lastAgent = i
+                    break
+                }
+            }
+            const expected = lastAgent === -1 ? "" : chat.rowRaws[lastAgent]
+            check(finalIdx !== -1 && chat.rowRaws[finalIdx].indexOf("**final**") !== -1,
+                  "Q5: the final row keeps the markdown source (raw, not HTML)")
+            transcript.copyLastAgent()
+            pasteProbe.text = ""
+            pasteProbe.paste()
+            check(expected.length > 0 && pasteProbe.text === expected,
+                  "Q5: copy-last-message puts the raw text in the clipboard",
+                  pasteProbe.text.length + " chars pasted")
+
+            // Scrolling: an upward scroll unsticks and shows the jump button.
+            transcript.settle()
+            check(transcript.flick.contentHeight > transcript.flick.height,
+                  "Q5: the fixture transcript overflows the viewport",
+                  transcript.flick.contentHeight + " > " + transcript.flick.height)
+            check(!transcript.jumpVisible, "Q5: the jump button is hidden while stuck to the bottom")
+            transcript.flick.contentY = 0
+            check(transcript.jumpVisible, "Q5: jump-to-latest appears after scrolling up")
+            transcript.jumpToLatest()
+            check(!transcript.jumpVisible && transcript.flick.contentY === transcript.maxY(),
+                  "Q5: jump-to-latest returns to the tail and hides the button")
             root.finish()
             return
         }

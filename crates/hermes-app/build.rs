@@ -43,6 +43,9 @@ fn main() {
                 // Card T8 chat:
                 "qml/ChatScreen.qml",
                 "qml/ChatSmoke.qml",
+                // Card Q5 transcript view (shared by ChatScreen + chatsmoke):
+                "qml/ChatTranscript.qml",
+                "qml/ChatRow.qml",
                 // Card E1.3 processes panel:
                 "qml/ProcessesPanel.qml",
                 // Card E1.2 sessions:

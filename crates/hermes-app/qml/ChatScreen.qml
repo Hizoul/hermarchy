@@ -18,6 +18,10 @@ Item {
     // drives it through this property).
     property bool processesOpen: false
 
+    // The Chat bridge, under a name the transcript binding can reach
+    // (inside `ChatTranscript { chat: chat }` the name would self-resolve).
+    readonly property var bridge: chat
+
     // Page (re)creation: attach to the SELECTED connection profile ("").
     // First visit connects; later visits reconnect/re-resume as needed.
     // Chatsmoke skips it — fixture mode has no profile store and the smoke
@@ -148,58 +152,16 @@ Item {
             }
         }
 
-        // ── transcript: Repeater over the parallel row arrays ──
-        Flickable {
-            id: transcriptFlickable
-            visible: chat.rowIds.length > 0
+        // ── transcript (card Q5): selectable rows, stick-to-bottom, jump,
+        // copy, menu and registry commands live in ChatTranscript.qml ──
+        ChatTranscript {
+            id: transcript
+            // `chat` here would resolve to this object's own (required)
+            // property, not the page's bridge — hence the named alias.
+            chat: root.bridge
+            visible: root.bridge.rowIds.length > 0
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            contentWidth: width
-            contentHeight: transcriptColumn.height
-
-            // Follow the stream: while a turn runs the tail stays visible;
-            // any manual scroll hands control back (stick-off until the
-            // transcript ends at the tail again by scrolling down).
-            property bool stick: true
-            onContentHeightChanged: if (stick && contentHeight > height)
-                                    contentY = contentHeight - height
-            onDragStarted: stick = false
-            // Return to tail: flick back to the end.
-            onMovementEnded: if (atYEnd) stick = true
-
-            Column {
-                id: transcriptColumn
-                x: Theme.spaceSm
-                width: transcriptFlickable.width - 2 * Theme.spaceSm
-                spacing: Theme.spaceXs
-
-                Repeater {
-                    model: chat.rowIds.length
-
-                    delegate: Text {
-                        required property int index
-                        readonly property string kind: chat.rowKinds[index]
-                        readonly property string rowStatus: chat.rowStatuses[index]
-
-                        width: transcriptColumn.width
-                        text: chat.rowTexts[index]
-                        textFormat: kind === "agent" ? Text.RichText : Text.PlainText
-                        wrapMode: Text.Wrap
-                        font.pixelSize: Theme.fontDefault
-                        color: kind === "system" ? Theme.colorInfo
-                             : kind === "tool" ? Theme.colorTextDim
-                             : Theme.colorText
-                        horizontalAlignment: kind === "user" ? Text.AlignRight
-                                                             : Text.AlignLeft
-                        // Live rows (streaming text / running tool) dim slightly.
-                        opacity: (rowStatus === "streaming"
-                                  || rowStatus === "running") ? 0.85 : 1.0
-                    }
-                }
-
-                Item { width: 1; height: Theme.spaceMd }
-            }
         }
 
         EmptyState {
@@ -234,6 +196,14 @@ Item {
                             && (event.modifiers & Qt.ShiftModifier) === 0) {
                         event.accepted = true
                         root.submit()
+                        return
+                    }
+                    // Q5: PgUp/PgDn scroll the transcript from an EMPTY
+                    // composer (a typed draft keeps them for the caret).
+                    if ((event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)
+                            && composer.text.length === 0) {
+                        if (shell.handleKey(event.key, event.modifiers, event.text))
+                            event.accepted = true
                     }
                 }
             }
@@ -257,6 +227,15 @@ Item {
         target: shell
         function onComposerFocusRequested() {
             composer.forceActiveFocus()
+        }
+    }
+
+    // Q5 chat-scope commands (PgUp/PgDn, Ctrl+Home/End, Ctrl+Shift+C) run on
+    // the transcript; the registry only emits them while this screen is current.
+    Connections {
+        target: shell
+        function onChatCommandRequested(command) {
+            transcript.command(command)
         }
     }
 
