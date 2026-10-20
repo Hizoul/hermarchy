@@ -1,5 +1,22 @@
 # AGENTS.md — rusty-hermes/desktop (worker contract)
 
+> **QoL pass (current, 2026-10-20) — overrides the older lines below where they differ:**
+> 1. If anything is ambiguous, call `kanban_block(kind="needs_input", reason=<one concrete question + the options you see>)`
+>    instead of guessing. The owner answers in card comments.
+> 2. Board is **`rusty-hermes`**, assignee profile **`default`** (not `desktop-dev` / `rusty-desktop`).
+>    Every card you create must be pinned to `model="claude-haiku-5-5"`, `provider="anthropic"`, board `rusty-hermes`.
+> 3. Plan + owner decisions: `docs/QOL-PLAN.md`. Read it before coding.
+> 4. Host is NOT immutable here, but still build ONLY via podman: `container/run.sh ...`
+>    (image `localhost/hermes-desktop-dev:latest`; run `container/build.sh` if `podman image exists` fails).
+>    The `podman-dev-containers-immutable-host` skill may be missing; `container/` is the source of truth.
+> 5. Git: stage your own files BY PATH (never `git add -A` / `git add .`); retry on `index.lock`.
+>    Commit identity if unset: `git -c user.name="Matthias MB" -c user.email="git@mmb2.click" commit ...`.
+> 6. UI changes: verify visually with `--screenshot` (card Q0) and LOOK at the PNG before completing;
+>    attach the key screenshots to the card (kanban_attach) and list them in `artifacts`.
+> 7. Gate before completing: `container/run.sh smoke` green (fmt + clippy + tests + color-literal guard + smokes).
+>    If a smoke you did not touch was already red before your change, say so in the summary — do not "fix" it silently.
+
+
 Kanban workers assigned from profile `desktop-dev` work here. The board is
 `rusty-desktop`; your task id arrives via `HERMES_KANBAN_TASK`. The detailed
 spec for your card lives in `docs/PLAN.md` — read the section your card
