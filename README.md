@@ -58,3 +58,148 @@ creates it when missing).
   title-bar close button or Ctrl+Q); a bare `pkill -f sandbox-bundle` also
   matches your own shell command, so avoid it. Re-run release + bundle after
   every code change you want to test interactively.
+
+## Omarchy look
+
+On an Omarchy host the window reads the live theme from
+`~/.local/state/omarchy/current/theme/` (`colors.toml`, `shell.toml`) and
+re-applies it when the theme changes. Shapes are flat: square corners, 1 px
+borders, one monospace font. Colors are the Omarchy palette; other hosts keep
+the default palette with the same flat shape. Every color comes from a theme
+token (the color-literal guard in `container/run.sh smoke` enforces it).
+
+## Keyboard
+
+Every binding is registered once in `crates/hermes-app/src/shortcuts.rs`, and
+the `?` palette lists the same rows. The table below is checked against that
+registry by the unit test `readme_keyboard_table_matches_registry`: add or
+change a binding there and the table must change with it. Modal scopes (palette,
+switcher, slash popup, chat prompt) take their keys first while open, so `Esc`
+or `Up` may appear in several rows; each row is active only in its own scope.
+Alt-combinations need a real keyboard (the computer_use driver drops Alt).
+Mouse text selection is drag on the transcript; the wheel and scrollbar scroll.
+
+### Shell
+
+| Id | Action | Keys |
+|----|--------|------|
+| `nav.chat` | Go to Chat | `Ctrl+1` |
+| `nav.sessions` | Go to Sessions | `Ctrl+2` |
+| `nav.connect` | Go to Connect | `Ctrl+3` |
+| `nav.logs` | Go to Logs | `Ctrl+4` |
+| `nav.cron` | Go to Cron | `Ctrl+5` |
+| `nav.kanban` | Go to Kanban | `Ctrl+6` |
+| `nav.settings` | Go to Settings | `Ctrl+7` |
+| `nav.analytics` | Go to Analytics | `Ctrl+8` |
+| `shell.screen_next` | Next screen (Ctrl+PgDn also) | `Ctrl+Tab` |
+| `shell.screen_prev` | Previous screen (Ctrl+PgUp also) | `Ctrl+Shift+Tab` |
+| `app.zoom_in` | Zoom in | `Ctrl+=` |
+| `app.zoom_out` | Zoom out | `Ctrl+-` |
+| `app.zoom_reset` | Reset zoom to 100% | `Ctrl+0` |
+| `app.toggle_rail` | Hide or show the nav rail | `Ctrl+B` |
+| `app.settings` | Open settings | `Ctrl+,` |
+| `app.refresh` | Refresh this screen | `F5 / Ctrl+R` |
+| `app.new_chat` | New chat | `Ctrl+N` |
+| `app.open_palette` | Open command palette | `? / F1` |
+| `app.quit` | Quit | `Ctrl+Q` |
+
+Desktop notifications have no key; toggle them from the palette.
+
+### Chat
+
+| Id | Action | Keys |
+|----|--------|------|
+| `chat.focus_composer` | Focus composer | `Ctrl+L` |
+| `chat.open_switcher` | Switch session | `Ctrl+K` |
+| `chat.send` | Send message (steers a running turn) | `Enter` |
+| `chat.recall_prev` | Recall previous message (empty composer) | `Up` |
+| `chat.recall_next` | Recall next message, or clear back to empty | `Down` |
+| `chat.escape` | Interrupt running turn, or leave the composer | `Esc` |
+| `chat.interrupt` | Interrupt running turn | `Ctrl+.` |
+| `chat.page_up` | Transcript: page up | `PgUp` |
+| `chat.page_down` | Transcript: page down | `PgDn` |
+| `chat.scroll_top` | Transcript: first message | `Ctrl+Home` |
+| `chat.scroll_bottom` | Transcript: latest message | `Ctrl+End` |
+| `chat.copy_last_agent` | Copy last agent message | `Ctrl+Shift+C` |
+| `chat.toggle_processes` | Toggle processes drawer | `Ctrl+Shift+P` |
+| `chat.switch_prev` | Previous session in the list | `Alt+Up` |
+| `chat.switch_next` | Next session in the list | `Alt+Down` |
+
+### Chat prompt (inline approval or clarify, active while one is pending)
+
+| Id | Action | Keys |
+|----|--------|------|
+| `chat.prompt_allow_once` | Prompt: allow this command once | `Alt+Y` |
+| `chat.prompt_deny` | Prompt: deny | `Alt+N` |
+| `chat.prompt_choice_1` | Prompt: choose the 1st option | `Alt+1` |
+| `chat.prompt_choice_2` | Prompt: choose the 2nd option | `Alt+2` |
+| `chat.prompt_choice_3` | Prompt: choose the 3rd option | `Alt+3` |
+| `chat.prompt_choice_4` | Prompt: choose the 4th option | `Alt+4` |
+| `chat.prompt_choice_5` | Prompt: choose the 5th option | `Alt+5` |
+| `chat.prompt_choice_6` | Prompt: choose the 6th option | `Alt+6` |
+| `chat.prompt_choice_7` | Prompt: choose the 7th option | `Alt+7` |
+| `chat.prompt_choice_8` | Prompt: choose the 8th option | `Alt+8` |
+| `chat.prompt_choice_9` | Prompt: choose the 9th option | `Alt+9` |
+| `chat.prompt_focus` | Prompt: move focus into the prompt | `Tab` |
+| `chat.prompt_focus_prev` | Prompt: previous question | `Shift+Tab` |
+| `chat.prompt_toggle` | Prompt: toggle the focused choice | `Space` |
+| `chat.prompt_submit` | Prompt: submit all answers | `Ctrl+Enter` |
+| `chat.prompt_escape` | Prompt: leave the answer box | `Esc` |
+
+### Slash popup (type `/` at the start of the composer)
+
+| Id | Action | Keys |
+|----|--------|------|
+| `chat.slash_next` | Next slash suggestion | `Down` |
+| `chat.slash_prev` | Previous slash suggestion | `Up` |
+| `chat.slash_accept` | Complete slash suggestion | `Tab` |
+| `chat.slash_close` | Dismiss slash suggestions | `Esc` |
+
+### Kanban
+
+| Id | Action | Keys |
+|----|--------|------|
+| `kanban.move_left` | Select card to the left | `H / Left` |
+| `kanban.move_right` | Select card to the right | `L / Right` |
+| `kanban.move_up` | Select card above | `K / Up` |
+| `kanban.move_down` | Select card below | `J / Down` |
+| `kanban.first` | Select first card in column | `Home` |
+| `kanban.last` | Select last card in column | `End` |
+| `kanban.open` | Open selected card | `Enter` |
+| `kanban.close` | Close task detail | `Esc` |
+| `kanban.refresh` | Refresh board | `R / F5` |
+| `kanban.tab_prev` | Previous board tab | `[` |
+| `kanban.tab_next` | Next board tab | `]` |
+| `kanban.toggle_column` | Collapse or expand the selected column | `C` |
+| `kanban.focus_answer` | Answer a blocked task (detail) | `A` |
+| `kanban.submit` | Post comment or answer (detail) | `Ctrl+Enter` |
+| `kanban.triage` | Move task to triage (detail) | `T` |
+| `kanban.ready` | Mark task ready (detail) | `P` |
+| `kanban.unblock` | Unblock task (detail) | `U` |
+| `kanban.block` | Block task (detail, confirms) | `B` |
+| `kanban.complete` | Complete task (detail, asks for a summary) | `D` |
+| `kanban.archive` | Archive task (detail, confirms) | `X` |
+
+### Sessions and analytics
+
+| Id | Action | Keys |
+|----|--------|------|
+| `sessions.focus_search` | Focus session search | `Ctrl+F` |
+| `analytics.range_7` | Show last 7 days | `Alt+1` |
+| `analytics.range_30` | Show last 30 days | `Alt+2` |
+| `analytics.range_90` | Show last 90 days | `Alt+3` |
+| `analytics.sort_next` | Sort models by next column | `Alt+S` |
+| `analytics.sort_direction` | Reverse model sort direction | `Alt+D` |
+
+### Palette and session switcher (while open)
+
+| Id | Action | Keys |
+|----|--------|------|
+| `palette.move_up` | Move selection up | `Up` |
+| `palette.move_down` | Move selection down | `Down` |
+| `palette.commit` | Run selected command | `Enter` |
+| `palette.cancel` | Close palette | `Esc` |
+| `switcher.move_up` | Switcher: move selection up | `Up` |
+| `switcher.move_down` | Switcher: move selection down | `Down` |
+| `switcher.commit` | Switcher: open selected session | `Enter` |
+| `switcher.cancel` | Switcher: close | `Esc` |

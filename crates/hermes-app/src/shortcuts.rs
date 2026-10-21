@@ -1494,6 +1494,79 @@ mod tests {
         }
     }
 
+    /// Q12: two actions collide when some event could be claimed by both — a
+    /// shared scope (or one of them `Always`), and an identical key/mods pair.
+    /// `Main` and `Screen(_)` are both live on a plain screen, so they overlap.
+    /// Deliberate shadows are listed in `INTENTIONAL_SHADOWS`: the screen row
+    /// sits earlier in the table and `dispatch` takes the first match.
+    #[test]
+    fn no_key_combo_collides_within_a_scope() {
+        const INTENTIONAL_SHADOWS: &[(&str, &str)] = &[("kanban.refresh", "app.refresh")];
+        fn overlaps(a: Scope, b: Scope) -> bool {
+            match (a, b) {
+                (Scope::Always, _) | (_, Scope::Always) => true,
+                (Scope::Main, Scope::Screen(_)) | (Scope::Screen(_), Scope::Main) => true,
+                (Scope::Screen(x), Scope::Screen(y)) => x == y,
+                (x, y) => x == y,
+            }
+        }
+        let reg = registry();
+        for (i, a) in reg.iter().enumerate() {
+            for b in reg.iter().skip(i + 1) {
+                let shared = a
+                    .scopes
+                    .iter()
+                    .any(|sa| b.scopes.iter().any(|sb| overlaps(*sa, *sb)));
+                if !shared {
+                    continue;
+                }
+                let shadow = INTENTIONAL_SHADOWS.contains(&(a.id, b.id));
+                for ka in a.keys {
+                    for kb in b.keys {
+                        if ka.key == kb.key && ka.mods == kb.mods {
+                            assert!(
+                                shadow,
+                                "{} and {} both bind key {:#x} with mods {:#x}",
+                                a.id,
+                                b.id,
+                                ka.key,
+                                ka.mods
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Q12: README's Keyboard tables mirror the registry. Every row is
+    /// `| `id` | action | `keys` |`; the id must exist and the keys must equal
+    /// the registry sequence, and every key-bound action must have a row.
+    #[test]
+    fn readme_keyboard_table_matches_registry() {
+        let readme = include_str!("../../../README.md");
+        let mut documented = std::collections::HashSet::new();
+        for line in readme.lines().filter(|l| l.starts_with("| `")) {
+            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
+            assert!(cells.len() >= 5, "malformed keyboard row: {line}");
+            let id = cells[1].trim_matches('`');
+            let keys = cells[3].trim_matches('`');
+            let action =
+                action_by_id(id).unwrap_or_else(|| panic!("README documents unknown id {id}"));
+            assert_eq!(keys, action.sequence, "README keys for {id}");
+            assert!(documented.insert(id), "README lists {id} twice");
+        }
+        for a in registry() {
+            if !a.sequence.is_empty() {
+                assert!(
+                    documented.contains(a.id),
+                    "{} is missing from the README keyboard table",
+                    a.id
+                );
+            }
+        }
+    }
+
     #[test]
     fn strict_modifiers_matching() {
         let q = qt::key_ascii(b'Q');
