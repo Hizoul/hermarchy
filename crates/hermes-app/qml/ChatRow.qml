@@ -48,8 +48,16 @@ Item {
         }
         return "#" + hex(c.r) + hex(c.g) + hex(c.b)
     }
+    // Code blocks: RichText <pre> has no background, so each block is
+    // wrapped in a one-cell table with the surface-alt fill and a 1px border
+    // (flat Omarchy shape; the <pre> keeps the monospace default).
     function linked(html) {
-        return html.replace(/<a href=/g, "<a style=\"color:" + cssColor(Theme.colorLink) + "\" href=")
+        var codeOpen = "<table width=\"100%\" cellpadding=\"6\" cellspacing=\"0\" border=\"1\""
+            + " bordercolor=\"" + cssColor(Theme.colorBorder) + "\""
+            + " bgcolor=\"" + cssColor(Theme.colorSurfaceAlt) + "\"><tr><td><pre>"
+        return html.replace(/<pre>/g, codeOpen)
+            .replace(/<\/pre>/g, "</pre></td></tr></table>")
+            .replace(/<a href=/g, "<a style=\"color:" + cssColor(Theme.colorLink) + "\" href=")
     }
 
     width: parent ? parent.width : 0
