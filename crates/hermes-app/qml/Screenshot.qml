@@ -138,6 +138,30 @@ Window {
     readonly property string openTask: argAfter("--open-task", 1)
     // Q6: `--overlay palette|switcher` opens that popup before the capture.
     readonly property string overlay: argAfter("--overlay", 1)
+    // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
+    readonly property string promptsWanted: argAfter("--prompts", 1)
+    property int promptStage: 0
+
+    // Q10 capture stages: 0 = not sent, 1 = both prompts pending (answer the
+    // other one), 2 = the wanted prompt alone. Returns true when it is alone.
+    function pumpPrompts() {
+        const wantedId = promptsWanted === "approval" ? "fx-approval-1" : "fx-clarify-1"
+        if (promptStage === 0) {
+            promptStage = 1
+            chat.startFixturePrompts()
+        }
+        if (promptStage === 1) {
+            if (chat.promptIds.length !== 2)
+                return false
+            if (promptsWanted === "approval")
+                chat.answerClarify("fx-clarify-1", "main")
+            else
+                chat.answerApproval("fx-approval-1", "deny")
+            promptStage = 2
+        }
+        lastState = "prompts pending=" + chat.promptIds.length
+        return chat.promptIds.length === 1 && chat.promptIds[0] === wantedId
+    }
     property bool overlayOpened: false
     property bool taskOpened: false
     property string loadedScreen: ""
@@ -165,7 +189,12 @@ Window {
                 return false
             }
             lastState = "chat turn rows=" + chat.rowIds.length + " turning=" + chat.turning
-            return chat.rowIds.length >= 2 && !chat.turning
+            if (!(chat.rowIds.length >= 2 && !chat.turning))
+                return false
+            // Card Q10: `--prompts approval|clarify` leaves exactly that
+            // prompt on screen (the other one is answered first, so its
+            // record row shows in the transcript).
+            return promptsWanted.length === 0 || pumpPrompts()
         case "sessions":
             lastState = "sessions refreshSeq=" + sessions.refreshSeq
             return sessions.refreshSeq >= 1

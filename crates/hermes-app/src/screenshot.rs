@@ -119,6 +119,16 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
                     }
                 });
             }
+            // Card Q10: the chat capture leaves one inline prompt on screen
+            // (read by the QML gate from argv, see Screenshot.qml).
+            "--prompts" => {
+                let value = rest.next().ok_or("--prompts needs approval or clarify")?;
+                if value != "approval" && value != "clarify" {
+                    return Err(format!(
+                        "--prompts must be approval or clarify (got {value:?})"
+                    ));
+                }
+            }
             // Other argv entries belong to the normal app/smoke flags.
             _ => {}
         }
