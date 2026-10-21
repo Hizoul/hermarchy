@@ -163,6 +163,10 @@ use crate::params::{
     SessionListResult, SessionResumeParams, SessionResumeResult, SessionStatusResult,
     SessionUsageParams, SessionUsageResult,
 };
+use crate::params::{
+    ApprovalPendingParams, ApprovalPendingResult, ApprovalReceivedParams, ApprovalReceivedResult,
+    ApprovalRespondParams, ApprovalRespondResult,
+};
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
 pub const SESSION_CREATE: RpcMethod<SessionCreateParams, SessionCreateResult> =
@@ -247,6 +251,9 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &PLUGINS_MANAGE,
         &INSIGHTS_GET,
         &SESSION_USAGE,
+        &APPROVAL_PENDING,
+        &APPROVAL_RECEIVED,
+        &APPROVAL_RESPOND,
     ]
 }
 
@@ -293,6 +300,12 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(InsightsGetParams::all_fields_set()).ok()?)
     } else if method == SESSION_USAGE.name {
         Some(serde_json::to_value(SessionUsageParams::all_fields_set()).ok()?)
+    } else if method == APPROVAL_PENDING.name {
+        Some(serde_json::to_value(ApprovalPendingParams::all_fields_set()).ok()?)
+    } else if method == APPROVAL_RECEIVED.name {
+        Some(serde_json::to_value(ApprovalReceivedParams::all_fields_set()).ok()?)
+    } else if method == APPROVAL_RESPOND.name {
+        Some(serde_json::to_value(ApprovalRespondParams::all_fields_set()).ok()?)
     } else {
         None
     }
@@ -342,6 +355,21 @@ pub const INSIGHTS_GET: RpcMethod<InsightsGetParams, InsightsGetResult> =
 /// (a notification, so it has no entry here).
 pub const SESSION_USAGE: RpcMethod<SessionUsageParams, SessionUsageResult> =
     RpcMethod::new("session.usage");
+
+/// Replay the approvals still waiting on a session (reconnect / polling;
+/// mobile `RpcMethods.APPROVAL_PENDING`, `ChatApprovalsDelegate` replay).
+pub const APPROVAL_PENDING: RpcMethod<ApprovalPendingParams, ApprovalPendingResult> =
+    RpcMethod::new("approval.pending");
+
+/// Tell the backend the legacy approval card is on screen (mobile
+/// `RpcMethods.APPROVAL_RECEIVED`; sent only without a server request id).
+pub const APPROVAL_RECEIVED: RpcMethod<ApprovalReceivedParams, ApprovalReceivedResult> =
+    RpcMethod::new("approval.received");
+
+/// Deliver the user's decision on a legacy (non-server-request) approval
+/// (mobile `RpcMethods.APPROVAL_RESPOND`).
+pub const APPROVAL_RESPOND: RpcMethod<ApprovalRespondParams, ApprovalRespondResult> =
+    RpcMethod::new("approval.respond");
 
 /// Send-only marker for methods whose result is parsed by dedicated parsing
 /// code rather than a typed result struct (mobile: `JsonElement` passthrough).

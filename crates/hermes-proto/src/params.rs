@@ -1300,6 +1300,349 @@ pub struct SessionUsagePayload {
     pub usage: SessionUsageResult,
 }
 
+// ── Approvals + clarify (card Q9; docs/protocol-notes.md § Approvals + clarify)
+
+/// `approval.pending` params (mobile `ApprovalPendingParams`). Not in
+/// `PROFILE_SCOPED_METHODS`, so no `profile` member.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApprovalPendingParams {
+    pub session_id: String,
+}
+
+impl ContractParams for ApprovalPendingParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", true)]
+    }
+}
+
+/// `approval.pending` result (mobile `ApprovalPendingResult`): the unresolved
+/// queue. Tolerant reader — an absent `approvals` reads as an empty queue.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ApprovalPendingResult {
+    #[serde(default)]
+    pub approvals: Vec<PendingApproval>,
+}
+
+/// One queue entry (contract `PendingApproval`; the key set is owned by the
+/// approval tool, so every member is an optional reader).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct PendingApproval {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_keys: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_permanent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_session: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_denied: Option<bool>,
+}
+
+/// `approval.received` params (mobile `ApprovalReceivedParams`): the legacy
+/// approval card is on screen, so the backend's timeout clock may start.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApprovalReceivedParams {
+    pub session_id: String,
+    pub request_id: String,
+}
+
+impl ContractParams for ApprovalReceivedParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+            request_id: String::new(),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[("session_id", true), ("request_id", true)]
+    }
+}
+
+/// `approval.received` result (contract `ApprovalReceivedResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApprovalReceivedResult {
+    #[serde(default)]
+    pub acknowledged: bool,
+}
+
+/// `approval.respond` params (mobile `ApprovalRespondParams`). `choice` is one
+/// of the offered choices (`once | session | always | deny`); `all` resolves
+/// every pending approval, `request_id` one specific entry; neither = oldest.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApprovalRespondParams {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+}
+
+impl ContractParams for ApprovalRespondParams {
+    fn all_fields_set() -> Self {
+        Self {
+            session_id: String::new(),
+            choice: Some(String::new()),
+            all: Some(false),
+            request_id: Some(String::new()),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[
+            ("session_id", true),
+            ("choice", false),
+            ("all", false),
+            ("request_id", false),
+        ]
+    }
+}
+
+/// `approval.respond` result (contract `ApprovalRespondResult`): how many
+/// pending approvals the call resolved. 0 means nothing was pending.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApprovalRespondResult {
+    #[serde(default)]
+    pub resolved: i64,
+}
+
+/// Server request `approval` params (contract `ApprovalRequestParams`,
+/// `additionalProperties: true`). Tolerant reader: every member defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ApprovalRequestParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_permanent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_session: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smart_denied: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern_keys: Option<Vec<String>>,
+}
+
+/// Answer to the server request `approval` (contract `ApprovalResult`):
+/// the JSON-RPC RESULT frame with the request's own id. Mobile always sends
+/// `all: false` ([`ApprovalAnswer::choice`] does the same).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAnswer {
+    pub choice: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+}
+
+impl ApprovalAnswer {
+    pub fn choice(choice: &str) -> Self {
+        Self {
+            choice: choice.to_owned(),
+            all: Some(false),
+        }
+    }
+}
+
+/// One question of a `clarify` request (contract `ClarifyQuestion`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClarifyQuestion {
+    pub qid: String,
+    pub question: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choices: Option<Vec<String>>,
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+/// Server request `clarify` params (contract `ClarifyRequestParams`).
+/// `answers` rides only on a reconnect replay: locks the server already
+/// accepted (a `null` value = skipped).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClarifyRequestParams {
+    #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
+    pub questions: Vec<ClarifyQuestion>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answers: Option<std::collections::BTreeMap<String, Option<String>>>,
+}
+
+/// Answer to the server request `clarify`, as the JSON-RPC result body.
+/// Mobile sends `{answer}` for a single question and `{answers: {qid: …}}`
+/// for a batch (`ChatClarifyDelegate.kt` `respondToClarifyBatch`); the
+/// contract's `ClarifyResult` names only `answers`, see protocol-notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClarifyAnswer {
+    /// One question: the answer text.
+    Single(String),
+    /// Batch: qid → answer text (locked answers included by the caller).
+    Batch(std::collections::BTreeMap<String, String>),
+    /// Dismiss: the empty body (mobile `dismissClarify`).
+    Dismiss,
+}
+
+impl ClarifyAnswer {
+    /// The JSON-RPC result body for this answer.
+    pub fn to_result(&self) -> serde_json::Value {
+        match self {
+            Self::Single(answer) => serde_json::json!({ "answer": answer }),
+            Self::Batch(answers) => serde_json::json!({ "answers": answers }),
+            Self::Dismiss => serde_json::json!({}),
+        }
+    }
+}
+
+#[cfg(test)]
+mod approval_clarify_tests {
+    use super::*;
+    use crate::methods::{APPROVAL_PENDING, APPROVAL_RESPOND, ContractParams};
+    use serde_json::json;
+
+    #[test]
+    fn approval_respond_omits_unset_optionals() {
+        let params = ApprovalRespondParams {
+            session_id: "s1".into(),
+            choice: Some("once".into()),
+            all: None,
+            request_id: None,
+        };
+        let encoded = APPROVAL_RESPOND.encode_params(&params).unwrap();
+        assert_eq!(encoded, json!({"session_id": "s1", "choice": "once"}));
+    }
+
+    #[test]
+    fn approval_respond_request_id_targets_one_pending() {
+        let params = ApprovalRespondParams {
+            session_id: "s1".into(),
+            choice: Some("always".into()),
+            all: Some(false),
+            request_id: Some("req-7".into()),
+        };
+        let encoded = APPROVAL_RESPOND.encode_params(&params).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"session_id": "s1", "choice": "always", "all": false, "request_id": "req-7"})
+        );
+    }
+
+    #[test]
+    fn approval_respond_result_reads_resolved_count() {
+        let result: ApprovalRespondResult = APPROVAL_RESPOND
+            .decode_result(json!({"resolved": 1}))
+            .unwrap();
+        assert_eq!(result.resolved, 1);
+        let empty: ApprovalRespondResult = APPROVAL_RESPOND.decode_result(json!({})).unwrap();
+        assert_eq!(empty.resolved, 0, "absent resolved reads as zero");
+    }
+
+    #[test]
+    fn approval_pending_result_tolerates_partial_entries() {
+        let raw = json!({"approvals": [
+            {"request_id": "req-1", "command": "make clean", "choices": ["once", "deny"], "smart_denied": true},
+            {"request_id": "req-2", "tool_name": "bash"}
+        ]});
+        let result: ApprovalPendingResult = APPROVAL_PENDING.decode_result(raw).unwrap();
+        assert_eq!(result.approvals.len(), 2);
+        assert_eq!(result.approvals[0].request_id.as_deref(), Some("req-1"));
+        assert_eq!(result.approvals[0].smart_denied, Some(true));
+        assert_eq!(result.approvals[1].choices, None);
+        let none: ApprovalPendingResult = APPROVAL_PENDING.decode_result(json!({})).unwrap();
+        assert!(none.approvals.is_empty());
+    }
+
+    #[test]
+    fn approval_answer_serializes_the_contract_result() {
+        let answer = ApprovalAnswer::choice("session");
+        assert_eq!(
+            serde_json::to_value(&answer).unwrap(),
+            json!({"choice": "session", "all": false})
+        );
+    }
+
+    #[test]
+    fn approval_request_params_decode_the_server_request() {
+        let raw = json!({
+            "session_id": "s1",
+            "request_id": "req-9",
+            "command": "make install",
+            "description": "install step",
+            "choices": ["once", "deny"],
+            "allow_permanent": false,
+            "smart_denied": true,
+            "tool_name": "terminal",
+            "extra": "ignored"
+        });
+        let params: ApprovalRequestParams = serde_json::from_value(raw).unwrap();
+        assert_eq!(params.request_id.as_deref(), Some("req-9"));
+        assert_eq!(
+            params.choices.as_deref(),
+            Some(&["once".to_owned(), "deny".to_owned()][..])
+        );
+        assert_eq!(params.allow_permanent, Some(false));
+        assert_eq!(params.smart_denied, Some(true));
+        assert_eq!(params.allow_session, None);
+    }
+
+    #[test]
+    fn clarify_request_decodes_questions_and_replay_locks() {
+        let raw = json!({
+            "session_id": "s1",
+            "questions": [
+                {"qid": "q0", "question": "Which branch?", "choices": ["main", "dev"]},
+                {"qid": "q1", "question": "Why?", "multi_select": true}
+            ],
+            "answers": {"q0": "dev", "q1": null}
+        });
+        let params: ClarifyRequestParams = serde_json::from_value(raw).unwrap();
+        assert_eq!(params.questions.len(), 2);
+        assert_eq!(params.questions[0].choices.as_ref().map(Vec::len), Some(2));
+        assert!(!params.questions[0].multi_select, "multi_select defaults to false");
+        assert!(params.questions[1].multi_select);
+        let locks = params.answers.expect("replay carries locks");
+        assert_eq!(locks.get("q0"), Some(&Some("dev".to_owned())));
+        assert_eq!(locks.get("q1"), Some(&None), "a null lock is a skipped answer");
+    }
+
+    #[test]
+    fn clarify_answer_bodies_match_mobile_shapes() {
+        assert_eq!(
+            ClarifyAnswer::Single("dev".into()).to_result(),
+            json!({"answer": "dev"})
+        );
+        let mut batch = std::collections::BTreeMap::new();
+        batch.insert("q0".to_owned(), "dev".to_owned());
+        batch.insert("q1".to_owned(), "yes".to_owned());
+        assert_eq!(
+            ClarifyAnswer::Batch(batch).to_result(),
+            json!({"answers": {"q0": "dev", "q1": "yes"}})
+        );
+        assert_eq!(ClarifyAnswer::Dismiss.to_result(), json!({}));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
