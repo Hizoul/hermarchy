@@ -254,6 +254,9 @@ pub fn gate() -> &'static Gate {
 /// on a detached thread. Never blocks the caller.
 pub fn notify(notice: &Notice) {
     if let Some(message) = gate().check(notice, Instant::now()) {
+        // Card Q8b: the notice fired while the window is inactive, so flag
+        // the window too (drained on the GUI thread by the shell pump).
+        crate::window_alert::request();
         std::thread::spawn(move || {
             if let Err(err) = send_blocking(&message) {
                 // No session bus (container, headless) is expected: debug only.

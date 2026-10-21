@@ -270,6 +270,12 @@ pub mod qobject {
         #[cxx_name = "setWindowActive"]
         fn set_window_active(self: Pin<&mut Self>, active: bool);
 
+        /// Q8b: the pump Timer drains the window-urgency requests queued by
+        /// the notifier and flags the window (GUI thread only).
+        #[qinvokable]
+        #[cxx_name = "pumpAlerts"]
+        fn pump_alerts(self: Pin<&mut Self>);
+
         /// Q8: the app-local "Desktop notifications" switch. Persists to
         /// window.json at once (selftest never writes).
         #[qinvokable]
@@ -962,6 +968,11 @@ impl qobject::Shell {
     /// the visibility into the flag it sends).
     pub fn set_window_active(self: Pin<&mut Self>, active: bool) {
         notify::gate().set_window_active(active);
+    }
+
+    /// Q8b: GUI-thread pump for the window urgency hint (see window_alert.rs).
+    pub fn pump_alerts(self: Pin<&mut Self>) {
+        crate::window_alert::pump();
     }
 
     /// Q10: the chat page reports the pending-prompt flag (drives the scope).

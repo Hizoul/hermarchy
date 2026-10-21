@@ -56,6 +56,7 @@ mod theme;
 mod toolsets;
 mod toolsets_bridge;
 mod usage;
+mod window_alert;
 
 use cxx_qt_lib::{QFont, QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 use std::sync::atomic::Ordering;

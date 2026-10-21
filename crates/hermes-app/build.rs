@@ -12,7 +12,7 @@
 use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
-    CxxQtBuilder::new_qml_module(
+    let builder = CxxQtBuilder::new_qml_module(
         QmlModule::new("com.m57.rustyhermes")
             .qml_file("qml/main.qml")
             .qml_files([
@@ -118,6 +118,17 @@ fn main() {
         "src/keys_bridge.rs",
         "src/skills_bridge.rs",
         "src/plugins_bridge.rs",
-    ])
-    .build();
+        // Card Q8b: window urgency hint (QWindow::alert shim).
+        "src/window_alert.rs",
+    ]);
+    // Card Q8b: the C++ shim behind the window urgency hint. cc_builder is
+    // unsafe (it hands out the cc::Build); the closure only adds the shim.
+    unsafe {
+        builder
+            .cc_builder(|cc| {
+                cc.file("src/window_alert.cpp");
+                cc.include("src");
+            })
+            .build();
+    }
 }

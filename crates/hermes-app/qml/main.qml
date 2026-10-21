@@ -281,6 +281,7 @@ ApplicationWindow {
             envKeys.pumpKeys()
             skills.pumpSkills()
             analytics.pumpAnalytics()
+            shell.pumpAlerts()
         }
     }
 
