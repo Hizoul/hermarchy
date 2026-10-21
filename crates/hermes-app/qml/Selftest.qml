@@ -189,6 +189,22 @@ Item {
                 shell.debugMatchAction(0x01000036 /* Qt.Key_F7 */, 0, "") === "",
                 "unbound keys match nothing (F7; F5 is app.refresh since Q7)")
         },
+        // ── Q10: the inline prompt keys are live only while a prompt waits
+        // on the chat screen (match-only; the shell reports the flag) ──
+        function() {
+            shell.navTo(0)
+            driver.expect(
+                shell.debugMatchAction(Qt.Key_Y, Qt.AltModifier, "y") === "",
+                "Alt+Y matches nothing without a pending prompt")
+            shell.setPromptPending(true)
+            driver.expect(
+                shell.debugMatchAction(Qt.Key_Y, Qt.AltModifier, "y") === "chat.prompt_allow_once",
+                "Alt+Y matches allow-once while a prompt waits (match-only)")
+            driver.expect(
+                shell.debugMatchAction(Qt.Key_Tab, 0, "") === "chat.prompt_focus",
+                "Tab matches prompt focus while a prompt waits (match-only)")
+            shell.setPromptPending(false)
+        },
         // ── T10: the seeded Omarchy fixture applied ALREADY AT LOAD ──
         function() {
             driver.expect(Theme.themeSource === "omarchy:catppuccin",
