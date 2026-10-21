@@ -159,12 +159,22 @@ Rectangle {
     // Tab lands on the first control: the first choice, or the answer field
     // when a clarify has no choices. A batch lands on its first section.
     function focusPrimary() {
-        if (isBatch)
-            return moveSection(1)
+        if (isBatch) {
+            if (moveSection(1))
+                return true
+            // Card t_517f88be: the sections may not be laid out yet (a page
+            // round-trip re-creates them). The block takes focus instead, so
+            // Tab still lands inside the prompt and the next Tab finds a section.
+            block.forceActiveFocus()
+            return true
+        }
         if (buttons.count > 0)
             buttons.itemAt(0).forceActiveFocus()
         else if (block.freeText)
             field.forceActiveFocus()
+        else
+            block.forceActiveFocus()
+        return true
     }
 
     // Esc in an answer box: focus returns to the block. False when no box
