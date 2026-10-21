@@ -715,43 +715,43 @@ impl ChatRust {
     }
 }
 
-fn prompt_kind_label(kind: &crate::chat::PromptKind) -> &'static str {
+fn prompt_kind_label(kind: &crate::chat_prompts::PromptKind) -> &'static str {
     match kind {
-        crate::chat::PromptKind::Approval(_) => "approval",
-        crate::chat::PromptKind::Clarify(_) => "clarify",
+        crate::chat_prompts::PromptKind::Approval(_) => "approval",
+        crate::chat_prompts::PromptKind::Clarify(_) => "clarify",
     }
 }
 
 /// Approval description, or the clarify question.
-fn prompt_title(kind: &crate::chat::PromptKind) -> String {
+fn prompt_title(kind: &crate::chat_prompts::PromptKind) -> String {
     match kind {
-        crate::chat::PromptKind::Approval(a) => a.description.clone(),
-        crate::chat::PromptKind::Clarify(c) => c.question.clone(),
+        crate::chat_prompts::PromptKind::Approval(a) => a.description.clone(),
+        crate::chat_prompts::PromptKind::Clarify(c) => c.question.clone(),
     }
 }
 
 /// Approval command (empty for clarify).
-fn prompt_detail(kind: &crate::chat::PromptKind) -> String {
+fn prompt_detail(kind: &crate::chat_prompts::PromptKind) -> String {
     match kind {
-        crate::chat::PromptKind::Approval(a) => a.command.clone(),
-        crate::chat::PromptKind::Clarify(_) => String::new(),
+        crate::chat_prompts::PromptKind::Approval(a) => a.command.clone(),
+        crate::chat_prompts::PromptKind::Clarify(_) => String::new(),
     }
 }
 
 /// Offered choices, joined by U+001F (choice text may hold spaces or commas).
-fn prompt_choices(kind: &crate::chat::PromptKind) -> String {
+fn prompt_choices(kind: &crate::chat_prompts::PromptKind) -> String {
     let choices: &[String] = match kind {
-        crate::chat::PromptKind::Approval(a) => &a.choices,
-        crate::chat::PromptKind::Clarify(c) => &c.choices,
+        crate::chat_prompts::PromptKind::Approval(a) => &a.choices,
+        crate::chat_prompts::PromptKind::Clarify(c) => &c.choices,
     };
     choices.join("\u{1f}")
 }
 
 /// `p` always offered, `s` smart-denied (approval); `f` free text (clarify).
-fn prompt_flags(kind: &crate::chat::PromptKind) -> String {
+fn prompt_flags(kind: &crate::chat_prompts::PromptKind) -> String {
     let mut flags = String::new();
     match kind {
-        crate::chat::PromptKind::Approval(a) => {
+        crate::chat_prompts::PromptKind::Approval(a) => {
             if a.allow_permanent {
                 flags.push('p');
             }
@@ -759,7 +759,7 @@ fn prompt_flags(kind: &crate::chat::PromptKind) -> String {
                 flags.push('s');
             }
         }
-        crate::chat::PromptKind::Clarify(c) => {
+        crate::chat_prompts::PromptKind::Clarify(c) => {
             if c.allow_free_text {
                 flags.push('f');
             }

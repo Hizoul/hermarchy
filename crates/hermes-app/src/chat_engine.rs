@@ -54,9 +54,12 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc as tio_mpsc;
 
 use crate::chat::{
-    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, PromptKind,
-    SessionEntry, TimedEvent, WriteAction, approval_prompt, build_canonical_rows, clarify_prompt,
-    clarify_prompt_from_request, merge_canonical_rows, new_row_id, now_ms, parse_gateway_event,
+    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, SessionEntry,
+    TimedEvent, WriteAction, build_canonical_rows, merge_canonical_rows, new_row_id, now_ms,
+    parse_gateway_event,
+};
+use crate::chat_prompts::{
+    PromptKind, approval_prompt, clarify_prompt, clarify_prompt_from_request,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 
