@@ -358,6 +358,35 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "matchChatKey"]
         fn match_chat_key(&self, key: i32, mods: i32, text: &QString) -> QString;
+
+        /// Card t_1f7cf180: the question section a Tab (step 1) or Shift+Tab
+        /// (step -1) lands on, for prompt row `index`. `from` is the focused
+        /// section (-1 outside them). -1 when no question can take focus.
+        #[qinvokable]
+        #[cxx_name = "promptSectionStep"]
+        fn prompt_section_step(&self, index: i32, from: i32, step: i32) -> i32;
+
+        /// Card t_1f7cf180: the choice text an Alt+digit answers for prompt
+        /// row `index` and section `section` (-1 = first open question).
+        /// Empty when the digit names no offered choice.
+        #[qinvokable]
+        #[cxx_name = "promptChoiceAt"]
+        fn prompt_choice_at(&self, index: i32, section: i32, digit: i32) -> QString;
+
+        /// Card t_1f7cf180: Space may toggle the choice of this section.
+        #[qinvokable]
+        #[cxx_name = "promptCanToggle"]
+        fn prompt_can_toggle(&self, index: i32, section: i32) -> bool;
+
+        /// Card t_1f7cf180: Ctrl+Enter may submit this prompt (complete batch).
+        #[qinvokable]
+        #[cxx_name = "promptCanSubmit"]
+        fn prompt_can_submit(&self, index: i32) -> bool;
+
+        /// Card t_1f7cf180: Esc may return focus from this section to the block.
+        #[qinvokable]
+        #[cxx_name = "promptCanLeave"]
+        fn prompt_can_leave(&self, index: i32, section: i32) -> bool;
     }
 }
 
@@ -398,6 +427,9 @@ pub struct ChatRust {
     prompt_labels: QStringList,
     prompt_hints: QStringList,
     prompt_questions: QStringList,
+    /// Card t_1f7cf180: the typed prompt kinds behind the rows above, for the
+    /// keyboard queries (`promptChoiceAt` and friends). Not a Qt property.
+    prompt_models: Vec<crate::chat_prompts::PromptKind>,
     usage_labels: QStringList,
     usage_values: QStringList,
     usage_unavailable: bool,
@@ -463,6 +495,7 @@ impl Default for ChatRust {
             proc_scoped: QStringList::default(),
             proc_running_count: 0,
             prompt_ids: QStringList::default(),
+            prompt_models: Vec::new(),
             prompt_kinds: QStringList::default(),
             prompt_titles: QStringList::default(),
             prompt_details: QStringList::default(),
@@ -561,6 +594,7 @@ impl qobject::Chat {
             // Approvals + clarify (card Q9): one parallel row per prompt.
             let prompts = &snapshot.prompts;
             rust.prompt_ids = qsl(prompts.iter().map(|p| p.id.clone()));
+            rust.prompt_models = prompts.iter().map(|p| p.kind.clone()).collect();
             rust.prompt_kinds = qsl(prompts
                 .iter()
                 .map(|p| prompt_kind_label(&p.kind).to_owned()));
@@ -631,6 +665,62 @@ impl qobject::Chat {
 
     pub fn draft(&self, key: &QString) -> QString {
         QString::from(self.rust().drafts.get(&key.to_string()).as_str())
+    }
+
+    /// Card t_1f7cf180: the typed prompt behind row `index`, or None.
+    fn prompt_model(&self, index: i32) -> Option<&crate::chat_prompts::PromptKind> {
+        usize::try_from(index)
+            .ok()
+            .and_then(|i| self.rust().prompt_models.get(i))
+    }
+
+    /// Card t_1f7cf180: a section index from QML; negative means none.
+    fn section_arg(section: i32) -> Option<usize> {
+        usize::try_from(section).ok()
+    }
+
+    pub fn prompt_section_step(&self, index: i32, from: i32, step: i32) -> i32 {
+        let Some(crate::chat_prompts::PromptKind::Clarify(clarify)) = self.prompt_model(index)
+        else {
+            return -1;
+        };
+        if !clarify.batch {
+            return -1;
+        }
+        crate::chat_prompts::section_step(clarify, Self::section_arg(from), step)
+            .and_then(|s| i32::try_from(s).ok())
+            .unwrap_or(-1)
+    }
+
+    pub fn prompt_choice_at(&self, index: i32, section: i32, digit: i32) -> QString {
+        let Some(kind) = self.prompt_model(index) else {
+            return QString::default();
+        };
+        let Ok(digit) = u32::try_from(digit) else {
+            return QString::default();
+        };
+        crate::chat_prompts::choice_for_digit(kind, Self::section_arg(section), digit)
+            .map(|text| QString::from(text.as_str()))
+            .unwrap_or_default()
+    }
+
+    pub fn prompt_can_toggle(&self, index: i32, section: i32) -> bool {
+        let (Some(kind), Some(section)) = (self.prompt_model(index), Self::section_arg(section))
+        else {
+            return false;
+        };
+        crate::chat_prompts::can_toggle_section(kind, section)
+    }
+
+    pub fn prompt_can_submit(&self, index: i32) -> bool {
+        self.prompt_model(index)
+            .is_some_and(crate::chat_prompts::can_submit_all)
+    }
+
+    pub fn prompt_can_leave(&self, index: i32, section: i32) -> bool {
+        self.prompt_model(index).is_some_and(|kind| {
+            crate::chat_prompts::can_leave_section(kind, Self::section_arg(section))
+        })
     }
 
     /// Q10: the registry's chat-scope match for one raw key event, as the

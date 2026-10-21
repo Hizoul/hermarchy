@@ -1020,3 +1020,334 @@ mod clarify_batch_tests {
         assert_eq!(clarify.questions[0].lock, ClarifyLock::Open);
     }
 }
+
+// ── Keyboard math (card t_1f7cf180: scoped clarify keys) ───────────────────
+//
+// The QML block keeps the focus (Qt owns it); these functions own the index
+// math behind the registry keys, so the rules are unit-tested here and the
+// QML only asks the bridge what to do.
+
+/// Tab / Shift+Tab: the question section a step lands on. `from` is the
+/// focused section (None when focus sits outside the sections). Wraps at both
+/// ends and skips locked questions. None when every question is locked.
+pub fn section_step(prompt: &ClarifyPrompt, from: Option<usize>, step: i32) -> Option<usize> {
+    let count = prompt.questions.len();
+    if count == 0 {
+        return None;
+    }
+    let forward = step >= 0;
+    let count_signed = count as isize;
+    // Start just before the first section (forward) or just after the last
+    // (backward) when nothing holds focus; otherwise at the focused section.
+    let mut cursor: isize = match from {
+        Some(index) if index < count => index as isize,
+        _ if forward => -1,
+        _ => count_signed,
+    };
+    let delta: isize = if forward { 1 } else { -1 };
+    for _ in 0..count {
+        cursor = (cursor + delta).rem_euclid(count_signed);
+        let index = cursor as usize;
+        if prompt.questions[index].lock == ClarifyLock::Open {
+            return Some(index);
+        }
+    }
+    None
+}
+
+/// Alt+1..9: the 0-based choice a digit names among `offered` choices. None
+/// for a digit outside 1..=9 (0 included) or past the offered choices.
+pub fn choice_position(digit: u32, offered: usize) -> Option<usize> {
+    if !(1..=9).contains(&digit) {
+        return None;
+    }
+    let position = (digit - 1) as usize;
+    (position < offered).then_some(position)
+}
+
+/// The choice text an Alt+digit answers, for the prompt shown at `section`
+/// (a question index in a batch; None means the first open question). None
+/// when the digit names no offered choice or the target is locked.
+pub fn choice_for_digit(kind: &PromptKind, section: Option<usize>, digit: u32) -> Option<String> {
+    match kind {
+        PromptKind::Approval(approval) => {
+            choice_position(digit, approval.choices.len()).map(|p| approval.choices[p].clone())
+        }
+        PromptKind::Clarify(clarify) if !clarify.batch => {
+            let item = clarify.questions.first()?;
+            choice_position(digit, item.choices.len()).map(|p| item.choices[p].clone())
+        }
+        PromptKind::Clarify(clarify) => {
+            let index = match section {
+                Some(index) => index,
+                None => clarify
+                    .questions
+                    .iter()
+                    .position(|q| q.lock == ClarifyLock::Open)?,
+            };
+            let item = clarify.questions.get(index)?;
+            if item.lock != ClarifyLock::Open {
+                return None;
+            }
+            choice_position(digit, item.choices.len()).map(|p| item.choices[p].clone())
+        }
+    }
+}
+
+/// Space toggles a choice only in an open multi-select question of a batch.
+/// Single-select chips keep Space as a plain button press.
+pub fn can_toggle_section(kind: &PromptKind, section: usize) -> bool {
+    match kind {
+        PromptKind::Clarify(clarify) if clarify.batch => {
+            clarify.questions.get(section).is_some_and(|item| {
+                item.multi_select && item.lock == ClarifyLock::Open && !item.choices.is_empty()
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Ctrl+Enter submits all: only a batch whose every question is answered.
+pub fn can_submit_all(kind: &PromptKind) -> bool {
+    matches!(kind, PromptKind::Clarify(clarify) if clarify.batch && clarify.is_complete())
+}
+
+/// Esc leaves an answer box for the block: only a batch with a focused section.
+pub fn can_leave_section(kind: &PromptKind, focused: Option<usize>) -> bool {
+    matches!(
+        kind,
+        PromptKind::Clarify(clarify)
+            if clarify.batch && focused.is_some_and(|index| index < clarify.questions.len())
+    )
+}
+
+#[cfg(test)]
+mod keyboard_tests {
+    use hermes_proto::params::ClarifyQuestion;
+
+    use super::*;
+
+    fn question(qid: &str, choices: &[&str], multi: bool) -> ClarifyQuestion {
+        ClarifyQuestion {
+            qid: qid.into(),
+            question: format!("{qid}?"),
+            choices: (!choices.is_empty())
+                .then(|| choices.iter().map(|c| (*c).to_owned()).collect()),
+            multi_select: multi,
+        }
+    }
+
+    fn batch(locks: &[(&str, Option<&str>)], questions: &[ClarifyQuestion]) -> PromptKind {
+        let locks: std::collections::BTreeMap<String, Option<String>> = locks
+            .iter()
+            .map(|(qid, text)| ((*qid).to_owned(), text.map(str::to_owned)))
+            .collect();
+        clarify_prompt(
+            Some("srv".into()),
+            Some("cl".into()),
+            questions,
+            Some(&locks),
+        )
+        .expect("questions build")
+        .kind
+    }
+
+    fn three() -> Vec<ClarifyQuestion> {
+        vec![
+            question("q0", &["main", "dev"], false),
+            question("q1", &["lint", "test", "docs"], true),
+            question("q2", &[], false),
+        ]
+    }
+
+    fn clarify(kind: &PromptKind) -> &ClarifyPrompt {
+        match kind {
+            PromptKind::Clarify(clarify) => clarify,
+            other => panic!("clarify expected: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn tab_cycles_forward_and_wraps() {
+        let kind = batch(&[], &three());
+        let prompt = clarify(&kind);
+        assert_eq!(
+            section_step(prompt, None, 1),
+            Some(0),
+            "from outside: first"
+        );
+        assert_eq!(section_step(prompt, Some(0), 1), Some(1));
+        assert_eq!(
+            section_step(prompt, Some(2), 1),
+            Some(0),
+            "wraps at the end"
+        );
+    }
+
+    #[test]
+    fn shift_tab_cycles_backward_and_wraps() {
+        let kind = batch(&[], &three());
+        let prompt = clarify(&kind);
+        assert_eq!(
+            section_step(prompt, None, -1),
+            Some(2),
+            "from outside: last"
+        );
+        assert_eq!(
+            section_step(prompt, Some(0), -1),
+            Some(2),
+            "wraps at the start"
+        );
+        assert_eq!(section_step(prompt, Some(2), -1), Some(1));
+    }
+
+    #[test]
+    fn focus_cycling_skips_locked_questions() {
+        // q1 is answered by the server, q2 skipped: only q0 can take focus.
+        let kind = batch(&[("q1", Some("test")), ("q2", None)], &three());
+        let prompt = clarify(&kind);
+        assert_eq!(section_step(prompt, Some(0), 1), Some(0));
+        assert_eq!(section_step(prompt, Some(0), -1), Some(0));
+        assert_eq!(section_step(prompt, None, 1), Some(0));
+
+        let all_locked = batch(
+            &[("q0", Some("a")), ("q1", None), ("q2", Some("b"))],
+            &three(),
+        );
+        assert_eq!(section_step(clarify(&all_locked), None, 1), None);
+    }
+
+    #[test]
+    fn digit_maps_to_the_nth_choice_of_the_focused_question() {
+        let kind = batch(&[], &three());
+        assert_eq!(choice_for_digit(&kind, Some(1), 1).as_deref(), Some("lint"));
+        assert_eq!(choice_for_digit(&kind, Some(1), 3).as_deref(), Some("docs"));
+        assert_eq!(choice_for_digit(&kind, Some(0), 2).as_deref(), Some("dev"));
+        // None names the first open question.
+        assert_eq!(choice_for_digit(&kind, None, 1).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn out_of_range_digits_are_ignored() {
+        let kind = batch(&[], &three());
+        assert_eq!(choice_for_digit(&kind, Some(0), 0), None, "0 is no key");
+        assert_eq!(
+            choice_for_digit(&kind, Some(0), 3),
+            None,
+            "only two choices"
+        );
+        assert_eq!(
+            choice_for_digit(&kind, Some(1), 4),
+            None,
+            "only three choices"
+        );
+        assert_eq!(
+            choice_for_digit(&kind, Some(2), 1),
+            None,
+            "free text has none"
+        );
+        assert_eq!(choice_for_digit(&kind, Some(0), 10), None, "10 is no key");
+        assert_eq!(choice_position(10, 20), None, "only Alt+1..9 exist");
+        assert_eq!(
+            choice_position(9, 20),
+            Some(8),
+            "Alt+9 names the 9th choice"
+        );
+        assert_eq!(choice_position(9, 8), None, "Alt+9 needs a 9th choice");
+        assert_eq!(choice_position(9, 9), Some(8));
+    }
+
+    #[test]
+    fn digits_do_not_answer_a_locked_question() {
+        let kind = batch(&[("q0", Some("dev"))], &three());
+        assert_eq!(choice_for_digit(&kind, Some(0), 1), None);
+        assert_eq!(choice_for_digit(&kind, Some(1), 1).as_deref(), Some("lint"));
+    }
+
+    #[test]
+    fn digit_on_a_single_question_and_an_approval() {
+        let single = clarify_prompt(
+            None,
+            Some("cl".into()),
+            &[question("q0", &["yes", "no"], false)],
+            None,
+        )
+        .unwrap()
+        .kind;
+        assert_eq!(choice_for_digit(&single, None, 2).as_deref(), Some("no"));
+        assert_eq!(choice_for_digit(&single, None, 3), None);
+
+        let approval = approval_prompt(
+            None,
+            &serde_json::json!({"request_id": "r", "choices": ["once", "deny"]}),
+        )
+        .unwrap()
+        .kind;
+        assert_eq!(
+            choice_for_digit(&approval, None, 2).as_deref(),
+            Some("deny")
+        );
+        assert_eq!(choice_for_digit(&approval, None, 3), None);
+    }
+
+    #[test]
+    fn space_toggles_only_an_open_multi_select_question() {
+        let kind = batch(&[], &three());
+        assert!(!can_toggle_section(&kind, 0), "q0 is single-select");
+        assert!(can_toggle_section(&kind, 1), "q1 is multi-select and open");
+        assert!(!can_toggle_section(&kind, 2), "q2 offers no choices");
+        assert!(!can_toggle_section(&kind, 9), "no such question");
+
+        let locked = batch(&[("q1", Some("lint"))], &three());
+        assert!(
+            !can_toggle_section(&locked, 1),
+            "a locked question never toggles"
+        );
+
+        let single = clarify_prompt(
+            None,
+            Some("cl".into()),
+            &[question("q0", &["a", "b"], true)],
+            None,
+        )
+        .unwrap()
+        .kind;
+        assert!(!can_toggle_section(&single, 0), "Space is for batches");
+    }
+
+    #[test]
+    fn ctrl_enter_submits_only_a_complete_batch() {
+        let kind = batch(&[], &three());
+        assert!(!can_submit_all(&kind), "incomplete: no-op");
+        let mut complete = clarify(&kind).clone();
+        complete.questions[0].draft.selected = vec!["main".into()];
+        complete.questions[1].draft.selected = vec!["lint".into()];
+        complete.questions[2].draft.text = "ship it".into();
+        assert!(can_submit_all(&PromptKind::Clarify(complete)));
+
+        let single = clarify_prompt(
+            None,
+            Some("cl".into()),
+            &[question("q0", &["a"], false)],
+            None,
+        )
+        .unwrap()
+        .kind;
+        assert!(!can_submit_all(&single), "not a batch");
+    }
+
+    #[test]
+    fn esc_returns_to_the_block_only_from_a_focused_batch_section() {
+        let kind = batch(&[], &three());
+        assert!(can_leave_section(&kind, Some(2)));
+        assert!(!can_leave_section(&kind, None), "nothing to leave");
+        assert!(!can_leave_section(&kind, Some(3)), "no such section");
+        let single = clarify_prompt(None, Some("cl".into()), &[question("q0", &[], false)], None)
+            .unwrap()
+            .kind;
+        assert!(
+            !can_leave_section(&single, Some(0)),
+            "single clarify has no box to leave"
+        );
+    }
+}

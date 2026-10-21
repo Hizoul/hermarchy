@@ -64,42 +64,67 @@ Rectangle {
         return null
     }
 
-    // Card Q10b: move focus to the next (step +1) or previous (step -1)
-    // question section, wrapping. From outside the sections, +1 lands on the
-    // first and -1 on the last. True when there is a section to focus.
+    // Card t_1f7cf180: Tab (step +1) and Shift+Tab (step -1) move focus to the
+    // next open question section. The bridge owns the wrap and the skip of
+    // locked questions; QML only moves the focus. True when a section took it.
     function moveSection(step) {
-        const count = block.batchCount
-        if (count === 0)
-            return false
         const current = focusedSection()
-        const from = current ? current.position : (step > 0 ? -1 : count)
-        const next = ((from + step) % count + count) % count
-        sectionAt(next).focusFirst()
+        const next = chat.promptSectionStep(block.index, current ? current.position : -1, step)
+        if (next < 0)
+            return false
+        const section = sectionAt(next)
+        if (!section)
+            return false
+        section.focusFirst()
         return true
     }
 
-    // Answer by choice position. False when there is no such choice. A batch
-    // answers the focused question (the first open one when none holds focus).
-    function choose(position) {
+    // Card t_1f7cf180: Alt+digit (or a click) answers the Nth choice. The
+    // bridge maps the digit (out-of-range ignored) and names the choice; a
+    // batch answers the focused question, else the first open one. False when
+    // the digit names no offered choice.
+    function chooseDigit(digit) {
         if (isBatch) {
-            const section = focusedSection() || firstOpenSection()
-            if (!section || section.locked || position < 0 || position >= section.choiceCount)
+            const target = focusedSection() || firstOpenSection()
+            const text = chat.promptChoiceAt(block.index, target ? target.position : -1, digit)
+            if (!target || text.length === 0)
                 return false
-            chat.toggleClarifyChoice(promptId, section.qid, section.choiceText(position))
+            chat.toggleClarifyChoice(promptId, target.qid, text)
             return true
         }
-        if (position < 0 || position >= choices.length)
+        const text = chat.promptChoiceAt(block.index, -1, digit)
+        if (text.length === 0)
             return false
         if (isApproval)
-            chat.answerApproval(promptId, choices[position])
+            chat.answerApproval(promptId, text)
         else
-            chat.answerClarify(promptId, choices[position])
+            chat.answerClarify(promptId, text)
         return true
     }
 
     // Answer by choice value (`once`, `deny`, ...). False when not offered.
     function chooseValue(value) {
-        return choose(choices.indexOf(value))
+        const position = choices.indexOf(value)
+        return position >= 0 && chooseDigit(position + 1)
+    }
+
+    // Card t_1f7cf180: Space toggles the multi-select chip that holds focus.
+    // False (the key falls through) when no chip has focus or the question is
+    // not an open multi-select.
+    function toggleFocused() {
+        for (let i = 0; i < sections.children.length; ++i) {
+            const child = sections.children[i]
+            if (child.qid === undefined)
+                continue
+            const chip = child.focusedChipIndex()
+            if (chip < 0)
+                continue
+            if (!chat.promptCanToggle(block.index, child.position))
+                return false
+            chat.toggleClarifyChoice(promptId, child.qid, child.choiceText(chip))
+            return true
+        }
+        return false
     }
 
     // The first question still open, or null when every question is locked.
@@ -122,9 +147,10 @@ Rectangle {
         field.clear()
     }
 
-    // Card Q10b: Ctrl+Enter / the button. Refused until every question is answered.
+    // Card Q10b: Ctrl+Enter / the button. Refused until every question is
+    // answered (the bridge holds the rule, card t_1f7cf180).
     function submitAll() {
-        if (!isBatch || !batch.complete)
+        if (!isBatch || !chat.promptCanSubmit(block.index))
             return false
         chat.submitClarify(promptId)
         return true
@@ -144,7 +170,8 @@ Rectangle {
     // Esc in an answer box: focus returns to the block. False when no box
     // holds focus, so the key falls through to the chat escape.
     function leaveField() {
-        if (!isBatch || focusedSection() === null)
+        const current = focusedSection()
+        if (!chat.promptCanLeave(block.index, current ? current.position : -1))
             return false
         block.forceActiveFocus()
         return true
@@ -268,7 +295,7 @@ Rectangle {
                     text: block.labels[index]
                     primary: !block.isApproval && index === 0
                     activeFocusOnTab: true
-                    onClicked: block.choose(index)
+                    onClicked: block.chooseDigit(index + 1)
                 }
             }
         }
@@ -308,6 +335,15 @@ Rectangle {
                             answerBox.forceActiveFocus()
                         else
                             section.forceActiveFocus()
+                    }
+
+                    // Card t_1f7cf180: the chip that holds focus, or -1.
+                    function focusedChipIndex() {
+                        for (let i = 0; i < chips.count; ++i) {
+                            if (chips.itemAt(i) && chips.itemAt(i).activeFocus)
+                                return i
+                        }
+                        return -1
                     }
 
                     Layout.fillWidth: true
@@ -363,6 +399,16 @@ Rectangle {
                                     primary: picked
                                     activeFocusOnTab: false
                                     onClicked: chat.toggleClarifyChoice(block.promptId, section.qid, section.choiceText(index))
+                                    // Card t_1f7cf180: on a multi-select chip Space is
+                                    // the registry toggle. Accepting the key here stops
+                                    // the button's own Space click, so one press toggles
+                                    // once. A single-select chip keeps the native click.
+                                    Keys.priority: Keys.BeforeItem
+                                    Keys.onPressed: (event) => {
+                                        if (event.key === Qt.Key_Space && section.multi
+                                                && shell.handleKey(Qt.Key_Space, event.modifiers, event.text))
+                                            event.accepted = true
+                                    }
                                 }
                             }
                         }
@@ -427,7 +473,7 @@ Rectangle {
             text: block.isApproval
                   ? qsTr("Alt+Y allow once · Alt+N deny · Alt+1–4 choose · Tab moves focus here")
                   : block.isBatch
-                    ? qsTr("Tab / Shift+Tab move between questions · Alt+1–9 choose · Ctrl+Enter submits all · Esc leaves an answer box")
+                    ? qsTr("Tab / Shift+Tab move between questions · Alt+1–9 choose · Space toggles · Ctrl+Enter submits all · Esc leaves an answer box")
                     : qsTr("Alt+1–4 choose · Tab moves focus here")
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fontSmall

@@ -95,6 +95,8 @@ pub enum ActionId {
     PromptFocusPrev,
     PromptSubmit,
     PromptEscape,
+    /// Card t_1f7cf180: Space toggles the focused multi-select chip.
+    PromptToggle,
     /// Q6 session switcher (Ctrl+K): open it and drive the popup.
     OpenSwitcher,
     SwitcherMoveUp,
@@ -327,6 +329,7 @@ const KEYS_ALT_6: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'6'), ALT)];
 const KEYS_ALT_7: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'7'), ALT)];
 const KEYS_ALT_8: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'8'), ALT)];
 const KEYS_ALT_9: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'9'), ALT)];
+const KEYS_SPACE: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b' '), 0)];
 const KEYS_SHIFT_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, qt::MOD_SHIFT)];
 const KEYS_CTRL_RETURN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 
@@ -434,7 +437,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 84] = [
+pub static REGISTRY: [ShortcutAction; 85] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -1091,6 +1094,17 @@ pub static REGISTRY: [ShortcutAction; 84] = [
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_CHAT_PROMPT,
     },
+    // Card t_1f7cf180: Space toggles a multi-select choice. The registry only
+    // takes the key when a multi-select chip holds focus; otherwise the
+    // command declines and the key stays with the composer or the button.
+    ShortcutAction {
+        id: "chat.prompt_toggle",
+        action_id: ActionId::PromptToggle,
+        label: "Prompt: toggle the focused choice",
+        sequence: "Space",
+        keys: &KEYS_SPACE,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
     // Q6 session switcher keys (Switcher scope: the popup is open).
     ShortcutAction {
         id: "switcher.move_up",
@@ -1166,6 +1180,7 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::PromptFocusPrev => "chat.prompt_focus_prev",
         ActionId::PromptSubmit => "chat.prompt_submit",
         ActionId::PromptEscape => "chat.prompt_escape",
+        ActionId::PromptToggle => "chat.prompt_toggle",
         _ => return None,
     })
 }
@@ -1488,6 +1503,37 @@ mod tests {
         assert_eq!(
             chat_command_name(ActionId::PromptAllowOnce),
             Some("chat.prompt_allow_once")
+        );
+    }
+
+    #[test]
+    fn space_toggles_only_while_a_prompt_is_pending() {
+        let space = ev(qt::key_ascii(b' '), 0, " ");
+        let id = |ctx: MatchCtx, e: &KeyEvent| dispatch(&ctx, e).map(|a| a.id);
+        assert_eq!(
+            id(ctx_prompt("chat", true), &space),
+            Some("chat.prompt_toggle")
+        );
+        assert_eq!(
+            id(ctx_prompt("chat", false), &space),
+            None,
+            "no pending clarify: Space is plain text"
+        );
+        assert_eq!(
+            id(ctx_prompt("kanban", true), &space),
+            None,
+            "chat scope only"
+        );
+        assert_eq!(id(ctx_open("chat"), &space), None, "palette is modal");
+        assert_eq!(
+            chat_command_name(ActionId::PromptToggle),
+            Some("chat.prompt_toggle")
+        );
+        let ctrl_space = ev(qt::key_ascii(b' '), qt::MOD_CTRL, " ");
+        assert_eq!(
+            id(ctx_prompt("chat", true), &ctrl_space),
+            None,
+            "Ctrl+Space is no toggle"
         );
     }
 

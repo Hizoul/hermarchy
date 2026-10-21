@@ -51,17 +51,19 @@ ColumnLayout {
         if (!head)
             return false
         switch (name) {
-        case "chat.prompt_choice_1": return head.choose(0)
-        case "chat.prompt_choice_2": return head.choose(1)
-        case "chat.prompt_choice_3": return head.choose(2)
-        case "chat.prompt_choice_4": return head.choose(3)
+        // Card t_1f7cf180: the digit keys map through the bridge (out-of-range
+        // digits are ignored there); the block only applies the answer.
+        case "chat.prompt_choice_1": return head.chooseDigit(1)
+        case "chat.prompt_choice_2": return head.chooseDigit(2)
+        case "chat.prompt_choice_3": return head.chooseDigit(3)
+        case "chat.prompt_choice_4": return head.chooseDigit(4)
         case "chat.prompt_allow_once": return head.chooseValue("once")
         case "chat.prompt_deny": return head.chooseValue("deny")
-        case "chat.prompt_choice_5": return head.choose(4)
-        case "chat.prompt_choice_6": return head.choose(5)
-        case "chat.prompt_choice_7": return head.choose(6)
-        case "chat.prompt_choice_8": return head.choose(7)
-        case "chat.prompt_choice_9": return head.choose(8)
+        case "chat.prompt_choice_5": return head.chooseDigit(5)
+        case "chat.prompt_choice_6": return head.chooseDigit(6)
+        case "chat.prompt_choice_7": return head.chooseDigit(7)
+        case "chat.prompt_choice_8": return head.chooseDigit(8)
+        case "chat.prompt_choice_9": return head.chooseDigit(9)
         // Card Q10b batch keys: Tab / Shift+Tab step between questions, Ctrl+Enter
         // submits all (only when complete), Esc leaves an answer box.
         case "chat.prompt_focus":
@@ -72,6 +74,9 @@ ColumnLayout {
             return head.submitAll()
         case "chat.prompt_escape":
             return head.leaveField()
+        // Card t_1f7cf180: Space toggles the focused multi-select chip.
+        case "chat.prompt_toggle":
+            return head.toggleFocused()
         default:
             return false
         }

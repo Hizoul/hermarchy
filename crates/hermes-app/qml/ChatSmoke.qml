@@ -391,6 +391,14 @@ ApplicationWindow {
             check(chat.matchChatKey(Qt.Key_Return, Qt.ControlModifier, "") === "chat.prompt_submit"
                   && promptList.command("chat.prompt_submit") === false,
                   "Q10b: Ctrl+Enter submits a batch and never approves (no-op on an approval)")
+            // Card t_1f7cf180: Space maps to the toggle, but an approval has no
+            // multi-select chip, so the command declines and the key falls through.
+            check(chat.matchChatKey(Qt.Key_Space, 0, " ") === "chat.prompt_toggle"
+                  && promptList.command("chat.prompt_toggle") === false,
+                  "t_1f7cf180: Space maps to the toggle and declines without a multi-select chip")
+            // Card t_1f7cf180: an out-of-range digit (Alt+9 on four choices) is ignored.
+            check(promptList.command("chat.prompt_choice_9") === false,
+                  "t_1f7cf180: Alt+9 on a four-choice approval is ignored")
             // Alt+Y allows once: the registry command runs on the block.
             const allowOnce = chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y")
             check(allowOnce === "chat.prompt_allow_once" && promptList.command(allowOnce),
@@ -435,6 +443,24 @@ ApplicationWindow {
             chat.submitClarify("fx-batch-1")
             check(opsLog().indexOf('"fx-batch-1"') === -1,
                   "Q10b: an incomplete batch cannot submit", opsLog())
+            // Card t_1f7cf180: Space toggles the focused multi-select chip and
+            // declines on a single-select one. Pressed twice on "lint", so the
+            // answer below is unchanged.
+            const batchBlock = promptList.blockAt(0)
+            if (!batchBlock)
+                return
+            batchBlock.sectionAt(0).focusFirst()
+            check(promptList.command("chat.prompt_toggle") === false,
+                  "t_1f7cf180: Space declines on a single-select chip")
+            batchBlock.sectionAt(1).focusFirst()
+            check(promptList.command("chat.prompt_toggle") === true
+                  && promptList.command("chat.prompt_toggle") === true,
+                  "t_1f7cf180: Space toggles the focused multi-select chip")
+            // Card t_1f7cf180: Esc in an answer box returns focus to the block;
+            // from the block itself Esc declines and falls through.
+            check(promptList.command("chat.prompt_escape") === true && batchBlock.activeFocus
+                  && promptList.command("chat.prompt_escape") === false,
+                  "t_1f7cf180: Esc returns focus from a chip to the block, then declines")
             // Multi-select picks join in pick order (docs first), then the typed text.
             chat.toggleClarifyChoice("fx-batch-1", "q1", "docs")
             chat.toggleClarifyChoice("fx-batch-1", "q1", "lint")
