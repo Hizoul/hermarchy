@@ -21,22 +21,59 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 
 ## Card chain
 
-| # | Card | Notes |
-|---|------|-------|
-| Q0 | tooling: container green on this host + `--screenshot` capture mode | prerequisite for visual verification |
-| Q1 | theme: Omarchy look tokens (flat shape, mono font, full palette tiers, light theme) | |
-| Q2 | theme: themed control set applied app-wide | fixes bare inputs |
-| Q3 | kanban: card cut-off fix + keyboard navigation | |
-| Q4 | chat: full markdown renderer (Rust) | |
-| Q5 | chat: transcript view (selectable text, bubbles, copy, links, scrolling, collapsible tools) | |
-| Q6 | chat: composer + chat shortcuts + session switcher | |
-| Q7 | shell: desktop feel (window state, zoom, rail, connection indicator, more global shortcuts) | |
-| Q8 | notifications when a turn finishes in the background | |
-| Q9 | approvals + clarify: trace + engine | |
-| Q10 | approvals + clarify: inline UI | |
-| Q10b | clarify: multi-question + multi-select (owner: "one of my most used features") | added 2026-10-21 |
-| Q11 | slash commands | |
-| Q12 | integration pass: full smoke + screenshots + docs | |
+| # | Card | Status | Notes |
+|---|------|--------|-------|
+| Q0 | tooling: container green on this host + `--screenshot` capture mode | done | prerequisite for visual verification |
+| Q1 | theme: Omarchy look tokens (flat shape, mono font, full palette tiers, light theme) | done | |
+| Q2 | theme: themed control set applied app-wide | done | fixes bare inputs |
+| Q3 | kanban: card cut-off fix + keyboard navigation | done (code + smoke); live focus-ring check open | see "Needs owner / orchestrator run" |
+| Q4 | chat: full markdown renderer (Rust) | done | |
+| Q5 | chat: transcript view (selectable text, bubbles, copy, links, scrolling, collapsible tools) | done (code + smoke); live drag-select and wheel check open | Q12: code blocks get a surface-alt fill and 1 px border |
+| Q6 | chat: composer + chat shortcuts + session switcher | done (code + smoke); live key check open | |
+| Q7 | shell: desktop feel (window state, zoom, rail, connection indicator, more global shortcuts) | done (code + smoke); live check open | the bot-screen re-check was skipped in an earlier run |
+| Q8 | notifications when a turn finishes in the background | partial | notifications fire; urgency hint (QWindow::alert) and click-to-raise are open, see below |
+| Q9 | approvals + clarify: trace + engine | done | |
+| Q10 | approvals + clarify: inline UI | partial | inline UI done; urgency hint from Q8 still open; interactive Alt-key checks open |
+| Q10b | clarify: multi-question + multi-select (owner: "one of my most used features") | done | live gateway verification open (checklist) |
+| Q11 | slash commands | done | popup verified offscreen; live gateway shapes not verified |
+| Q12 | integration pass: full smoke + screenshots + docs | done (this pass) | smoke, clippy, pkgbuild, screenshots green; see Q12 notes |
+
+### Q12 notes (integration pass)
+
+- Gate: `container/run.sh smoke` green (fmt, clippy, unit tests, color-literal guard, selftest, chat, sessions, logs, cron, kanban, settings, analytics smokes).
+- Keyboard audit: the registry has 88 key-bound actions. A new unit test `no_key_combo_collides_within_a_scope` asserts that no two actions that can be active together share a key combo. The one deliberate shadow is `kanban.refresh` (F5) over `app.refresh` (F5), where the screen row wins by table order; it is listed in the test. Modal scopes (palette, switcher, slash popup, chat prompt) reuse Up/Down/Enter/Esc by design.
+- README: new "Omarchy look" and "Keyboard" sections. The keyboard tables are hand-written and checked by `readme_keyboard_table_matches_registry` (every row's id must exist with the same keys, and every key-bound action must have a row).
+- Palette: the list is now a scrollable ListView that keeps the selected row in view. It fits 1280x800 with rows and labels intact. It has no visible scrollbar (wheel and keyboard scroll it). Shortcut group headers were not added.
+- Chat code blocks: each `<pre>` is wrapped in a one-cell table with `Theme.colorSurfaceAlt` fill and a `Theme.colorBorder` border.
+
+### Q8/Q10 leftovers (not done in Q12)
+
+- Window urgency hint: `QWindow::alert(0)` is not callable from QML. It needs a small C++ shim through cxx-qt-build. Not started in this pass.
+- Click-to-raise from the notification: not started. Depends on the shim's Qt-thread plumbing.
+
+## Needs owner / orchestrator run
+
+Interactive checks that need a real keyboard and mouse. The computer_use driver drops Alt, and key/click actions need owner approval, so workers did not run them.
+
+- [ ] Chat: drag-select transcript text without scrolling; Ctrl+C copies; right-click menu; wheel unsticks auto-follow and "jump to latest" appears.
+- [ ] Chat: composer grows; Up recalls the last message; Ctrl+K switcher filter + Enter; Esc while turning interrupts.
+- [ ] Kanban: arrows and hjkl move the card cursor with a visible focus ring; Enter opens detail, Esc closes; detail text is selectable; no clipped cards.
+- [ ] Shell: Ctrl+Tab cycles screens; Ctrl+= / Ctrl+0 zoom; Ctrl+B collapses the rail; tooltips appear; resize, close and restart with the same temp HOME restores size and last screen.
+- [ ] Palette `?` at 800 px: scroll with wheel, Up/Down keep the selection in view (offscreen capture verified; live keys not run).
+- [ ] Alt+Y / Alt+N / Alt+1..9 in an inline approval or batch clarify; Space in the composer while a prompt is pending.
+- [ ] Slash popup on the live window (Q11) and the composer's Tab/Enter completion.
+- [ ] Window urgency and click-to-raise (Q8/Q10 leftovers, above).
+
+## Owner manual test checklist (Omarchy)
+
+Run these on the Omarchy host with the real dashboard.
+
+1. Theme switch hot-reload: change the Omarchy theme while the app runs; the palette and fonts update without a restart.
+2. Text selection: drag across chat text and across a code block; copy with Ctrl+C.
+3. Notifications: start a long chat turn, switch focus away, and confirm a notification appears when the reply completes (and when a kanban task becomes blocked).
+4. Approvals and clarify against the live dashboard: trigger a dangerous command and a 3-question clarify; answer by keyboard and mouse; check the gateway accepts the replies.
+5. Window state: resize, zoom, collapse the rail, close, reopen; the size, zoom and screen come back.
+6. Palette: open with `?` at a short window height; scroll the list and check the selection stays visible.
 
 ## Manual test checklist (open points)
 
