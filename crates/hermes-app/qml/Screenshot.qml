@@ -116,6 +116,13 @@ Window {
                 root.chatSent = true
                 chat.send("check the system state")
             }
+            // Card Q10b: `--demo --prompts batch|clarify|approval` stages the
+            // same fixture prompts as the capture, once the canned turn is in.
+            if (root.demo && root.promptsWanted.length > 0 && root.promptStage < 2
+                    && root.chatSent && root.loadedScreen === "chat" && chat.active
+                    && !chat.turning && chat.rowIds.length >= 2) {
+                root.pumpPrompts()
+            }
         }
     }
 
