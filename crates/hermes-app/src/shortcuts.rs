@@ -1527,10 +1527,7 @@ mod tests {
                             assert!(
                                 shadow,
                                 "{} and {} both bind key {:#x} with mods {:#x}",
-                                a.id,
-                                b.id,
-                                ka.key,
-                                ka.mods
+                                a.id, b.id, ka.key, ka.mods
                             );
                         }
                     }
