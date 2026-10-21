@@ -22,6 +22,8 @@ Window {
     height: 800
     title: qsTr("rusty-hermes desktop (screenshot)")
     color: Theme.colorBackground
+    // Card t_517f88be: the title-bar close quits the demo (no state is saved).
+    onClosing: Qt.quit()
 
     // ── bridges: the same ids and pumps as main.qml (pages bind to them) ──
     App {
@@ -37,6 +39,14 @@ Window {
 
     Chat {
         id: chat
+    }
+
+    // Card t_517f88be: the demo window quits on Ctrl+Q (the registry's
+    // app.quit emits quitRequested) and on the title-bar close button. The
+    // capture never reaches these; main.qml does the same for the real app.
+    Connections {
+        target: shell
+        function onQuitRequested() { Qt.quit() }
     }
 
     Sessions {
