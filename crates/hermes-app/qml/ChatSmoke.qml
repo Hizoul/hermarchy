@@ -62,6 +62,20 @@ ApplicationWindow {
         width: 640
     }
 
+    // Card t_517f88be: the real shell sink, routed the way ChatScreen routes
+    // chat-scope commands (prompt blocks first, then the transcript). A
+    // command neither takes is declined, so handleKey reports it unhandled.
+    Shell {
+        id: shell
+    }
+    Connections {
+        target: shell
+        function onChatCommandRequested(command) {
+            if (!promptList.command(command) && !transcript.command(command))
+                shell.declineKey()
+        }
+    }
+
     // Clipboard probe: paste() reads what the transcript copied.
     TextEdit {
         id: pasteProbe
@@ -399,10 +413,19 @@ ApplicationWindow {
             // Card t_1f7cf180: an out-of-range digit (Alt+9 on four choices) is ignored.
             check(promptList.command("chat.prompt_choice_9") === false,
                   "t_1f7cf180: Alt+9 on a four-choice approval is ignored")
-            // Alt+Y allows once: the registry command runs on the block.
-            const allowOnce = chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y")
-            check(allowOnce === "chat.prompt_allow_once" && promptList.command(allowOnce),
-                  "Q10: Alt+Y answers the approval", allowOnce)
+            // Card t_517f88be: through the real shell sink, a declined Space
+            // is NOT handled (the event goes on to the focused item), while
+            // Alt+Y is handled by the approval it answers.
+            try {
+                shell.navTo(0)
+                shell.setPromptPending(true)
+                check(shell.handleKey(Qt.Key_Space, 0, " ") === false,
+                      "t_517f88be: a declined Space is not handled by the shell sink")
+                check(shell.handleKey(Qt.Key_Y, Qt.AltModifier, "y") === true,
+                      "Q10: Alt+Y is handled by the shell sink and answers the approval")
+            } catch (e) {
+                check(false, "t_517f88be: shell sink threw: " + e)
+            }
             root.step = 11
             return
         }
@@ -461,11 +484,38 @@ ApplicationWindow {
             check(promptList.command("chat.prompt_escape") === true && batchBlock.activeFocus
                   && promptList.command("chat.prompt_escape") === false,
                   "t_1f7cf180: Esc returns focus from a chip to the block, then declines")
-            // Multi-select picks join in pick order (docs first), then the typed text.
-            chat.toggleClarifyChoice("fx-batch-1", "q1", "docs")
-            chat.toggleClarifyChoice("fx-batch-1", "q1", "lint")
+            // Card t_517f88be: the batch is driven by the keyboard through the
+            // real shell sink (Qt key events are not synthesised here, so
+            // handleKey stands in for the key sink and the typed answer is set
+            // through the bridge). Pick order: docs (Alt+3), then lint (Space).
+            check(shell.handleKey(Qt.Key_Return, Qt.ControlModifier, "") === false
+                  && opsLog().indexOf('"fx-batch-1"') === -1,
+                  "t_517f88be: Ctrl+Enter declines on an incomplete batch")
+            check(shell.handleKey(Qt.Key_Tab, 0, "") === true
+                  && batchBlock.sectionAt(1).focusedChipIndex() === 0,
+                  "t_517f88be: Tab focuses the first open question's first chip")
+            // Bug 1 (t_517f88be): Tab from outside the prompt (a page round-trip
+            // leaves focus on the transcript) enters the batch block.
+            transcript.flick.forceActiveFocus()
+            check(shell.handleKey(Qt.Key_Tab, 0, "") === true
+                  && batchBlock.sectionAt(1).focusedChipIndex() === 0,
+                  "t_517f88be: Tab from the transcript enters the prompt block")
+            check(shell.handleKey(Qt.Key_3, Qt.AltModifier, "3") === true,
+                  "t_517f88be: Alt+3 picks the third choice (docs)")
+            check(shell.handleKey(Qt.Key_Space, 0, " ") === true,
+                  "t_517f88be: Space picks the focused chip (lint)")
+            check(shell.handleKey(Qt.Key_Tab, 0, "") === true,
+                  "t_517f88be: Tab moves on to the free-text question")
             chat.setClarifyText("fx-batch-1", "q2", "fix: x")
-            chat.submitClarify("fx-batch-1")
+            root.step = 121  // the draft reaches the bridge on the next pump
+            return
+        }
+        case 121: {
+            if (!chat.promptCanSubmit(0))
+                return
+            check(shell.handleKey(Qt.Key_Return, Qt.ControlModifier, "") === true,
+                  "t_517f88be: Ctrl+Enter submits the complete batch")
+            shell.setPromptPending(false)
             root.step = 13
             return
         }

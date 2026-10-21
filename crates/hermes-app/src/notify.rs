@@ -555,4 +555,22 @@ mod tests {
         assert_eq!(decide(&notice, false, true, &mut limiter, now), None);
         assert_eq!(decide(&notice, false, false, &mut limiter, now), None);
     }
+
+    /// Card t_517f88be: the batch clarify notice reads "Hermes has 3
+    /// questions" and rides the same gate and rate limit as the others.
+    #[test]
+    fn batch_clarify_says_how_many_questions() {
+        let mut limiter = RateLimiter::default();
+        let now = Instant::now();
+        let notice = Notice::ClarifyNeeded {
+            session_key: "s1".into(),
+            count: 3,
+        };
+        assert_eq!(decide(&notice, true, true, &mut limiter, now), None);
+        let message =
+            decide(&notice, false, true, &mut limiter, now).expect("inactive window notifies");
+        assert_eq!(message.summary, "Hermes has 3 questions");
+        assert_eq!(message.body, "Answer them in the chat.");
+        assert_eq!(decide(&notice, false, true, &mut limiter, now), None);
+    }
 }
