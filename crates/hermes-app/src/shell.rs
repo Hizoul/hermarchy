@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::chrome;
+use crate::notify;
 use crate::shortcuts::{self, ActionId, KeyEvent, SCREENS};
 use crate::switcher::{self, SessionItem};
 
@@ -114,6 +115,7 @@ pub mod qobject {
         // ── Q7 shell chrome: zoom, rail, window title, nav hints ──
         #[qproperty(i32, zoom_percent, cxx_name = "zoomPercent", READ, NOTIFY = state_changed)]
         #[qproperty(bool, rail_collapsed, cxx_name = "railCollapsed", READ, NOTIFY = state_changed)]
+        #[qproperty(bool, desktop_notifications, cxx_name = "desktopNotifications", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, screen_hints, cxx_name = "screenHints", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, screen_short_labels, cxx_name = "screenShortLabels", READ, NOTIFY = state_changed)]
         #[qproperty(QString, current_label, cxx_name = "currentLabel", READ, NOTIFY = state_changed)]
@@ -261,6 +263,18 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "connectionState"]
         fn connection_state(&self, gateway_label: &QString) -> QString;
+
+        /// Q8: QML reports whether the window is active (focused and not
+        /// minimized). Background events notify only while this is false.
+        #[qinvokable]
+        #[cxx_name = "setWindowActive"]
+        fn set_window_active(self: Pin<&mut Self>, active: bool);
+
+        /// Q8: the app-local "Desktop notifications" switch. Persists to
+        /// window.json at once (selftest never writes).
+        #[qinvokable]
+        #[cxx_name = "setDesktopNotifications"]
+        fn set_desktop_notifications(self: Pin<&mut Self>, enabled: bool);
     }
 }
 
@@ -299,6 +313,7 @@ pub struct ShellRust {
     geometry: Option<chrome::SavedWindow>,
     zoom_percent: i32,
     rail_collapsed: bool,
+    desktop_notifications: bool,
     screen_hints: QStringList,
     screen_short_labels: QStringList,
     current_label: QString,
@@ -318,6 +333,9 @@ impl Default for ShellRust {
             .as_ref()
             .and_then(|s| SCREENS.iter().find(|screen| screen.id == s.screen))
             .unwrap_or(&SCREENS[0]);
+        // Q8: the saved switch seeds the notification gate before any engine runs.
+        let desktop_notifications = saved.as_ref().is_none_or(|s| s.desktop_notifications);
+        notify::gate().set_enabled(desktop_notifications);
         Self {
             // First registry screen is the landing screen (unless restored).
             current_screen: QString::from(landing.id),
@@ -350,6 +368,7 @@ impl Default for ShellRust {
                 .as_ref()
                 .map_or(chrome::ZOOM_DEFAULT, |s| s.zoom_percent),
             rail_collapsed: saved.as_ref().is_some_and(|s| s.rail_collapsed),
+            desktop_notifications,
             screen_hints: qsl_owned(SCREENS.iter().map(|s| chrome::rail_hint(s.id))),
             screen_short_labels: qsl(SCREENS.iter().map(|s| chrome::screen_short_label(s.id))),
             current_label: QString::from(landing.label),
@@ -413,7 +432,21 @@ impl ShellRust {
             zoom_percent: self.zoom_percent,
             rail_collapsed: self.rail_collapsed,
             screen: self.current_screen.to_string(),
+            desktop_notifications: self.desktop_notifications,
             ..geometry
+        }
+    }
+
+    /// Q8: write the current view to window.json unless this is selftest.
+    fn save_state(&self) {
+        if self.selftest {
+            return;
+        }
+        let Some(path) = chrome::default_window_path() else {
+            return;
+        };
+        if let Err(err) = chrome::save_to(&path, &self.snapshot()) {
+            eprintln!("window state not saved to {}: {err}", path.display());
         }
     }
 
@@ -632,6 +665,12 @@ impl ShellRust {
             }
             ActionId::ToggleRail => {
                 self.rail_collapsed = !self.rail_collapsed;
+                Vec::new()
+            }
+            ActionId::ToggleDesktopNotifications => {
+                self.desktop_notifications = !self.desktop_notifications;
+                notify::gate().set_enabled(self.desktop_notifications);
+                self.save_state();
                 Vec::new()
             }
             ActionId::OpenPalette => {
@@ -862,6 +901,25 @@ impl qobject::Shell {
         QString::from(chrome::connection_state(&gateway_label.to_string()))
     }
 
+    /// Q8: QML reports focus. Minimized windows count as inactive (QML folds
+    /// the visibility into the flag it sends).
+    pub fn set_window_active(self: Pin<&mut Self>, active: bool) {
+        notify::gate().set_window_active(active);
+    }
+
+    /// Q8: the app-local "Desktop notifications" switch (Settings → Desktop
+    /// and the palette action share this path).
+    pub fn set_desktop_notifications(mut self: Pin<&mut Self>, enabled: bool) {
+        let shell = self.as_mut().rust_mut().get_mut();
+        if shell.desktop_notifications == enabled {
+            return;
+        }
+        shell.desktop_notifications = enabled;
+        notify::gate().set_enabled(enabled);
+        shell.save_state();
+        self.as_mut().state_changed();
+    }
+
     /// Q7: QML reports the window geometry; Rust merges it with the zoom, rail
     /// state and screen and writes the state file. Selftest never writes.
     pub fn persist_window_geometry(mut self: Pin<&mut Self>, json: &QString) {
@@ -1006,6 +1064,7 @@ mod tests {
                 "app.zoom_out",
                 "app.zoom_reset",
                 "app.toggle_rail",
+                "app.toggle_desktop_notifications",
                 "app.settings",
                 "chat.focus_composer",
                 "app.open_palette",
@@ -1053,6 +1112,7 @@ mod tests {
                 "app.toggle_rail",
                 "shell.screen_next",
                 "app.new_chat",
+                "app.toggle_desktop_notifications",
                 "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
@@ -1081,6 +1141,7 @@ mod tests {
                 "nav.analytics",
                 "shell.screen_next",
                 "app.toggle_rail",
+                "app.toggle_desktop_notifications",
                 "app.new_chat",
                 "chat.recall_next",
                 "chat.switch_next",
@@ -1145,12 +1206,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 34 rows on the chat screen (Q7 added 8)
-        for _ in 0..34 {
+        let mut shell = shell_open(); // 35 rows on the chat screen (Q7 added 8, Q8 one)
+        for _ in 0..35 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 33);
-        for _ in 0..34 {
+        assert_eq!(shell.palette_index, 34);
+        for _ in 0..35 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);

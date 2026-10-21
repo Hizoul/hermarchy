@@ -121,6 +121,55 @@ impl Debounced {
     }
 }
 
+/// Q8: a `blocked` event older than this is history (a reconnect re-reads
+/// the tail), not a fresh transition, and never notifies.
+pub const BLOCKED_FRESH_SECS: i64 = 120;
+
+/// Q8: the desktop notice for one events-socket event, or `None`. Only a
+/// `blocked` transition whose payload says `needs_input` qualifies, and only
+/// when it is recent. The task title comes from the board columns already
+/// loaded; an unknown task falls back to its id.
+pub fn blocked_notice(
+    event: &hermes_proto::KanbanEvent,
+    board: &str,
+    columns: &[KanbanColumn],
+    now_unix: i64,
+) -> Option<crate::notify::Notice> {
+    if event.kind != "blocked" {
+        return None;
+    }
+    let needs_input = event
+        .payload
+        .as_ref()
+        .and_then(|p| p.get("kind"))
+        .and_then(Value::as_str)
+        == Some("needs_input");
+    if !needs_input {
+        return None;
+    }
+    let created = event.created_at?;
+    if now_unix.saturating_sub(created) > BLOCKED_FRESH_SECS {
+        return None;
+    }
+    let task_id = event.task_id.as_deref()?;
+    let title = columns
+        .iter()
+        .flat_map(|c| c.tasks.iter())
+        .find(|t| t.id == task_id)
+        .map_or_else(|| task_id.to_owned(), |t| t.title.clone());
+    Some(crate::notify::Notice::KanbanBlocked {
+        board: board.to_owned(),
+        title,
+    })
+}
+
+/// Current Unix time in seconds (0 when the clock is before the epoch).
+pub fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0))
+}
+
 /// Status tone (mobile card + column map): ready → info, running →
 /// success, blocked → error, review → warning, done → success, else
 /// neutral.
@@ -1911,7 +1960,15 @@ impl EngineTask {
     /// `scheduleBoardReload`); payload application NEVER happens directly.
     fn handle_tail_events(&mut self, envelope: KanbanEventsEnvelope) {
         self.fixture_events_seen += 1;
-        let _ = envelope;
+        // Q8: a task on the selected board just went to needs_input.
+        if let Some(board) = self.selected_board.clone() {
+            let now = unix_now();
+            for event in &envelope.events {
+                if let Some(notice) = blocked_notice(event, &board, &self.columns, now) {
+                    crate::notify::notify(&notice);
+                }
+            }
+        }
         self.schedule_reload();
     }
 

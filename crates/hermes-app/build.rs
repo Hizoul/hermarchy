@@ -86,6 +86,8 @@ fn main() {
                 "qml/settings/plugins.qml",
                 // Card E3.5 keys section:
                 "qml/settings/keys.qml",
+                // Card Q8 desktop notifications (app-local switch, last row):
+                "qml/settings/desktop.qml",
                 "qml/SettingsSmoke.qml",
                 "qml/Screenshot.qml",
             ]),

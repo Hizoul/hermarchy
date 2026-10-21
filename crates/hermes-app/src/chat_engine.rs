@@ -241,6 +241,31 @@ struct WsTicket {
     ttl_seconds: Option<i64>,
 }
 
+/// Q8: the desktop notice a gateway event may warrant. A completed turn
+/// notifies with its reply; a failed turn with the error. Everything else
+/// (streaming ticks, tool events, …) is not a notice.
+fn desktop_notice(
+    event: &GatewayEvent,
+    title: &str,
+    session_key: &str,
+) -> Option<crate::notify::Notice> {
+    match event {
+        GatewayEvent::MessageComplete { text, .. } => Some(crate::notify::Notice::TurnDone {
+            session_key: session_key.to_owned(),
+            title: title.to_owned(),
+            text: text.clone(),
+        }),
+        GatewayEvent::GatewayError { message } => Some(crate::notify::Notice::TurnError {
+            session_key: session_key.to_owned(),
+            title: title.to_owned(),
+            message: message
+                .clone()
+                .unwrap_or_else(|| "Unknown gateway error".into()),
+        }),
+        _ => None,
+    }
+}
+
 /// Map a REST failure to the credential classification (mobile mapping).
 fn credential_error_from_rest(err: RestError) -> CredentialError {
     match &err {
@@ -1499,12 +1524,22 @@ impl EngineTask {
 
     async fn apply_gateway_event(&mut self, seq: Option<i64>, event: GatewayEvent) {
         let background_complete = matches!(event, GatewayEvent::BackgroundComplete);
+        // Q8: a finished or failed turn may need a desktop notice (decided
+        // by the window-activity gate; read the title before the reducer).
+        let notice = if self.fixture {
+            None
+        } else {
+            desktop_notice(&event, &self.state.title, &self.state.stored_id)
+        };
         // E4.6: the turn's end re-reads the cumulative usage (the mid-turn
         // pushes are ticks; message.complete is the final tally).
         let turn_complete = matches!(event, GatewayEvent::MessageComplete { .. });
         let writes = core::reduce(&mut self.state, &TimedEvent { seq, event });
         self.run_writes(writes);
         self.mark_dirty();
+        if let Some(notice) = notice {
+            crate::notify::notify(&notice);
+        }
         if turn_complete {
             self.request_usage();
         }

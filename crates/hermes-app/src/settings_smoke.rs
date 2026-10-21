@@ -100,9 +100,17 @@ mod tests {
         use crate::settings_sections;
         assert_eq!(settings_sections::default_section_id(), "config");
         assert!(settings_sections::section_by_id("providers").is_some());
-        // keys lands LAST in the locked order (config … providers, keys).
+        // keys lands before the Q8 desktop row, which is the registry's last row.
         assert_eq!(
             settings_sections::sections().last().map(|s| s.id),
+            Some("desktop")
+        );
+        assert_eq!(
+            settings_sections::sections()
+                .iter()
+                .rev()
+                .nth(1)
+                .map(|s| s.id),
             Some("keys")
         );
     }

@@ -129,8 +129,9 @@ ApplicationWindow {
                    && settings.sectionIds.indexOf("skills") > settings.sectionIds.indexOf("toolsets")
                    && settings.sectionIds.indexOf("plugins") > settings.sectionIds.indexOf("skills")
                    && settings.sectionIds.indexOf("providers") > settings.sectionIds.indexOf("plugins")
-                   && settings.sectionIds[settings.sectionIds.length - 1] === "keys",
-                  "section registry: config first, skills between toolsets and providers, keys last",
+                   && settings.sectionIds.indexOf("keys") > settings.sectionIds.indexOf("providers")
+                   && settings.sectionIds[settings.sectionIds.length - 1] === "desktop",
+                  "section registry: config first, skills between toolsets and providers, keys before the Q8 desktop row (last)",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)

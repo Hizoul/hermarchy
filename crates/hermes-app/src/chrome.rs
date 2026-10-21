@@ -46,6 +46,8 @@ pub struct SavedWindow {
     pub rail_collapsed: bool,
     /// Last registry screen id; empty = the landing screen.
     pub screen: String,
+    /// Q8: background desktop notifications (app-local, not gateway config).
+    pub desktop_notifications: bool,
 }
 
 impl Default for SavedWindow {
@@ -59,6 +61,7 @@ impl Default for SavedWindow {
             zoom_percent: ZOOM_DEFAULT,
             rail_collapsed: false,
             screen: String::new(),
+            desktop_notifications: true,
         }
     }
 }
@@ -183,6 +186,10 @@ pub fn parse(text: &str) -> SavedWindow {
     {
         out.screen = screen.to_owned();
     }
+    out.desktop_notifications = value
+        .get("desktopNotifications")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
     out
 }
 
@@ -198,6 +205,7 @@ pub fn to_json(state: &SavedWindow) -> String {
         "zoomPercent": state.zoom_percent,
         "railCollapsed": state.rail_collapsed,
         "screen": state.screen,
+        "desktopNotifications": state.desktop_notifications,
     })
     .to_string()
 }
@@ -350,6 +358,7 @@ mod tests {
             zoom_percent: 125,
             rail_collapsed: true,
             screen: "kanban".into(),
+            desktop_notifications: false,
         };
         assert_eq!(parse(&to_json(&state)), state);
         let no_pos = SavedWindow {

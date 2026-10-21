@@ -38,6 +38,10 @@ futures-util = "0.3"
 # Card Q4: CommonMark + GFM agent-text renderer (markdown.rs). Parser only —
 # the output is hand-built RichText, so the html/getopts/simd features stay off.
 pulldown-cmark = { version = "0.13.4", default-features = false }
+# Card Q8: freedesktop desktop notifications over D-Bus. The pure-Rust zbus
+# backend keeps libdbus (a C dep) out of the build; the sender is never on
+# the GUI thread and a missing bus only logs at debug level.
+notify-rust = { version = "4", default-features = false, features = ["z"] }
 
 [features]
 # Live end-to-end chat test against a real dashboard (tests/live_chat_gw.rs);

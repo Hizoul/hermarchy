@@ -93,6 +93,8 @@ pub enum ActionId {
     ToggleRail,
     /// Q7 shell: refresh the current screen (QML runs the page's reload).
     AppRefresh,
+    /// Q8: flip the app-local desktop notifications switch (palette only).
+    ToggleDesktopNotifications,
 }
 
 /// Screens exposed by the nav rail. The registry derives their nav actions
@@ -383,6 +385,8 @@ const KEYS_CTRL_END: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_END, CTRL)];
 const KEYS_CTRL_SHIFT_C: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'C'), CTRL | qt::MOD_SHIFT)];
 const KEYS_KANBAN_SUBMIT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
+/// Q8: palette-only actions carry no key combos.
+const NO_KEYS: [KeyCombo; 0] = [];
 const SCOPE_SWITCHER: [Scope; 1] = [Scope::Switcher];
 const SCOPE_ALWAYS: [Scope; 1] = [Scope::Always];
 const SCOPE_PALETTE: [Scope; 1] = [Scope::Palette];
@@ -392,7 +396,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 68] = [
+pub static REGISTRY: [ShortcutAction; 69] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -509,6 +513,16 @@ pub static REGISTRY: [ShortcutAction; 68] = [
         label: "Hide or show the nav rail",
         sequence: "Ctrl+B",
         keys: &KEYS_CTRL_B,
+        scopes: &SCOPE_MAIN,
+    },
+    // Q8: palette-only (no key binding — `keys` is empty, so dispatch never
+    // matches it; the `?` palette still lists it).
+    ShortcutAction {
+        id: "app.toggle_desktop_notifications",
+        action_id: ActionId::ToggleDesktopNotifications,
+        label: "Toggle desktop notifications",
+        sequence: "",
+        keys: &NO_KEYS,
         scopes: &SCOPE_MAIN,
     },
     ShortcutAction {
@@ -1189,8 +1203,14 @@ mod tests {
     fn table_integrity() {
         let mut ids = std::collections::HashSet::new();
         for a in registry() {
-            assert!(!a.id.is_empty() && !a.label.is_empty() && !a.sequence.is_empty());
-            assert!(!a.keys.is_empty(), "{} has no key combos", a.id);
+            assert!(!a.id.is_empty() && !a.label.is_empty());
+            // Palette-only actions (Q8) have no keys and no sequence; every
+            // key-bound action must show its sequence.
+            assert!(
+                a.keys.is_empty() || !a.sequence.is_empty(),
+                "{} has keys but no sequence",
+                a.id
+            );
             assert!(!a.scopes.is_empty(), "{} has no scopes", a.id);
             assert!(ids.insert(a.id), "duplicate id {}", a.id);
         }
@@ -1356,14 +1376,15 @@ mod tests {
         let kanban = listed_actions("kanban");
         let settings = listed_actions("settings");
         let analytics = listed_actions("analytics");
-        assert_eq!(chat.len(), 34); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + palette + quit
-        assert_eq!(sessions.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit
-        assert_eq!(connect.len(), 19); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit
-        assert_eq!(logs.len(), 19); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action)
-        assert_eq!(cron.len(), 19); // E2.2: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit
-        assert_eq!(kanban.len(), 39); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell
-        assert_eq!(settings.len(), 19); // E3.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit
-        assert_eq!(analytics.len(), 24); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N; Q7: + 8 shell
+        // Q8 adds one palette-only Main action (desktop toggle) to every screen.
+        assert_eq!(chat.len(), 35); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + palette + quit + Q8 toggle
+        assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
+        assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
+        assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
+        assert_eq!(cron.len(), 20); // E2.2: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
+        assert_eq!(kanban.len(), 40); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
+        assert_eq!(settings.len(), 20); // E3.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
+        assert_eq!(analytics.len(), 25); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N; Q7: + 8 shell
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
         assert!(sessions.iter().any(|a| a.id == "sessions.focus_search"));
         assert!(chat.iter().any(|a| a.id == "nav.sessions"));
@@ -1392,6 +1413,7 @@ mod tests {
                 "app.zoom_out",
                 "app.zoom_reset",
                 "app.toggle_rail",
+                "app.toggle_desktop_notifications",
                 "app.settings",
                 "app.open_palette",
                 "app.quit",
@@ -1486,6 +1508,7 @@ mod tests {
                 "app.toggle_rail",
                 "shell.screen_next",
                 "app.new_chat",
+                "app.toggle_desktop_notifications",
                 "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",

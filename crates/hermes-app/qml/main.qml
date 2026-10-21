@@ -67,8 +67,15 @@ ApplicationWindow {
     onYChanged: { rememberGeometry(); scheduleSave() }
     onWidthChanged: { rememberGeometry(); scheduleSave() }
     onHeightChanged: { rememberGeometry(); scheduleSave() }
-    onVisibilityChanged: { rememberGeometry(); scheduleSave() }
+    onVisibilityChanged: { rememberGeometry(); scheduleSave(); reportActive() }
+    onActiveChanged: reportActive()
     onClosing: persistWindow()
+
+    // Q8: the notification gate learns whether the window is in front. A
+    // minimized window counts as inactive whatever `active` says.
+    function reportActive() {
+        shell.setWindowActive(root.active && root.visibility !== Window.Minimized)
+    }
 
     Timer {
         id: saveTimer
@@ -81,6 +88,7 @@ ApplicationWindow {
     // geometry. The screen + rail come from the Shell's own restore.
     Component.onCompleted: {
         Theme.setZoomPercent(shell.zoomPercent)
+        root.reportActive()
         const saved = shell.savedGeometryJson()
         if (saved !== "") {
             const g = JSON.parse(saved)

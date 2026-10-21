@@ -32,6 +32,7 @@ mod logs_bridge;
 mod markdown;
 mod model;
 mod model_bridge;
+mod notify;
 mod plugins;
 mod plugins_bridge;
 mod providers;

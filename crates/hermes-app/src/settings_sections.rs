@@ -32,7 +32,7 @@ pub struct Section {
 /// skills, plugins, providers, keys).
 /// E3.8 appends `providers`. E3.5–E3.7 (model, toolsets, skills, plugins)
 /// must insert BEFORE `providers` to keep the locked order.
-pub const SETTINGS_SECTIONS: [Section; 7] = [
+pub const SETTINGS_SECTIONS: [Section; 8] = [
     Section {
         id: "config",
         label: "Config",
@@ -73,6 +73,13 @@ pub const SETTINGS_SECTIONS: [Section; 7] = [
         id: "keys",
         label: "Keys",
         qml_path: "qml/settings/keys.qml",
+    },
+    // Card Q8: the app-local "Desktop" row (desktop notifications). It is NOT
+    // gateway config; it persists in window.json. Appended last by design.
+    Section {
+        id: "desktop",
+        label: "Desktop",
+        qml_path: "qml/settings/desktop.qml",
     },
 ];
 
