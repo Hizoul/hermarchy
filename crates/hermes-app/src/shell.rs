@@ -282,6 +282,12 @@ pub mod qobject {
         #[cxx_name = "setPromptPending"]
         fn set_prompt_pending(self: Pin<&mut Self>, pending: bool);
 
+        /// Q11: the chat page reports whether the slash-command popup is open,
+        /// so its keys (Up/Down/Tab/Enter/Esc) are live only then.
+        #[qinvokable]
+        #[cxx_name = "setSlashOpen"]
+        fn set_slash_open(self: Pin<&mut Self>, open: bool);
+
         /// Card t_517f88be: the QML page calls this while a chat command is
         /// being routed (synchronously, inside the `chatCommandRequested`
         /// emit) when nothing took it. `handleKey` then reports the key as
@@ -308,6 +314,8 @@ pub struct ShellRust {
     switcher_open: bool,
     /// Q10: an inline approval or clarify prompt waits (reported by the chat page).
     prompt_pending: bool,
+    /// Q11: the slash-command popup is open (reported by the chat page).
+    slash_open: bool,
     /// Card t_517f88be: the page declined the chat command being routed.
     key_declined: bool,
     switcher_query: QString,
@@ -367,6 +375,7 @@ impl Default for ShellRust {
             palette_sequences: QStringList::default(),
             switcher_open: false,
             prompt_pending: false,
+            slash_open: false,
             key_declined: false,
             switcher_query: QString::default(),
             switcher_index: 0,
@@ -513,6 +522,7 @@ impl ShellRust {
             palette_open: self.palette_open,
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
+            slash_open: self.slash_open,
             current_screen: &screen,
         };
         match shortcuts::dispatch(&ctx, event) {
@@ -617,7 +627,11 @@ impl ShellRust {
             | ActionId::PromptFocusPrev
             | ActionId::PromptSubmit
             | ActionId::PromptEscape
-            | ActionId::PromptToggle => {
+            | ActionId::PromptToggle
+            | ActionId::SlashNext
+            | ActionId::SlashPrev
+            | ActionId::SlashAccept
+            | ActionId::SlashClose => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)
@@ -757,6 +771,7 @@ impl ShellRust {
             palette_open: self.palette_open,
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
+            slash_open: self.slash_open,
             current_screen: &screen,
         };
         let event = KeyEvent { key, mods, text };
@@ -954,6 +969,11 @@ impl qobject::Shell {
         self.as_mut().rust_mut().get_mut().prompt_pending = pending;
     }
 
+    /// Q11: the chat page reports the slash popup state (drives its scope).
+    pub fn set_slash_open(mut self: Pin<&mut Self>, open: bool) {
+        self.as_mut().rust_mut().get_mut().slash_open = open;
+    }
+
     /// Card t_517f88be: the page declined the chat command being routed
     /// (only meaningful during the emit inside `handleKey`).
     pub fn decline_key(mut self: Pin<&mut Self>) {
@@ -1129,6 +1149,10 @@ mod tests {
                 "chat.copy_last_agent",
                 "app.new_chat",
                 "chat.open_switcher",
+                "chat.slash_next",
+                "chat.slash_prev",
+                "chat.slash_accept",
+                "chat.slash_close",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -1166,6 +1190,7 @@ mod tests {
                 "shell.screen_next",
                 "app.new_chat",
                 "app.toggle_desktop_notifications",
+                "chat.slash_next",
                 "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
@@ -1196,6 +1221,7 @@ mod tests {
                 "app.toggle_rail",
                 "app.toggle_desktop_notifications",
                 "app.new_chat",
+                "chat.slash_next",
                 "chat.recall_next",
                 "chat.switch_next",
                 "shell.screen_prev",
@@ -1208,6 +1234,9 @@ mod tests {
                 "chat.scroll_bottom",
                 "chat.copy_last_agent",
                 "chat.open_switcher",
+                "chat.slash_prev",
+                "chat.slash_accept",
+                "chat.slash_close",
                 "chat.send",
                 "chat.escape",
                 "chat.interrupt",
@@ -1259,12 +1288,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 35 rows on the chat screen (Q7 added 8, Q8 one)
-        for _ in 0..35 {
+        let mut shell = shell_open(); // 39 rows on the chat screen (Q7 added 8, Q8 one, Q11 four)
+        for _ in 0..39 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 34);
-        for _ in 0..35 {
+        assert_eq!(shell.palette_index, 38);
+        for _ in 0..39 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -1594,6 +1623,10 @@ mod tests {
         for id in [
             "app.new_chat",
             "chat.open_switcher",
+            "chat.slash_next",
+            "chat.slash_prev",
+            "chat.slash_accept",
+            "chat.slash_close",
             "chat.send",
             "chat.recall_prev",
             "chat.recall_next",

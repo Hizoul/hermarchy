@@ -353,6 +353,13 @@ pub mod qobject {
         #[qinvokable]
         fn draft(&self, key: &QString) -> QString;
 
+        /// Q11 slash popup: the autocomplete rows for the composer text as a
+        /// JSON array of {name, args, desc} ("[]" when the text is no command
+        /// prefix). Ranking lives in the Rust `slash` module.
+        #[qinvokable]
+        #[cxx_name = "slashSuggest"]
+        fn slash_suggest(&self, text: &QString) -> QString;
+
         /// Q10: the chat command a key event maps to in the registry while
         /// a prompt is pending ("" when none). Used by the chatsmoke.
         #[qinvokable]
@@ -667,6 +674,24 @@ impl qobject::Chat {
         QString::from(self.rust().drafts.get(&key.to_string()).as_str())
     }
 
+    /// Q11 slash popup rows for the composer text (see `slash_suggest`).
+    pub fn slash_suggest(&self, text: &QString) -> QString {
+        let rows: Vec<serde_json::Value> = self
+            .rust()
+            .engine
+            .slash_suggest(&text.to_string())
+            .into_iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "name": entry.name,
+                    "args": entry.args,
+                    "desc": entry.desc,
+                })
+            })
+            .collect();
+        QString::from(serde_json::Value::Array(rows).to_string().as_str())
+    }
+
     /// Card t_1f7cf180: the typed prompt behind row `index`, or None.
     fn prompt_model(&self, index: i32) -> Option<&crate::chat_prompts::PromptKind> {
         usize::try_from(index)
@@ -733,6 +758,7 @@ impl qobject::Chat {
             palette_open: false,
             switcher_open: false,
             prompt_pending: !self.rust().prompt_ids.is_empty(),
+            slash_open: false,
             current_screen: crate::shortcuts::SCREENS[0].id,
         };
         let event = crate::shortcuts::KeyEvent {

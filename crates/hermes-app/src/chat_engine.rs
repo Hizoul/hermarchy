@@ -29,6 +29,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::slash::{self, Local, Route};
 use hermes_proto::jsonrpc2::EventEnvelope;
 use hermes_proto::methods::{
     APPROVAL_PENDING, APPROVAL_RESPOND, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, SESSION_USAGE,
@@ -80,6 +81,10 @@ const PROCESS_CALL_TIMEOUT: Duration = SUBMIT_TIMEOUT;
 const PROCESS_STOP_TIMEOUT: Duration = Duration::from_secs(120);
 /// E4.6 `session.usage` read timeout — a meter read, not a turn submit.
 const USAGE_CALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Q11 `slash.exec` timeout (mobile's slash worker gives up after 45 s).
+const SLASH_EXEC_TIMEOUT: Duration = Duration::from_secs(45);
+/// Q11 `commands.catalog` read timeout (a menu fill, not a turn).
+const CATALOG_TIMEOUT: Duration = Duration::from_secs(10);
 
 const FX_STORED_ID: &str = "fx-stored";
 const FX_RUNTIME_ID: &str = "fx-runtime";
@@ -359,6 +364,9 @@ pub struct ChatEngine {
     /// unless fixture mode is on.
     #[allow(dead_code)] // consumed by the test/chatsmoke seam below
     fx_tx: tio_mpsc::Sender<GatewayEvent>,
+    /// Q11: the slash-command catalog of the current connection (empty until
+    /// `commands.catalog` answers; the desktop's static local set fills in).
+    catalog: Arc<Mutex<Vec<slash::Entry>>>,
     _rt: Runtime,
 }
 
@@ -374,6 +382,7 @@ impl ChatEngine {
         let (ops_tx, ops_rx) = tio_mpsc::unbounded_channel();
         let (fixture_tx, fixture_rx) = tio_mpsc::channel(256);
         let rt = Runtime::new().expect("tokio runtime for the chat engine");
+        let catalog = Arc::new(Mutex::new(Vec::new()));
         // Hermetic --selftest: no engine task (T2/T6/T7 parity — no sockets,
         // no config-dir side effects under that smoke).
         if !std::env::args().any(|arg| arg == "--selftest") {
@@ -384,6 +393,7 @@ impl ChatEngine {
                 fixture_tx.clone(),
                 fixture_rx,
                 snapshot_tx,
+                catalog.clone(),
             );
             rt.spawn(task.run());
         }
@@ -391,8 +401,15 @@ impl ChatEngine {
             rx: Arc::new(Mutex::new(rx)),
             ops: ops_tx,
             fx_tx: fixture_tx,
+            catalog,
             _rt: rt,
         }
+    }
+
+    /// Q11: the autocomplete rows for the composer text (see `slash::suggest`).
+    pub fn slash_suggest(&self, text: &str) -> Vec<slash::Entry> {
+        let catalog = self.catalog.lock().map(|g| g.clone()).unwrap_or_default();
+        slash::suggest(text, &catalog)
     }
 
     /// The public engine handle: answer a pending approval by choice.
@@ -526,6 +543,7 @@ fn engine_task(
     fixture_tx: tio_mpsc::Sender<GatewayEvent>,
     fixture_rx: tio_mpsc::Receiver<GatewayEvent>,
     snapshot_tx: mpsc::Sender<ChatSnapshot>,
+    catalog: Arc<Mutex<Vec<slash::Entry>>>,
 ) -> EngineTask {
     EngineTask {
         fixture: cfg.fixture,
@@ -535,6 +553,7 @@ fn engine_task(
         fixture_tx,
         fixture_rx: Some(fixture_rx),
         snapshot_tx,
+        catalog,
         generation: 0,
         state: core::EngineState::default(),
         profile: None,
@@ -604,6 +623,8 @@ struct EngineTask {
     /// Drop canned fixture events until the next submit (interrupt residue
     /// already buffered in the fixture channel).
     fixture_drop: bool,
+    /// Q11: the slash-command catalog shared with the chat bridge.
+    catalog: Arc<Mutex<Vec<slash::Entry>>>,
 }
 
 impl EngineTask {
@@ -728,17 +749,7 @@ impl EngineTask {
             ChatOp::Activate { profile_id } => self.activate(profile_id).await,
             ChatOp::Send { text, steer } => self.op_send(text, steer).await,
             ChatOp::Interrupt => self.op_interrupt().await,
-            ChatOp::NewSession => {
-                self.state = core::EngineState {
-                    seen_seqs: self.state.seen_seqs.clone(),
-                    epoch: self.state.epoch.clone(),
-                    ..core::EngineState::default()
-                };
-                // The panel rides the ACTIVE session — a switch drops the
-                // old rows (the next trigger re-lists).
-                self.processes.clear();
-                self.mark_dirty();
-            }
+            ChatOp::NewSession => self.reset_for_new_session(),
             ChatOp::ResumeSession { session_id } => {
                 // Same drop-on-switch rule (the switch intent, before the
                 // flow — mobile's poll refreshes into the new session but
@@ -982,10 +993,21 @@ impl EngineTask {
         });
         self.profile = Some(ActiveProfile { profile_id, ws });
         self.pending_restore = true;
+        // Q11: a new connection starts with no catalog; the Connected status
+        // fetches it again (see handle_status).
+        if let Ok(mut guard) = self.catalog.lock() {
+            guard.clear();
+        }
         self.mark_dirty();
     }
 
     async fn op_send(&mut self, text: String, steer: bool) {
+        // Q11: a slash line is a command, never chat text (mobile
+        // handleSlashCommand runs before any prompt path).
+        if text.trim_start().starts_with('/') {
+            self.op_slash(text).await;
+            return;
+        }
         // Fixture mode has NO wired profile (canned gateway) — the profile
         // guard is for the real path only.
         if !self.fixture && self.profile.is_none() {
@@ -1632,6 +1654,116 @@ impl EngineTask {
         self.mark_dirty();
     }
 
+    /// The `/new` reset: a fresh unbound chat (the next prompt creates the
+    /// session). The registry rides the ACTIVE session, so its rows drop too.
+    fn reset_for_new_session(&mut self) {
+        self.state = core::EngineState {
+            seen_seqs: self.state.seen_seqs.clone(),
+            epoch: self.state.epoch.clone(),
+            ..core::EngineState::default()
+        };
+        self.processes.clear();
+        self.mark_dirty();
+    }
+
+    /// A system notice row for a slash command's result (mobile
+    /// `addSystemMessage`-style local feedback).
+    fn slash_notice(&mut self, text: String) {
+        let key = format!("slash-{}", new_row_id());
+        let mut writes = Vec::new();
+        self.state.push_notice(&mut writes, &key, &text);
+        self.run_writes(writes);
+        self.mark_dirty();
+    }
+
+    /// Q11: a typed slash line, routed by `slash::route`. Local actions run
+    /// here; a gateway command goes to `slash.exec`, falling back to
+    /// `command.dispatch` on error (mobile `dispatchViaRpc`). Nothing on this
+    /// path is ever sent as a prompt.
+    async fn op_slash(&mut self, text: String) {
+        let catalog = self.catalog.lock().map(|g| g.clone()).unwrap_or_default();
+        match slash::route(&text, &catalog) {
+            Route::Prompt => {}
+            Route::Local(Local::New) => self.reset_for_new_session(),
+            Route::Local(Local::Interrupt) => self.op_interrupt().await,
+            Route::Local(Local::Stop) => self.op_stop_all().await,
+            Route::Local(Local::Help) => {
+                let help = slash::help_text(&catalog);
+                self.slash_notice(help);
+            }
+            Route::Unsupported { name } => self.slash_notice(slash::unsupported_notice(&name)),
+            Route::Deferred { name } => self.slash_notice(slash::deferred_notice(&name)),
+            Route::Unknown { name } => self.slash_notice(slash::unknown_notice(&name)),
+            Route::Gateway { name, command } => self.op_slash_gateway(&name, command).await,
+        }
+    }
+
+    async fn op_slash_gateway(&mut self, name: &str, command: String) {
+        if self.fixture {
+            record_fixture_call(slash::SLASH_EXEC, &json!({ "command": command }));
+            self.slash_notice(format!("fixture: {name} ran"));
+            return;
+        }
+        let Some(runtime) = self.active_runtime() else {
+            self.slash_notice(format!(
+                "No active session yet. Send a message first, then run {name}."
+            ));
+            return;
+        };
+        let Some(ws) = self.ws().cloned() else {
+            self.slash_notice(format!("Could not run {name}: not connected."));
+            return;
+        };
+        let exec = ws
+            .call_with_options(
+                slash::SLASH_EXEC,
+                json!({ "session_id": runtime, "command": command }),
+                SLASH_EXEC_TIMEOUT,
+                true,
+            )
+            .await;
+        let notice = match exec {
+            Ok(result) => slash::exec_output(name, &result),
+            Err(_) => {
+                let arg = command
+                    .split_once(' ')
+                    .map(|(_, rest)| rest.trim())
+                    .unwrap_or("");
+                let bare = name.trim_start_matches('/');
+                let dispatch = ws
+                    .call_with_options(
+                        slash::COMMAND_DISPATCH,
+                        json!({ "name": bare, "arg": arg, "session_id": runtime }),
+                        SLASH_EXEC_TIMEOUT,
+                        true,
+                    )
+                    .await;
+                match dispatch {
+                    Ok(result) => slash::exec_output(name, &result),
+                    Err(e) => format!("Could not run {name}: {e}"),
+                }
+            }
+        };
+        self.slash_notice(notice);
+    }
+
+    /// Q11: fetch `commands.catalog` for this connection (mobile fetches it
+    /// after connect; the cache lives as long as the connection). A failure
+    /// leaves the catalog empty, so only the local commands are offered.
+    fn fetch_catalog(&self, ws: WsClient) {
+        let catalog = self.catalog.clone();
+        tokio::spawn(async move {
+            let result = ws
+                .call_with_options(slash::COMMANDS_CATALOG, json!({}), CATALOG_TIMEOUT, true)
+                .await;
+            if let Ok(raw) = result
+                && let Ok(mut guard) = catalog.lock()
+            {
+                *guard = slash::parse_catalog(&raw);
+            }
+        });
+    }
+
     /// Answer a pending approval. A server-request prompt answers its own
     /// JSON-RPC id (synchronous; a failed send keeps the prompt). A legacy
     /// prompt goes through `approval.respond` and settles asynchronously.
@@ -2202,6 +2334,12 @@ impl EngineTask {
             self.state.error_auth_stale = true;
         }
         if status == ConnectionStatus::Connected {
+            // Q11: the command catalog is fetched per connection (mobile
+            // fetches after connect); the menu falls back to the locals until
+            // it answers.
+            if let Some(ws) = self.ws().cloned() {
+                self.fetch_catalog(ws);
+            }
             if self.pending_restore {
                 // Restart parity: the first connect after activate restores
                 // the most recent registry session.
@@ -2372,6 +2510,13 @@ impl EngineTask {
 
     fn start_fixture(&mut self) {
         self.fixture = true;
+        // Q11: the canned gateway serves one catalog entry, so the fixture
+        // exercises both the local and the gateway menu rows.
+        if let Ok(mut guard) = self.catalog.lock() {
+            *guard = slash::parse_catalog(&json!({
+                "pairs": [["/usage", "Show token usage"]]
+            }));
+        }
         // In-memory only by default (the shipped --chatsmoke: no sockets, no
         // stores); the fixture_persist seam — engine tests — keeps the OPEN
         // temp store so persistence round-trips without sockets.
@@ -3707,7 +3852,7 @@ mod tests {
         // the SYSTEM notice), the turn's remaining canned stream events
         // never land (real gateway cancels the model call — no "The answer"
         // final), and the stale registry still answers process.stop.
-        engine.send("/stop live leg", false);
+        engine.send("stop the live leg", false);
         wait_snapshot(&rx, |s| s.turning, 5_000);
         engine.stop_all_processes();
         // ONE final-state wait: interrupt notice + global-stop notice +
@@ -3745,6 +3890,101 @@ mod tests {
             2,
             "one global process.stop per stop-all"
         );
+    }
+
+    /// Q11: a slash line never reaches the model. Unknown and deferred
+    /// commands are notices that send nothing; `/help` lists the menu; a
+    /// gateway command goes to `slash.exec` with the line minus its slash.
+    #[test]
+    fn slash_lines_route_locally_or_to_the_gateway_and_never_prompt() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |_| true, 5_000);
+
+        engine.send("/bogus thing", false);
+        let unknown = wait_snapshot(
+            &rx,
+            |s| {
+                s.rows.iter().any(|r| {
+                    r.kind == "system"
+                        && r.text == "Unknown command /bogus — type / to see commands"
+                })
+            },
+            5_000,
+        );
+        assert!(
+            !unknown
+                .rows
+                .iter()
+                .any(|r| r.kind == "user" && r.text.contains("/bogus")),
+            "an unknown command is never sent as a prompt"
+        );
+
+        engine.send("/model gpt-x", false);
+        wait_snapshot(
+            &rx,
+            |s| {
+                s.rows.iter().any(|r| {
+                    r.kind == "system" && r.text == "/model is not available in the desktop app yet"
+                })
+            },
+            5_000,
+        );
+
+        engine.send("/help", false);
+        let help = wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .any(|r| r.kind == "system" && r.text.starts_with("Slash commands:"))
+            },
+            5_000,
+        );
+        let help_text = help
+            .rows
+            .iter()
+            .find(|r| r.kind == "system" && r.text.starts_with("Slash commands:"))
+            .map(|r| r.text.clone())
+            .unwrap_or_default();
+        assert!(
+            help_text.contains("/usage — Show token usage"),
+            "{help_text}"
+        );
+        assert!(
+            !help_text.contains("/model"),
+            "deferred names stay out of the menu"
+        );
+
+        engine.send("/usage 7d", false);
+        let ran = wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .any(|r| r.kind == "system" && r.text == "fixture: /usage ran")
+            },
+            5_000,
+        );
+        assert!(
+            fixture_ops_contains("slash.exec {\"command\":\"usage 7d\"}"),
+            "a gateway command rides slash.exec without its slash: {:?}",
+            fixture_ops_snapshot()
+        );
+        // Typed slash lines never create a user row: none of them was sent.
+        assert!(
+            !ran.rows
+                .iter()
+                .any(|r| r.kind == "user" && r.text.starts_with('/')),
+            "no slash line is stored as a user prompt"
+        );
+
+        // Suggestions come from the same catalog the route uses.
+        let rows = engine.slash_suggest("/us");
+        assert_eq!(rows.first().map(|e| e.name.as_str()), Some("/usage"));
     }
 
     /// The locked-architecture event trigger: a `background.complete` push

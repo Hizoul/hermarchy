@@ -97,6 +97,13 @@ pub enum ActionId {
     PromptEscape,
     /// Card t_1f7cf180: Space toggles the focused multi-select chip.
     PromptToggle,
+    /// Card Q11 slash popup (scope `SlashPopup`): move the selection, accept
+    /// (Tab, or Enter on a partial name), and close (Esc). Registered before
+    /// the chat send/recall/escape rows so the open popup takes those keys.
+    SlashNext,
+    SlashPrev,
+    SlashAccept,
+    SlashClose,
     /// Q6 session switcher (Ctrl+K): open it and drive the popup.
     OpenSwitcher,
     SwitcherMoveUp,
@@ -277,6 +284,9 @@ pub enum Scope {
     /// Q10: the chat screen is current, no popup is open, and an inline
     /// approval or clarify prompt is pending (the shell reports the flag).
     ChatPrompt,
+    /// Q11: the chat screen is current and the slash-command popup is open
+    /// (the chat screen reports the flag through the shell).
+    SlashPopup,
 }
 
 /// One registered action.
@@ -324,6 +334,12 @@ const KEYS_ALT_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), ALT)];
 const KEYS_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, 0)];
 const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
 const SCOPE_CHAT_PROMPT: [Scope; 1] = [Scope::ChatPrompt];
+const SCOPE_SLASH_POPUP: [Scope; 1] = [Scope::SlashPopup];
+const KEYS_SLASH_ACCEPT: [KeyCombo; 3] = [
+    KeyCombo::key(qt::KEY_TAB, 0),
+    KeyCombo::key(qt::KEY_RETURN, 0),
+    KeyCombo::key(qt::KEY_ENTER, 0),
+];
 const KEYS_ALT_5: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'5'), ALT)];
 const KEYS_ALT_6: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'6'), ALT)];
 const KEYS_ALT_7: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'7'), ALT)];
@@ -437,7 +453,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 85] = [
+pub static REGISTRY: [ShortcutAction; 89] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -905,6 +921,41 @@ pub static REGISTRY: [ShortcutAction; 85] = [
         keys: &KEYS_CTRL_K,
         scopes: &SCOPE_SCREEN_CHAT,
     },
+    // Q11 slash popup: registered before the chat send/recall/escape rows so
+    // an open popup takes Up/Down/Tab/Enter/Esc. The chat screen runs them
+    // (ChatScreen + SlashPopup.qml); the palette lists them on chat.
+    ShortcutAction {
+        id: "chat.slash_next",
+        action_id: ActionId::SlashNext,
+        label: "Next slash suggestion",
+        sequence: "Down",
+        keys: &KEYS_DOWN,
+        scopes: &SCOPE_SLASH_POPUP,
+    },
+    ShortcutAction {
+        id: "chat.slash_prev",
+        action_id: ActionId::SlashPrev,
+        label: "Previous slash suggestion",
+        sequence: "Up",
+        keys: &KEYS_UP,
+        scopes: &SCOPE_SLASH_POPUP,
+    },
+    ShortcutAction {
+        id: "chat.slash_accept",
+        action_id: ActionId::SlashAccept,
+        label: "Complete slash suggestion",
+        sequence: "Tab",
+        keys: &KEYS_SLASH_ACCEPT,
+        scopes: &SCOPE_SLASH_POPUP,
+    },
+    ShortcutAction {
+        id: "chat.slash_close",
+        action_id: ActionId::SlashClose,
+        label: "Dismiss slash suggestions",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_SLASH_POPUP,
+    },
     ShortcutAction {
         id: "chat.send",
         action_id: ActionId::ChatSend,
@@ -1181,6 +1232,10 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::PromptSubmit => "chat.prompt_submit",
         ActionId::PromptEscape => "chat.prompt_escape",
         ActionId::PromptToggle => "chat.prompt_toggle",
+        ActionId::SlashNext => "chat.slash_next",
+        ActionId::SlashPrev => "chat.slash_prev",
+        ActionId::SlashAccept => "chat.slash_accept",
+        ActionId::SlashClose => "chat.slash_close",
         _ => return None,
     })
 }
@@ -1242,6 +1297,8 @@ pub struct MatchCtx<'a> {
     pub switcher_open: bool,
     /// Q10: an inline approval or clarify prompt is waiting for an answer.
     pub prompt_pending: bool,
+    /// Q11: the slash-command autocomplete popup is open above the composer.
+    pub slash_open: bool,
     pub current_screen: &'a str,
 }
 
@@ -1286,6 +1343,12 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
                 && ctx.prompt_pending
                 && ctx.current_screen == SCREENS[0].id
         }
+        Scope::SlashPopup => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.slash_open
+                && ctx.current_screen == SCREENS[0].id
+        }
     })
 }
 
@@ -1304,19 +1367,24 @@ pub fn dispatch(ctx: &MatchCtx, ev: &KeyEvent) -> Option<&'static ShortcutAction
 /// `Always`, `Main` and `Screen(current)` scopes. `Palette`-scope bindings
 /// (the palette-internal Up/Down/Enter/Esc) are never listed.
 pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
+    // The slash popup keys are documented on the chat screen, so the listing
+    // counts that scope as open (it is only enabled on chat, like the rest).
     let ctx = MatchCtx {
         palette_open: false,
         switcher_open: false,
         prompt_pending: false,
+        slash_open: true,
         current_screen,
     };
     registry()
         .iter()
         .filter(|a| {
-            a.scopes
-                .iter()
-                .any(|s| matches!(s, Scope::Always | Scope::Main | Scope::Screen(_)))
-                && scope_enabled(a.scopes, &ctx)
+            a.scopes.iter().any(|s| {
+                matches!(
+                    s,
+                    Scope::Always | Scope::Main | Scope::Screen(_) | Scope::SlashPopup
+                )
+            }) && scope_enabled(a.scopes, &ctx)
         })
         .collect()
 }
@@ -1389,6 +1457,7 @@ mod tests {
         MatchCtx {
             palette_open: false,
             switcher_open: false,
+            slash_open: false,
             prompt_pending: false,
             current_screen: screen,
         }
@@ -1398,6 +1467,7 @@ mod tests {
         MatchCtx {
             palette_open: true,
             switcher_open: false,
+            slash_open: false,
             prompt_pending: false,
             current_screen: screen,
         }
@@ -1455,6 +1525,7 @@ mod tests {
         MatchCtx {
             palette_open: false,
             switcher_open: false,
+            slash_open: false,
             prompt_pending: pending,
             current_screen: screen,
         }
@@ -1667,7 +1738,7 @@ mod tests {
         let settings = listed_actions("settings");
         let analytics = listed_actions("analytics");
         // Q8 adds one palette-only Main action (desktop toggle) to every screen.
-        assert_eq!(chat.len(), 35); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + palette + quit + Q8 toggle
+        assert_eq!(chat.len(), 39); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle
         assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
@@ -1774,6 +1845,10 @@ mod tests {
                 "chat.copy_last_agent",
                 "app.new_chat",
                 "chat.open_switcher",
+                "chat.slash_next",
+                "chat.slash_prev",
+                "chat.slash_accept",
+                "chat.slash_close",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -1799,6 +1874,7 @@ mod tests {
                 "shell.screen_next",
                 "app.new_chat",
                 "app.toggle_desktop_notifications",
+                "chat.slash_next",
                 "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
