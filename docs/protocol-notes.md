@@ -5274,3 +5274,50 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 - Rail hints show the registry sequence with `Ctrl+` shortened to `^` (`^1`); tooltips spell it out (`Chat (Ctrl+1)`).
 - Window title is `Hermes — <screen or chat title> — <profile>`; the profile comes from `App.connectedName`.
 - Not in Q7: status bar (toasts and last error stay on their screens) and tooltips on every icon button across screens.
+
+## Approvals + clarify (card Q9 — trace + engine, 2026-10-21)
+
+Traced mobile sources (`../mobile/`, read-only); contract = `crates/hermes-proto/tests/fixtures/openrpc.json`.
+
+### Wire methods (RPC)
+
+- `approval.pending` — params `{session_id, profile?}`, result `{approvals: PendingApproval[]}`. Contract: `ApprovalPendingParams` / `ApprovalPendingResult` (openrpc.json:5085, :5111). Mobile: `app/src/main/java/com/m57/hermescontrol/data/ws/contract/Approvals.kt` (`ApprovalPendingParams`), `ui/chat/ChatApprovalsDelegate.kt` (`replayPendingApproval`, `handleApprovalPendingResult`).
+- `approval.received` — params `{session_id, request_id, profile?}`, result `{acknowledged}` (openrpc.json:46, :5128, :5159). Mobile sends it fire-and-forget only for LEGACY approval pushes (no server request id), when `request_id` and a session id are known: `ChatApprovalsDelegate.kt` `handleApprovalRequest`. Its comment: the backend's timeout clock starts on this ack.
+- `approval.respond` — params `{session_id, choice?, all?, request_id?, profile?}`, result `{resolved: int}` (openrpc.json:64, :5270, :5333). Mobile uses it ONLY when the card has no server request id: `ChatApprovalsDelegate.kt` `respondToApproval`. After a successful respond it calls `approval.pending` again to surface the queue's next item. `resolved > 0` → system line "Approval submitted" (`handleApprovalRespondResult`).
+- `clarify.respond` — NOT in the contract; untyped legacy fallback (`hermes-proto/src/methods.rs` `LEGACY_RESPOND_METHODS`). Mobile sends `{session_id, response, answer, question_id?, clarify_id?, request_id?}` one call per question for batches: `ui/chat/ChatClarifyDelegate.kt` `respondToClarifyBatch`.
+- `clarify.lock` — in the contract (openrpc.json:334, `ClarifyLockParams` :7765, result `ClarifyLockResult` {status ok|expired, remaining}). Mobile has NO caller (grep of `app/src/main/java` for `clarify.lock` / `CLARIFY_LOCK` is empty). Not used by this card.
+
+### Choices and the approval reply
+
+- `ApprovalChoice` enum is `once | session | always | deny` (openrpc.json:5075). Mobile maps its legacy action `approve` to `once` (`respondToApproval`: `if (action == "approve") "once" else action`).
+- Default `choices` when the payload omits them (mobile `EventParser.kt` `approval.request` branch and `ChatApprovalsDelegate.kt` `parseApprovalMap`, identical logic): `smart_denied == true` → `[once, deny]`; otherwise `once`, then `session` unless `allow_session == false`, then `always` unless `allow_permanent == false`, then `deny`.
+- Replies carry `{choice, all: false}`; `all` is never true from mobile (`ChatApprovalsDelegate.kt` `respondToApproval`).
+
+### Server requests (gateway → client, answered with the same JSON-RPC id)
+
+- Method `approval` (x-server-requests, openrpc.json:40148). Params `ApprovalRequestParams` (openrpc.json:5173): `session_id, request_id` required; `command, description` default `""`; `choices` (ApprovalChoice[]); `allow_permanent, allow_session, smart_denied, tool_name, gateway_session_id` nullable; `additionalProperties: true`. Result `ApprovalResult {choice, all?}` (openrpc.json:5347). Mobile: `ui/chat/ChatViewModel.kt` `handleServerRequest` branch `"approval"` (copies `request.id` into `serverRequestId`), answered via `wsClient.respondToServerRequest(id, {choice, all:false})` → RPC result frame with the same id (`data/ws/RpcChannel.kt` `respondToServerRequest`).
+- Method `clarify` (x-server-requests, openrpc.json:40166). Params `ClarifyRequestParams` (openrpc.json:7876): `session_id`, `questions: ClarifyQuestion[]` (`{qid, question, choices?, multi_select=false}`, openrpc :7837), optional `answers` = locks the server already accepted (reconnect replay only). Result `ClarifyResult {answers?}` (openrpc.json:7921); a response without `answers` is cancel-all. Mobile: `ChatViewModel.kt` `handleServerRequest` branch `"clarify"`.
+- Clarify answer as a server-request result: single question → `{answer: "<text>"}`; batch → `{answers: {qid: "<text>", …}}` including locked answers (`ChatClarifyDelegate.kt` `respondToClarifyBatch`). Dismiss → `{}` (`ChatViewModel.kt` `dismissClarify`).
+- `ChatViewModel.kt` `handleServerRequest` answers unknown server-request methods with JSON-RPC error `-32601 "no handler for server request: <method>"` (except the desktop-only `preview.*`/`terminal.read`/`window.read`/`tour` branch) — the desktop keeps its own notice for unsupported methods instead.
+
+### Push events (legacy path, no server request id)
+
+- `approval.request` event payload: `command, description, pattern_keys, request_id, choices, allow_permanent, allow_session, smart_denied` (`EventParser.kt` branch `"approval.request"`, ~L373-412). Maps to `WsEvent.ApprovalRequest`.
+- `clarify.request` event payload: either `questions[]` (each `{qid, question, choices, multi_select}`) or the legacy `question|text`, `choices|options`, `qid|question_id`, `multi_select`, plus `clarify_id|request_id` (`EventParser.kt` `"clarify.request"`, ~L184-266).
+- `clarify.expire` payload `request_id|clarify_id` → clears the clarify card when the id matches (`ChatWsEventReducer.kt` `onClarifyExpire`; `EventParser.kt` ~L268).
+- `request.cancel` event payload `{id, method, reason}` → `WsEvent.ServerRequestCancelled` (`EventParser.kt` ~L274). `ChatViewModel.kt` `handleServerRequestCancelled`: method `approval` → remove the card whose `serverRequestId == id`; method `clarify` → clear the clarify request when its `serverRequestId == id`.
+- `approval.cancelled` notification (x-notifications, openrpc.json:40414; payload `{session_id, stored_session_id, reason, cancelled_count, request_ids}`): mobile does NOT parse it (no reference under `app/src/main/java`); a cancelled approval is therefore only cleared by `request.cancel` on mobile. Desktop follows the same rule for this card and records the gap.
+
+### Dedupe, upgrade and replay (mobile semantics to port)
+
+- Dedupe: an incoming approval matches an existing card when `serverRequestId` matches OR `requestId` matches (`ChatApprovalsDelegate.kt` `handleApprovalRequest`). On a match that carries a server request id, the existing card is UPGRADED in place (command/description/patternKeys/choices/allow flags fall back to the old values; `serverRequestId` and `requestId` are set). A match without a server request id is dropped silently (no duplicate card).
+- Surfacing a replayed approval (`session.info` `pending_approval`, `session.resume` payload, `approval.pending` result) is skipped when a card with the same `requestId` is already shown (`ChatApprovalsDelegate.kt` `maybeSurfacePendingApproval`, `handleApprovalPendingResult`).
+- Reconnect sources, in mobile order: `session.info` / resume payload `pending_approval` (`ChatViewModel.kt` ~L1837 and ~L2315); the resume `open_requests` entries re-delivered as server requests with `replayed: true` (`RpcChannel.kt` ~L300-315, which is the same-id server request path); after a resume succeeds, `approval.pending` for the active session (`ChatViewModel.kt` ~L2345).
+- Clarify replay: `open_requests` entries with method `clarify` are re-delivered only when `params.session_id` equals the runtime id (`ChatViewModel.kt` `restoreResumeClarifyRequest`). Locked answers in the replayed params are kept as `lockedAnswers` and never resent (`ChatClarifyDelegate.kt` `buildLegacyClarifyBatchResponses`).
+- Mobile sends no `approval.received` for same-id server requests (the answer frame is the acknowledgement).
+
+### Scope notes
+
+- Credential prompts (`ui/chat/ChatCredentialPromptsDelegate.kt`) cover the `sudo`, `secret`, and `vault.*` server requests. They are OUT of scope for Q9 and remain on the notice path.
+- Clarify UI: the wire has no free-text flag. `ChatClarifyDelegate.kt` lets the user type an answer for every unlocked question. The desktop `allow_free_text` is therefore always true for clarify prompts (mobile parity; decided for Q9).
+- Batch clarify (more than one question) is a mobile feature. The Q9 model carries one question per prompt, so a multi-question request keeps the unsupported notice and is reported as a gap (see the card summary).
