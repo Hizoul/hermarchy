@@ -236,6 +236,24 @@ Item {
         // while a turn streams), Shift+Enter is a newline. Only the keys the
         // composer cannot leave to the registry are forwarded here (see
         // Keys.onPressed); everything else bubbles to the shell key sink. ──
+        // Card Q11: the slash-command popup sits right above the composer.
+        SlashPopup {
+            id: slashPopup
+            chat: root.bridge
+            text: composer.text
+            active: composer.activeFocus
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            Layout.topMargin: Theme.spaceXs
+            onCompleted: (text) => {
+                composer.text = text
+                composer.cursorPosition = composer.length
+                composer.forceActiveFocus()
+            }
+            onSubmitRequested: root.submit()
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.spaceSm
@@ -281,6 +299,14 @@ Item {
                     if (chat.promptIds.length > 0
                             && (k === Qt.Key_Tab || k === Qt.Key_Backtab || (event.modifiers & Qt.AltModifier)))
                         forward = true
+                    // Q11: an open slash popup takes its keys from the
+                    // composer (Up/Down select, Tab/Enter complete, Esc
+                    // closes). Shift+Enter stays a newline.
+                    if (slashPopup.open
+                            && (k === Qt.Key_Up || k === Qt.Key_Down || k === Qt.Key_Tab
+                                || k === Qt.Key_Backtab || k === Qt.Key_Escape
+                                || ((k === Qt.Key_Return || k === Qt.Key_Enter) && !shift)))
+                        forward = true
                     // Shift+Tab arrives as Backtab; the registry knows Tab+Shift.
                     if (forward && shell.handleKey(k === Qt.Key_Backtab ? Qt.Key_Tab : k,
                                                    k === Qt.Key_Backtab ? (event.modifiers | Qt.ShiftModifier) : event.modifiers,
@@ -317,6 +343,9 @@ Item {
     Connections {
         target: shell
         function onChatCommandRequested(command) {
+            // Card Q11: the slash popup's keys first (open popup only).
+            if (slashPopup.command(command))
+                return
             switch (command) {
             case "chat.send":
                 if (composer.activeFocus)
@@ -374,6 +403,25 @@ Item {
             root.syncDraft()
             root.reportPrompts()
         }
+    }
+
+    // Card Q11: the registry's slash keys are live only while the popup is
+    // open, so the shell learns the flag here (and drops it on leave).
+    Connections {
+        target: slashPopup
+        function onOpenChanged() {
+            shell.setSlashOpen(slashPopup.open)
+        }
+    }
+    Component.onDestruction: shell.setSlashOpen(false)
+
+    // Card Q11 (screenshot / demo staging): put `text` in the composer with
+    // focus, which opens the slash popup for a command prefix.
+    readonly property bool slashPopupOpen: slashPopup.open
+    function stageComposer(text) {
+        composer.text = text
+        composer.cursorPosition = composer.length
+        composer.forceActiveFocus()
     }
 
     // ── processes panel (E1.3): the chat-attached side list ──

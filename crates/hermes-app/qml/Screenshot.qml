@@ -157,6 +157,10 @@ Window {
     readonly property string overlay: argAfter("--overlay", 1)
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
+    // Card Q11: `--slash <text>` stages a composer prefix (e.g. "/") and
+    // waits for the slash popup to open on it (chat only).
+    readonly property string slashWanted: argAfter("--slash", 1)
+    property bool slashStaged: false
     property int promptStage: 0
 
     // Q10 capture stages: 0 = not sent, 1 = all three fixture prompts pending
@@ -201,6 +205,18 @@ Window {
     property bool taskOpened: false
     property string loadedScreen: ""
 
+    // Card Q11: stage the composer prefix once, then wait for the popup.
+    function pumpSlash() {
+        if (pageLoader.item === null)
+            return false
+        if (!slashStaged) {
+            slashStaged = true
+            pageLoader.item.stageComposer(slashWanted)
+        }
+        lastState = "slash popup open=" + pageLoader.item.slashPopupOpen
+        return pageLoader.item.slashPopupOpen
+    }
+
     property bool captured: false
     property bool chatSent: false
     property real readySince: -1
@@ -229,7 +245,11 @@ Window {
             // Card Q10: `--prompts approval|clarify` leaves exactly that
             // prompt on screen (the other one is answered first, so its
             // record row shows in the transcript).
-            return promptsWanted.length === 0 || pumpPrompts()
+            if (promptsWanted.length > 0 && !pumpPrompts())
+                return false
+            // Card Q11: `--slash /` stages that text in the composer and
+            // waits for the slash popup to open on it.
+            return slashWanted.length === 0 || pumpSlash()
         case "sessions":
             lastState = "sessions refreshSeq=" + sessions.refreshSeq
             return sessions.refreshSeq >= 1

@@ -51,6 +51,8 @@ fn main() {
                 // Card Q10 inline approval / clarify blocks above the composer:
                 "qml/ChatPromptList.qml",
                 "qml/ChatPromptBlock.qml",
+                // Card Q11 slash-command popup above the composer:
+                "qml/SlashPopup.qml",
                 // Card E1.3 processes panel:
                 "qml/ProcessesPanel.qml",
                 // Card E1.2 sessions:

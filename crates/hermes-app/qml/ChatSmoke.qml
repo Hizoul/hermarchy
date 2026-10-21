@@ -62,6 +62,29 @@ ApplicationWindow {
         width: 640
     }
 
+    // Card Q11: the slash popup under test, the one ChatScreen hosts above
+    // its composer. The smoke has no composer, so `slashText` stands in for
+    // the composer text and the completion/submit signals feed it back.
+    property string slashText: ""
+    property bool slashSubmitted: false
+    SlashPopup {
+        id: slashSmoke
+        chat: chat
+        text: root.slashText
+        active: true
+        x: 0
+        y: 400
+        width: 640
+        onCompleted: (text) => root.slashText = text
+        onSubmitRequested: root.slashSubmitted = true
+    }
+    Connections {
+        target: slashSmoke
+        function onOpenChanged() {
+            shell.setSlashOpen(slashSmoke.open)
+        }
+    }
+
     // Card t_517f88be: the real shell sink, routed the way ChatScreen routes
     // chat-scope commands (prompt blocks first, then the transcript). A
     // command neither takes is declined, so handleKey reports it unhandled.
@@ -71,6 +94,8 @@ ApplicationWindow {
     Connections {
         target: shell
         function onChatCommandRequested(command) {
+            if (slashSmoke.command(command))
+                return
             if (!promptList.command(command) && !transcript.command(command))
                 shell.declineKey()
         }
@@ -526,12 +551,76 @@ ApplicationWindow {
                   "Q10b: the batch sends one reply with locked and new answers", opsLog())
             check(chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y") === "",
                   "Q10: no pending prompt, no prompt key")
+            root.step = 130  // the Q11 slash leg
+            return
+        }
+        case 130: {
+            // Q11: typing "/" opens the palette-look popup with the menu:
+            // the four locals plus the gateway's /usage (the fixture catalog).
+            root.slashText = "/"
+            var names = slashNames()
+            check(slashSmoke.open && names.join(" ") === "/help /interrupt /new /stop /usage",
+                  "Q11: typing / opens the popup with the menu", names.join(" "))
+            check(shell.handleKey(Qt.Key_Down, 0, "") === true && slashSmoke.index === 1,
+                  "Q11: Down selects the next row", String(slashSmoke.index))
+            check(shell.handleKey(Qt.Key_Up, 0, "") === true && slashSmoke.index === 0,
+                  "Q11: Up selects the previous row", String(slashSmoke.index))
+            // Type-to-filter: a prefix narrows the list to one row.
+            root.slashText = "/us"
+            check(slashNames().join(" ") === "/usage", "Q11: typing filters the list", slashNames().join(" "))
+            // Tab completes the selected row to "/usage " and closes the popup.
+            check(shell.handleKey(Qt.Key_Tab, 0, "\t") === true && root.slashText === "/usage ",
+                  "Q11: Tab completes the selected command", root.slashText)
+            check(!slashSmoke.open, "Q11: completing closes the popup")
+            // Esc closes the popup for the current text without touching the turn.
+            root.slashText = "/ne"
+            check(slashSmoke.open, "Q11: /ne opens the popup again")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true && !slashSmoke.open,
+                  "Q11: Esc closes the popup")
+            // Enter on an exact name sends it (the popup hands the send over).
+            root.slashText = "/new"
+            check(shell.handleKey(Qt.Key_Return, 0, "\r") === true && root.slashSubmitted,
+                  "Q11: Enter on an exact name sends it")
+            // Unknown commands: a notice, never a prompt row.
+            chat.send("/bogus")
+            root.step = 131
+            return
+        }
+        case 131: {
+            var bogus = findRow(function(kind, text) {
+                return kind === "system" && text === "Unknown command /bogus — type / to see commands"
+            })
+            if (bogus === -1)
+                return
+            check(findRow(function(kind, text) {
+                return kind === "user" && text.indexOf("/bogus") !== -1
+            }) === -1, "Q11: an unknown command is a notice, not a prompt row")
+            chat.send("/help")
+            root.step = 132
+            return
+        }
+        case 132: {
+            var help = findRow(function(kind, text) {
+                return kind === "system" && text.indexOf("Slash commands:") === 0
+            })
+            if (help === -1)
+                return
+            check(chat.rowTexts[help].indexOf("/usage — Show token usage") !== -1,
+                  "Q11: /help lists the commands as a system notice")
             root.finish()
             return
         }
         default:
             return
         }
+    }
+
+    // The names the slash popup currently offers, in row order.
+    function slashNames() {
+        var out = []
+        for (var i = 0; i < slashSmoke.items.length; ++i)
+            out.push(slashSmoke.items[i].name)
+        return out
     }
 
     function finish() {
