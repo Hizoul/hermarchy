@@ -30,8 +30,11 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use hermes_proto::jsonrpc2::EventEnvelope;
-use hermes_proto::methods::{PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, SESSION_USAGE};
+use hermes_proto::methods::{
+    APPROVAL_PENDING, APPROVAL_RESPOND, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, SESSION_USAGE,
+};
 use hermes_proto::params::{
+    ApprovalAnswer, ApprovalPendingParams, ApprovalRespondParams, ClarifyAnswer, ClarifyQuestion,
     DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams, ProcessKillResult, ProcessListParams,
     ProcessListResult, ProcessStopResult, SessionCorrectionParams, SessionCreateParams,
     SessionInterruptParams, SessionResumeParams, SessionUsageParams, SessionUsageResult,
@@ -51,9 +54,9 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc as tio_mpsc;
 
 use crate::chat::{
-    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, SessionEntry,
-    TimedEvent, WriteAction, build_canonical_rows, merge_canonical_rows, now_ms,
-    parse_gateway_event,
+    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, PromptKind,
+    SessionEntry, TimedEvent, WriteAction, approval_prompt, build_canonical_rows, clarify_prompt,
+    clarify_prompt_from_request, merge_canonical_rows, new_row_id, now_ms, parse_gateway_event,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 
@@ -388,6 +391,27 @@ impl ChatEngine {
         }
     }
 
+    /// The public engine handle: answer a pending approval by choice.
+    pub fn answer_approval(&self, prompt_id: &str, choice: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::AnswerApproval {
+            prompt_id: prompt_id.to_owned(),
+            choice: choice.to_owned(),
+        }));
+    }
+
+    /// The public engine handle: answer a pending clarify question.
+    pub fn answer_clarify(&self, prompt_id: &str, text: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::AnswerClarify {
+            prompt_id: prompt_id.to_owned(),
+            text: text.to_owned(),
+        }));
+    }
+
+    /// Fixture mode: emit the canned approval + clarify pair (card Q9).
+    pub fn start_fixture_prompts(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::FixturePrompts));
+    }
+
     /// Drained by the bridge pump on the GUI thread.
     pub fn receiver(&self) -> Arc<Mutex<mpsc::Receiver<ChatSnapshot>>> {
         self.rx.clone()
@@ -639,6 +663,7 @@ impl EngineTask {
             sessions: self.sessions.clone(),
             processes: self.processes.clone(),
             proc_running_count: core::running_process_count(&self.processes),
+            prompts: self.state.prompts.clone(),
             usage: crate::usage::meter(self.state.usage.as_ref(), self.state.usage_unavailable),
         };
         let _ = self.snapshot_tx.send(snapshot);
@@ -692,6 +717,16 @@ impl EngineTask {
             ChatOp::KillProcess { process_id } => self.op_kill_process(process_id).await,
             ChatOp::StopAllProcesses => self.op_stop_all().await,
             ChatOp::UsageFetched { runtime_id, usage } => self.on_usage_fetched(runtime_id, usage),
+            ChatOp::AnswerApproval { prompt_id, choice } => {
+                self.op_answer_approval(prompt_id, choice).await
+            }
+            ChatOp::AnswerClarify { prompt_id, text } => {
+                self.op_answer_clarify(prompt_id, text).await
+            }
+            ChatOp::PromptSettled { prompt_id, error } => {
+                self.on_prompt_settled(prompt_id, error).await
+            }
+            ChatOp::FixturePrompts => self.emit_fixture_prompts().await,
         }
     }
 
@@ -1423,7 +1458,7 @@ impl EngineTask {
             self.fail_error("Session resume failed or timed out.");
             return false;
         };
-        let Ok(decoded) = serde_json::from_value::<wire::ResumedSession>(raw) else {
+        let Ok(decoded) = serde_json::from_value::<wire::ResumedSession>(raw.clone()) else {
             self.fail_error("session.resume decode failed.");
             return false;
         };
@@ -1433,6 +1468,10 @@ impl EngineTask {
             return false;
         }
         self.state.bind_runtime(&runtime, false);
+        // Reconnect replay (card Q9): a parked approval comes back on the
+        // resume payload (`pending_approval`) and from the approval queue.
+        // Parked clarify requests replay as server requests (open_requests).
+        self.replay_pending_prompts(&runtime, &raw).await;
         // Canonical merge + store reload (fixture: memory-only).
         if !self.fixture
             && let Some(store) = self.store.clone()
@@ -1469,17 +1508,279 @@ impl EngineTask {
         true
     }
 
+    // ── approvals + clarify (card Q9) ─────────────────────────────────────
+
+    /// Send a same-id JSON-RPC result to a gateway server request. Fixture
+    /// mode records the body on the fixture wire log and succeeds.
+    fn respond_server_request(&self, id: &str, body: Value) -> bool {
+        if self.fixture {
+            record_fixture_call("server.respond", &json!({"id": id, "result": body}));
+            return true;
+        }
+        self.ws()
+            .is_some_and(|ws| ws.respond_to_server_request(id.to_owned(), body))
+    }
+
+    /// A server-request `approval` or `clarify` becomes a pending prompt. A
+    /// clarify whose only question the server already locked is answered
+    /// straight back (mobile replays locks; there is nothing left to type),
+    /// and a batch or undecodable request keeps the unsupported notice.
+    async fn on_server_request(&mut self, request_id: String, method: String, params: &Value) {
+        let prompt = match method.as_str() {
+            "approval" => approval_prompt(Some(request_id.clone()), params),
+            "clarify" => {
+                let prompt = clarify_prompt_from_request(request_id.clone(), params);
+                if let Some(PromptKind::Clarify(clarify)) = prompt.as_ref().map(|p| &p.kind)
+                    && let Some(locked) = params
+                        .get("answers")
+                        .and_then(Value::as_object)
+                        .and_then(|answers| answers.get(&clarify.qid))
+                        .and_then(Value::as_str)
+                {
+                    let body = ClarifyAnswer::Single(locked.to_owned()).to_result();
+                    self.respond_server_request(&request_id, body);
+                    self.mark_dirty();
+                    return;
+                }
+                prompt
+            }
+            _ => None,
+        };
+        let event = match prompt {
+            Some(prompt) => GatewayEvent::PromptRequested {
+                prompt: Box::new(prompt),
+            },
+            None => GatewayEvent::ServerRequestNotice {
+                id: request_id,
+                method,
+            },
+        };
+        self.apply_gateway_event(None, event).await;
+    }
+
+    /// A transcript-free notice for a prompt failure. The key is unique, so
+    /// repeated failures each show (the per-turn dedupe is for replays).
+    fn prompt_notice(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        let key = format!("prompt-{}", new_row_id());
+        let mut writes = Vec::new();
+        self.state.push_notice(&mut writes, &key, &text);
+        self.run_writes(writes);
+        self.mark_dirty();
+    }
+
+    /// Answer a pending approval. A server-request prompt answers its own
+    /// JSON-RPC id (synchronous; a failed send keeps the prompt). A legacy
+    /// prompt goes through `approval.respond` and settles asynchronously.
+    async fn op_answer_approval(&mut self, prompt_id: String, choice: String) {
+        let Some(prompt) = self.state.prompt(&prompt_id).cloned() else {
+            self.prompt_notice("That approval is no longer pending.");
+            return;
+        };
+        let PromptKind::Approval(approval) = &prompt.kind else {
+            return;
+        };
+        if !approval.choices.iter().any(|offered| offered == &choice) {
+            self.prompt_notice(format!("“{choice}” is not offered for this approval."));
+            return;
+        }
+        if let Some(server_id) = prompt.server_request_id.as_deref() {
+            let body =
+                serde_json::to_value(ApprovalAnswer::choice(&choice)).unwrap_or_else(|_| json!({}));
+            if self.respond_server_request(server_id, body) {
+                self.state.remove_prompt(&prompt_id);
+                self.mark_dirty();
+            } else {
+                self.prompt_notice(
+                    "Could not send the approval answer. It stays open; check the connection and try again.",
+                );
+            }
+            return;
+        }
+        let params = ApprovalRespondParams {
+            session_id: self.state.runtime_id.clone(),
+            choice: Some(choice),
+            all: Some(false),
+            request_id: prompt.request_id.clone(),
+        };
+        if let Ok(params) = serde_json::to_value(params) {
+            self.spawn_prompt_reply(prompt_id, APPROVAL_RESPOND.name, params);
+        }
+    }
+
+    /// Answer a pending clarify question with free text (or a choice's text).
+    async fn op_answer_clarify(&mut self, prompt_id: String, text: String) {
+        let Some(prompt) = self.state.prompt(&prompt_id).cloned() else {
+            self.prompt_notice("That question is no longer pending.");
+            return;
+        };
+        let PromptKind::Clarify(clarify) = &prompt.kind else {
+            return;
+        };
+        let answer = text.trim().to_owned();
+        if answer.is_empty() {
+            self.prompt_notice("Type an answer before sending.");
+            return;
+        }
+        if let Some(server_id) = prompt.server_request_id.as_deref() {
+            let body = ClarifyAnswer::Single(answer.clone()).to_result();
+            if self.respond_server_request(server_id, body) {
+                self.state.remove_prompt(&prompt_id);
+                self.mark_dirty();
+            } else {
+                self.prompt_notice(
+                    "Could not send the answer. It stays open; check the connection and try again.",
+                );
+            }
+            return;
+        }
+        // Legacy clarify (no server request id): clarify.respond, untyped
+        // (LEGACY_RESPOND_METHODS). Field set mirrors mobile respondToClarifyBatch.
+        let mut params = json!({
+            "session_id": self.state.runtime_id,
+            "response": answer,
+            "answer": answer,
+            "question_id": clarify.qid,
+        });
+        if let Some(request_id) = &prompt.request_id {
+            params["clarify_id"] = json!(request_id);
+            params["request_id"] = json!(request_id);
+        }
+        self.spawn_prompt_reply(prompt_id, "clarify.respond", params);
+    }
+
+    /// Legacy prompt reply off the turn loop: the call runs on a cloned WS
+    /// handle and posts `PromptSettled` back through the inbox. Fixture mode
+    /// records the call and settles at once.
+    fn spawn_prompt_reply(&self, prompt_id: String, method: &'static str, params: Value) {
+        let inbox = self.inbox_tx.clone();
+        if self.fixture {
+            record_fixture_call(method, &params);
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                error: None,
+            }));
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                error: Some("not connected to the gateway".to_owned()),
+            }));
+            return;
+        };
+        tokio::spawn(async move {
+            let error = ws
+                .call_with_timeout(method, params, SUBMIT_TIMEOUT)
+                .await
+                .err()
+                .map(|e| e.to_string());
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled { prompt_id, error }));
+        });
+    }
+
+    /// Settle a legacy reply. Success removes the card and, after an
+    /// approval, re-reads the queue for the next parked one (mobile
+    /// `respondToApproval` → `replayPendingApproval`). Failure keeps the card.
+    async fn on_prompt_settled(&mut self, prompt_id: String, error: Option<String>) {
+        match error {
+            None => {
+                let was_approval = matches!(
+                    self.state.prompt(&prompt_id).map(|p| &p.kind),
+                    Some(PromptKind::Approval(_))
+                );
+                self.state.remove_prompt(&prompt_id);
+                self.mark_dirty();
+                let runtime = self.state.runtime_id.clone();
+                if was_approval && !runtime.is_empty() {
+                    self.replay_pending_prompts(&runtime, &Value::Null).await;
+                }
+            }
+            Some(message) => self.prompt_notice(format!(
+                "Could not send the answer ({message}). The prompt stays open."
+            )),
+        }
+    }
+
+    /// Surface what the gateway still holds for a session on (re)attach: the
+    /// resume payload's `pending_approval`, then the approval queue
+    /// (`approval.pending`). Best-effort: a failed read leaves the cards for
+    /// the next resume. Dedupe is the reducer's (same request id = same card).
+    async fn replay_pending_prompts(&mut self, runtime: &str, resume: &Value) {
+        if let Some(pending) = resume.get("pending_approval").filter(|v| v.is_object())
+            && let Some(prompt) = approval_prompt(None, pending)
+        {
+            self.state.upsert_prompt(prompt);
+        }
+        let Some(ws) = self.ws().cloned() else {
+            return;
+        };
+        let params = ApprovalPendingParams {
+            session_id: runtime.to_owned(),
+        };
+        let Ok(result) = ws.call_typed(&APPROVAL_PENDING, params).await else {
+            return;
+        };
+        for item in result.approvals {
+            let Ok(value) = serde_json::to_value(&item) else {
+                continue;
+            };
+            if let Some(prompt) = approval_prompt(None, &value) {
+                self.state.upsert_prompt(prompt);
+            }
+        }
+        self.mark_dirty();
+    }
+
+    /// Fixture mode (card Q9): one approval (server-request shape) and one
+    /// clarify, through the same reducer path as live prompts.
+    async fn emit_fixture_prompts(&mut self) {
+        if !self.fixture {
+            return;
+        }
+        let approval = approval_prompt(
+            Some("fx-approval-1".to_owned()),
+            &json!({
+                "session_id": self.state.runtime_id,
+                "request_id": "fx-approval-req-1",
+                "command": "make install",
+                "description": "Fixture: install build tools",
+                "choices": ["once", "session", "always", "deny"],
+                "allow_permanent": true,
+                "allow_session": true,
+            }),
+        );
+        let clarify = clarify_prompt(
+            Some("fx-clarify-1".to_owned()),
+            Some("fx-clarify-req-1".to_owned()),
+            &[ClarifyQuestion {
+                qid: "q0".to_owned(),
+                question: "Which branch should the fixture use?".to_owned(),
+                choices: Some(vec!["main".to_owned(), "dev".to_owned()]),
+                multi_select: false,
+            }],
+        );
+        for prompt in [approval, clarify].into_iter().flatten() {
+            self.apply_gateway_event(
+                None,
+                GatewayEvent::PromptRequested {
+                    prompt: Box::new(prompt),
+                },
+            )
+            .await;
+        }
+    }
+
     // ── gateway plumbing ──────────────────────────────────────────────────
 
     async fn handle_incoming(&mut self, incoming: WsIncoming) {
         match incoming {
             WsIncoming::Event { envelope, .. } => self.on_envelope(envelope).await,
-            WsIncoming::ServerRequest { id, method, .. } => {
-                let event = GatewayEvent::ServerRequestNotice {
-                    id: id.as_str().to_owned(),
-                    method,
-                };
-                self.apply_gateway_event(None, event).await;
+            WsIncoming::ServerRequest {
+                id, method, params, ..
+            } => {
+                self.on_server_request(id.as_str().to_owned(), method, &params)
+                    .await;
             }
             WsIncoming::RpcError { error, .. } => {
                 self.state.error = format!("rpc error {}: {}", error.code, error.message);
@@ -2852,6 +3153,71 @@ mod tests {
         assert!(fixture_ops_contains(
             r#"process.list {"session_id":"fx-runtime"}"#
         ));
+    }
+
+    /// Card Q9: fixture prompts answer by their own ids and leave the list.
+    #[test]
+    fn fixture_prompts_answer_and_remove_through_the_wire_log() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.start_fixture_prompts();
+        let open = wait_snapshot(&rx, |s| s.prompts.len() == 2, 5_000);
+        assert_eq!(open.prompts[0].id, "fx-approval-1");
+        assert_eq!(open.prompts[1].id, "fx-clarify-1");
+
+        // A choice the approval does not offer is refused; the card stays.
+        engine.answer_approval("fx-approval-1", "bogus");
+        let refused = wait_snapshot(
+            &rx,
+            |s| s.rows.iter().any(|r| r.text.contains("is not offered")),
+            5_000,
+        );
+        assert!(refused.prompts.iter().any(|p| p.id == "fx-approval-1"));
+
+        // An offered choice answers the server request by its own id.
+        engine.answer_approval("fx-approval-1", "once");
+        let after_approval = wait_snapshot(&rx, |s| s.prompts.len() == 1, 5_000);
+        assert_eq!(after_approval.prompts[0].id, "fx-clarify-1");
+        let approval_body =
+            json!({"id": "fx-approval-1", "result": {"choice": "once", "all": false}});
+        assert!(fixture_ops_contains(&format!(
+            "server.respond {approval_body}"
+        )));
+
+        // Free text answers the clarify with the single-question `answer` body.
+        engine.answer_clarify("fx-clarify-1", "  dev  ");
+        wait_snapshot(&rx, |s| s.prompts.is_empty(), 5_000);
+        let clarify_body = json!({"id": "fx-clarify-1", "result": {"answer": "dev"}});
+        assert!(fixture_ops_contains(&format!(
+            "server.respond {clarify_body}"
+        )));
+    }
+
+    #[test]
+    fn fixture_clarify_refuses_an_empty_answer() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.start_fixture_prompts();
+        wait_snapshot(&rx, |s| s.prompts.len() == 2, 5_000);
+        engine.answer_clarify("fx-clarify-1", "   ");
+        let still = wait_snapshot(
+            &rx,
+            |s| s.rows.iter().any(|r| r.text.contains("Type an answer")),
+            5_000,
+        );
+        assert!(still.prompts.iter().any(|p| p.id == "fx-clarify-1"));
+        assert!(
+            !fixture_ops_contains("server.respond"),
+            "nothing sent for an empty answer"
+        );
     }
 
     /// kill → ack → auto re-sync: `process.kill` carries BOTH the session id
