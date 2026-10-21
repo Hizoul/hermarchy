@@ -46,6 +46,15 @@ ApplicationWindow {
         height: 220
     }
 
+    // Card Q10: the inline prompt blocks under test (the list ChatScreen hosts).
+    ChatPromptList {
+        id: promptList
+        chat: chat
+        x: 0
+        y: 230
+        width: 640
+    }
+
     // Clipboard probe: paste() reads what the transcript copied.
     TextEdit {
         id: pasteProbe
@@ -349,6 +358,68 @@ ApplicationWindow {
             transcript.jumpToLatest()
             check(!transcript.jumpVisible && transcript.flick.contentY === transcript.maxY(),
                   "Q5: jump-to-latest returns to the tail and hides the button")
+            root.step = 10
+            chat.startFixturePrompts()
+            return
+        }
+        // Card Q10: the fixture approval + clarify through the inline blocks
+        // and the registry keys (the smoke has no shell: matchChatKey runs the
+        // same dispatch the shell does, scoped by the pending flag).
+        case 10: {
+            if (chat.promptIds.length < 2 || promptList.blockAt(0) === null)
+                return
+            check(chat.promptIds[0] === "fx-approval-1" && chat.promptKinds[0] === "approval",
+                  "Q10: the fixture approval is the first pending prompt", chat.promptIds[0])
+            check(chat.promptLabels[0] === "Allow once\u001fAllow for session\u001fAlways allow\u001fDeny",
+                  "Q10: approval buttons carry the mobile copy")
+            check(chat.promptDetails[0] === "make install" && chat.promptTitles[0] === "Fixture: install build tools",
+                  "Q10: the approval shows its command and description")
+            const approvalBlock = promptList.blockAt(0)
+            check(approvalBlock !== null && approvalBlock.isApproval && approvalBlock.choices.length === 4,
+                  "Q10: the inline approval block renders four choices", (approvalBlock ? approvalBlock.choices.length + " " + approvalBlock.isApproval : "null") + " raw=" + chat.promptChoices[0])
+            check(chat.matchChatKey(Qt.Key_Tab, 0, "") === "chat.prompt_focus",
+                  "Q10: Tab maps to prompt focus while a prompt waits")
+            check(chat.matchChatKey(Qt.Key_2, Qt.AltModifier, "2") === "chat.prompt_choice_2",
+                  "Q10: Alt+2 maps to the 2nd choice")
+            check(chat.matchChatKey(Qt.Key_Return, Qt.ControlModifier, "") === "",
+                  "Q10: Ctrl+Enter never approves")
+            // Alt+Y allows once: the registry command runs on the block.
+            const allowOnce = chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y")
+            check(allowOnce === "chat.prompt_allow_once" && promptList.command(allowOnce),
+                  "Q10: Alt+Y answers the approval", allowOnce)
+            root.step = 11
+            return
+        }
+        case 11: {
+            if (chat.promptIds.length !== 1 || chat.promptIds[0] !== "fx-clarify-1")
+                return
+            check(opsLog().indexOf('server.respond {"id":"fx-approval-1","result":{"all":false,"choice":"once"}}') !== -1,
+                  "Q10: the engine sent the once reply for the approval", opsLog())
+            check(root.findRow(function(kind, text, status) {
+                return kind === "system" && text === "Approved once: make install"
+            }) !== -1, "Q10: the answered approval leaves a record row")
+            check(chat.promptKinds[0] === "clarify" && promptList.blockAt(0).freeText,
+                  "Q10: the clarify block renders with a free-text field")
+            // Alt+Y is not an answer for a clarify with no 'once' choice.
+            check(promptList.command("chat.prompt_allow_once") === false,
+                  "Q10: allow-once does not answer a clarify")
+            // Free text: the field's Enter path trims and submits.
+            const clarifyBlock = promptList.blockAt(0)
+            clarifyBlock.answerField.text = "  dev  "
+            clarifyBlock.submitFreeText()
+            root.step = 12
+            return
+        }
+        case 12: {
+            if (chat.promptIds.length !== 0)
+                return
+            check(opsLog().indexOf('server.respond {"id":"fx-clarify-1","result":{"answer":"dev"}}') !== -1,
+                  "Q10: free text answers the clarify with the trimmed text", opsLog())
+            check(root.findRow(function(kind, text, status) {
+                return kind === "system" && text === "Answered \u201cWhich branch should the fixture use?\u201d: dev"
+            }) !== -1, "Q10: the answered clarify leaves a record row")
+            check(chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y") === "",
+                  "Q10: no pending prompt, no prompt key")
             root.finish()
             return
         }
@@ -369,7 +440,7 @@ ApplicationWindow {
         running: true
         onTriggered: {
             root.failures++  // a timeout is a failed check, never a silent pass
-            root.report.push("FAIL watchdog timeout — the chat smoke never finished (step " + root.step + ")")
+            root.report.push("FAIL watchdog timeout — the chat smoke never finished (step " + root.step + ", ids=" + chat.promptIds.length + ", blocks=" + promptList.blockCount + ", visible=" + promptList.visible + ", kids=" + promptList.children.length + ", k0=" + (promptList.children.length ? String(promptList.children[0].promptId) + "/" + String(promptList.children[0].index) : "-") + ", lay=" + promptList.children.length + ")")
             root.finish()
         }
     }

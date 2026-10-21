@@ -48,6 +48,9 @@ fn main() {
                 // Card Q5 transcript view (shared by ChatScreen + chatsmoke):
                 "qml/ChatTranscript.qml",
                 "qml/ChatRow.qml",
+                // Card Q10 inline approval / clarify blocks above the composer:
+                "qml/ChatPromptList.qml",
+                "qml/ChatPromptBlock.qml",
                 // Card E1.3 processes panel:
                 "qml/ProcessesPanel.qml",
                 // Card E1.2 sessions:

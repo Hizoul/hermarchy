@@ -54,6 +54,13 @@ Item {
         root.restoringDraft = true
         composer.text = chat.draft(root.draftKey)
         root.restoringDraft = false
+        root.reportPrompts()
+    }
+
+    // Q10: the registry's prompt keys are live only while a prompt waits, so
+    // the shell learns the flag from the bridge (it survives page switches).
+    function reportPrompts() {
+        shell.setPromptPending(chat.promptIds.length > 0)
     }
 
     // Composer submission. chat.send() picks steer-vs-submit from the LIVE
@@ -208,6 +215,16 @@ Item {
                       : qsTr("Connect to a dashboard on the Connect screen to start chatting.")
         }
 
+        // ── inline approval / clarify blocks (card Q10), above the composer ──
+        ChatPromptList {
+            id: prompts
+            chat: root.bridge
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            Layout.topMargin: Theme.spaceSm
+        }
+
         // ── composer (Q6): auto-grow field + Send/Stop. Enter sends (steers
         // while a turn streams), Shift+Enter is a newline. Only the keys the
         // composer cannot leave to the registry are forwarded here (see
@@ -251,6 +268,12 @@ Item {
                         // composer (a typed draft keeps them for the caret).
                         forward = composer.text.length === 0
                     }
+                    // Q10: while a prompt waits, Tab (focus into the prompt)
+                    // and every Alt chord (Alt+Y/N, Alt+1..4) reach the
+                    // registry even from the composer.
+                    if (chat.promptIds.length > 0
+                            && (k === Qt.Key_Tab || (event.modifiers & Qt.AltModifier)))
+                        forward = true
                     if (forward && shell.handleKey(k, event.modifiers, event.text))
                         event.accepted = true
                 }
@@ -313,7 +336,10 @@ Item {
                 root.processesOpen = !root.processesOpen
                 break
             default:
-                transcript.command(command)
+                // Q10 prompt commands run on the inline blocks first; any
+                // other chat command is the transcript's.
+                if (!prompts.command(command))
+                    transcript.command(command)
                 break
             }
         }
@@ -324,6 +350,7 @@ Item {
         target: chat
         function onChatChanged() {
             root.syncDraft()
+            root.reportPrompts()
         }
     }
 
