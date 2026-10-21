@@ -142,6 +142,16 @@ pub mod qobject {
             READ,
             NOTIFY = chat_changed
         )]
+        // ── approvals + clarify (card Q9): parallel rows, one per pending
+        // prompt. prompt_kinds is `approval` | `clarify`; prompt_choices is
+        // the offered choices joined by U+001F; prompt_flags holds `p`
+        // (always offered), `s` (smart-denied), `f` (free text) per row.
+        #[qproperty(QStringList, prompt_ids, cxx_name = "promptIds", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, prompt_kinds, cxx_name = "promptKinds", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, prompt_titles, cxx_name = "promptTitles", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, prompt_details, cxx_name = "promptDetails", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, prompt_choices, cxx_name = "promptChoices", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, prompt_flags, cxx_name = "promptFlags", READ, NOTIFY = chat_changed)]
         // ── token meter (E4.6): pre-formatted label/value pairs + the
         // meter-local failure flag. Parallel lists, like the transcript rows.
         #[qproperty(
@@ -256,6 +266,22 @@ pub mod qobject {
         #[cxx_name = "stopAllProcesses"]
         fn stop_all_processes(self: Pin<&mut Self>);
 
+        /// Approvals + clarify (card Q9). `choice` must be one the approval
+        /// offers; a failed send surfaces as a notice and the card stays.
+        #[qinvokable]
+        #[cxx_name = "answerApproval"]
+        fn answer_approval(self: Pin<&mut Self>, prompt_id: &QString, choice: &QString);
+
+        /// Answer a clarify question with free text or one of its choices.
+        #[qinvokable]
+        #[cxx_name = "answerClarify"]
+        fn answer_clarify(self: Pin<&mut Self>, prompt_id: &QString, text: &QString);
+
+        /// --chatsmoke: emit the canned approval + clarify pair.
+        #[qinvokable]
+        #[cxx_name = "startFixturePrompts"]
+        fn start_fixture_prompts(self: Pin<&mut Self>);
+
         /// --chatsmoke/tests only: the fixture wire log — one
         /// `<method> <params json>` line per canned process op; the
         /// offscreen leg's proof of the exact wire shapes. Empty in
@@ -318,6 +344,12 @@ pub struct ChatRust {
     proc_tails: QStringList,
     proc_scoped: QStringList,
     proc_running_count: i32,
+    prompt_ids: QStringList,
+    prompt_kinds: QStringList,
+    prompt_titles: QStringList,
+    prompt_details: QStringList,
+    prompt_choices: QStringList,
+    prompt_flags: QStringList,
     usage_labels: QStringList,
     usage_values: QStringList,
     usage_unavailable: bool,
@@ -382,6 +414,12 @@ impl Default for ChatRust {
             proc_tails: QStringList::default(),
             proc_scoped: QStringList::default(),
             proc_running_count: 0,
+            prompt_ids: QStringList::default(),
+            prompt_kinds: QStringList::default(),
+            prompt_titles: QStringList::default(),
+            prompt_details: QStringList::default(),
+            prompt_choices: QStringList::default(),
+            prompt_flags: QStringList::default(),
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
@@ -469,6 +507,16 @@ impl qobject::Chat {
             }));
             rust.proc_running_count =
                 i32::try_from(snapshot.proc_running_count).unwrap_or(i32::MAX);
+            // Approvals + clarify (card Q9): one parallel row per prompt.
+            let prompts = &snapshot.prompts;
+            rust.prompt_ids = qsl(prompts.iter().map(|p| p.id.clone()));
+            rust.prompt_kinds = qsl(prompts
+                .iter()
+                .map(|p| prompt_kind_label(&p.kind).to_owned()));
+            rust.prompt_titles = qsl(prompts.iter().map(|p| prompt_title(&p.kind)));
+            rust.prompt_details = qsl(prompts.iter().map(|p| prompt_detail(&p.kind)));
+            rust.prompt_choices = qsl(prompts.iter().map(|p| prompt_choices(&p.kind)));
+            rust.prompt_flags = qsl(prompts.iter().map(|p| prompt_flags(&p.kind)));
             // Token meter (E4.6): rows are empty until the first successful
             // session.usage; the failure flag never touches the transcript.
             rust.usage_labels = qsl(snapshot.usage.rows.iter().map(|(label, _)| label.clone()));
@@ -578,6 +626,26 @@ impl qobject::Chat {
         self.as_mut().chat_changed();
     }
 
+    // ── approvals + clarify (card Q9) ──────────────────────────────────────
+
+    pub fn answer_approval(self: Pin<&mut Self>, prompt_id: &QString, choice: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .answer_approval(&prompt_id.to_string(), &choice.to_string());
+    }
+
+    pub fn answer_clarify(self: Pin<&mut Self>, prompt_id: &QString, text: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .answer_clarify(&prompt_id.to_string(), &text.to_string());
+    }
+
+    pub fn start_fixture_prompts(self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.start_fixture_prompts();
+    }
+
     pub fn fixture_ops(mut self: Pin<&mut Self>) -> QString {
         let ops = crate::chat_engine::FIXTURE_OPS
             .lock()
@@ -645,6 +713,59 @@ impl ChatRust {
         self.recall_back = None;
         self.composer_recalled = false;
     }
+}
+
+fn prompt_kind_label(kind: &crate::chat::PromptKind) -> &'static str {
+    match kind {
+        crate::chat::PromptKind::Approval(_) => "approval",
+        crate::chat::PromptKind::Clarify(_) => "clarify",
+    }
+}
+
+/// Approval description, or the clarify question.
+fn prompt_title(kind: &crate::chat::PromptKind) -> String {
+    match kind {
+        crate::chat::PromptKind::Approval(a) => a.description.clone(),
+        crate::chat::PromptKind::Clarify(c) => c.question.clone(),
+    }
+}
+
+/// Approval command (empty for clarify).
+fn prompt_detail(kind: &crate::chat::PromptKind) -> String {
+    match kind {
+        crate::chat::PromptKind::Approval(a) => a.command.clone(),
+        crate::chat::PromptKind::Clarify(_) => String::new(),
+    }
+}
+
+/// Offered choices, joined by U+001F (choice text may hold spaces or commas).
+fn prompt_choices(kind: &crate::chat::PromptKind) -> String {
+    let choices: &[String] = match kind {
+        crate::chat::PromptKind::Approval(a) => &a.choices,
+        crate::chat::PromptKind::Clarify(c) => &c.choices,
+    };
+    choices.join("\u{1f}")
+}
+
+/// `p` always offered, `s` smart-denied (approval); `f` free text (clarify).
+fn prompt_flags(kind: &crate::chat::PromptKind) -> String {
+    let mut flags = String::new();
+    match kind {
+        crate::chat::PromptKind::Approval(a) => {
+            if a.allow_permanent {
+                flags.push('p');
+            }
+            if a.smart_denied {
+                flags.push('s');
+            }
+        }
+        crate::chat::PromptKind::Clarify(c) => {
+            if c.allow_free_text {
+                flags.push('f');
+            }
+        }
+    }
+    flags
 }
 
 fn qsl(items: impl IntoIterator<Item = String>) -> QStringList {
