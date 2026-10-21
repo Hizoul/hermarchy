@@ -50,6 +50,7 @@ mod shell;
 mod shortcuts;
 mod skills;
 mod skills_bridge;
+mod slash;
 mod switcher;
 mod theme;
 mod toolsets;
