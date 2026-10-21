@@ -5359,3 +5359,87 @@ Traced mobile sources (`../mobile/`, read-only); contract = `crates/hermes-proto
 - Replay keeps the user's unsent drafts for questions the server did not lock (`merge_prompt_kind`).
 - multi_select encoding (traced in mobile): `ClarifyBubble.kt` keeps `selectedChoicesByQid` as a Set built with `selectedSet + choice` / `selectedSet - choice`, so the order is PICK order (insertion order). `ChatClarifyDelegate.kt` and `ClarifyBubble.kt` join it as `(selectedList + custom).joinToString(", ")`, with the trimmed typed text LAST. Desktop: `chat_prompts::draft_answer` does the same (picks in pick order, then trimmed text, joined with ", "). A single-select question holds one choice; picking it again clears it.
 - Display only (not on the wire): mobile's batch summary numbers the answers "1. …", "2. …" and marks empty ones "(Skipped)". Desktop's transcript record uses the Q10 clarify record format.
+
+## Slash commands (QoL Q11 — trace + as-built, 2026-10-21)
+
+Trace source: `../mobile` (read-only). Paths are relative to
+`app/src/main/java/com/m57/hermescontrol/` unless noted.
+
+### Mobile trace
+
+- Parser: `ui/chat/SlashCommandDispatcher.kt` splits `/name args` (first
+  token, lowercased). Client-side results: `/stop` Stop, `/interrupt`
+  Interrupt, `/new` NewSession, `/fork` `/branch` SessionBranch, `/model`
+  ModelSwitch, `/reasoning` ReasoningSwitch, `/update` Update, `/queue` `/q`
+  QueuePrompt, `/resume` `/history` OpenHistory, `/btw` SideQuestion, `/undo`
+  Undo, `/compress` `/compact` Compress. Every other name is `RpcDispatch`.
+- Handling: `ui/chat/ChatViewModel.kt` `handleSlashCommand` (~L4199). The
+  blocklist check comes first and answers "X is not supported on mobile"
+  without any RPC; then `when (result)` (~L4259).
+- Blocklist: `data/ws/CommandModels.kt` `CommandBlocklist.UNSUPPORTED` (31
+  names: /clear /redraw /save /prompt /snapshot /handoff /journey /config
+  /statusbar /timestamps /verbose /skin /indicator /busy /tools /toolsets
+  /skills /pet /hatch /cron /reload /browser /plugins /billing /platforms
+  /copy /paste /image /quit /logs /mouse). Hidden from the menu and refused
+  at dispatch.
+- Gateway path: `ChatViewModel.kt` `dispatchViaRpc` (~L4614).
+  `slash.exec` with `{session_id, command}` where `command` is the typed line
+  WITHOUT its leading slash (`data/ws/contract/ChatCommands.kt`
+  `SlashExecParams`). On any exception it falls back to `command.dispatch`
+  with `{name (no slash), arg, session_id}` (`CommandDispatchParams`). Output
+  and `warning` are shown as a local assistant message.
+- Own RPCs (not `slash.exec`): `/fork` `/branch` → `session.branch_whole`
+  (fallback `session.branch`); `/model` and `/reasoning` → `config.set`
+  (`ChatModelSwitchDelegate.kt`, `ChatViewModel.handleReasoningSlashCommand`);
+  `/compress` → `session.compress`; `/queue` → `prompt.submit` with
+  `queued=true`; `/btw` → `prompt.btw`; `/undo` → `command.dispatch` `undo`
+  plus a composer prefill; `/update` → REST `POST /api/hermes/update`.
+- Catalog: `commands.catalog` (`data/ws/WsMethods.kt:83`,
+  `data/ws/contract/RpcMethod.kt:494`). Params `CommandsCatalogParams`
+  `{session_id?, profile?}`. Result `CommandCatalog` (`data/ws/CommandModels.kt`):
+  `pairs` = `[[name, description], ...]`, `sub` = subcommands per name,
+  `canon`, `categories`. Schema: `crates/hermes-proto/tests/fixtures/openrpc.json`
+  `CommandsCatalogResult` (~L8391).
+- Menu: `ui/chat/components/ChatComposer.kt` (~L258-300). Shown while the
+  text starts with `/` and has no space. Names = catalog pairs plus the
+  hard-coded `/btw /queue /fork /model /new /stop`, minus the blocklist, then
+  ranked by local use (`ChatInputPolicy.sortSlashSuggestions`,
+  `data/local/SlashUsageStore.kt`). The hard-coded list is the static
+  fallback when no catalog has arrived.
+
+### Desktop as built
+
+- `crates/hermes-app/src/slash.rs` is the pure module: `route`, `menu`,
+  `suggest` (prefix matches before inside matches), `parse_catalog`
+  (reads `sub` as the args hint, `<a|b>`), `help_text`, the notice texts and
+  `exec_output`. The mirrored lists are `UNSUPPORTED` and `DEFERRED`.
+- Local (no gateway call): `/new` (unbinds the chat, the next prompt creates
+  the session), `/stop` (interrupt + `process.stop`), `/interrupt`, `/help`
+  (system notice listing the menu).
+- Gateway: `slash.exec` `{session_id, command}`; on error
+  `command.dispatch` `{name, arg, session_id}`; 45 s timeout (mobile's slash
+  worker limit). Output becomes a system notice; `warning` is prefixed.
+  Structured `type` directives from `slash.exec` are shown as their output
+  text only (mobile's `handleDispatchResult` is not ported).
+- Deferred (typed → notice "X is not available in the desktop app yet", no
+  call): `/model /reasoning /fork /branch /queue /q /btw /undo /compress
+  /compact /update /resume /history`. Each needs the RPC or flow listed above.
+- Unknown `/x` (not local, not in the catalog) → notice
+  "Unknown command /x — type / to see commands". A slash line is never sent
+  as a prompt.
+- Catalog: `commands.catalog` `{}` is fetched on every `Connected` status
+  (`chat_engine.rs` `handle_status` → `fetch_catalog`), cached per connection,
+  cleared on activate. Until it answers, the menu holds the local commands
+  only. The fixture gateway serves `/usage` only.
+- Popup: rows come from the Rust `slash::suggest` through
+  `Chat.slashSuggest(text)` (JSON `[{name,args,desc}]`). QML: `qml/SlashPopup.qml`,
+  placed above the composer in `ChatScreen.qml`. Keys are registry rows in
+  scope `SlashPopup` (open popup only, chat screen): `chat.slash_next` Down,
+  `chat.slash_prev` Up, `chat.slash_accept` Tab/Enter, `chat.slash_close` Esc.
+  The shell flag comes from `setSlashOpen`. Enter on a partial name completes
+  to `/name `; Enter on an exact name sends it.
+- Palette: the four popup keys are listed on the chat screen (`listed_actions`
+  counts the scope as open there).
+- Not ported (mobile parity gaps): usage-ranked menu order, the Bot Chat
+  special case for `/new`, and the local echo of the typed command as a user
+  bubble (desktop shows only the result notice).
