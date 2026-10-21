@@ -34,5 +34,6 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 | Q8 | notifications when a turn finishes in the background | |
 | Q9 | approvals + clarify: trace + engine | |
 | Q10 | approvals + clarify: inline UI | |
+| Q10b | clarify: multi-question + multi-select (owner: "one of my most used features") | added 2026-10-21 |
 | Q11 | slash commands | |
 | Q12 | integration pass: full smoke + screenshots + docs | |
