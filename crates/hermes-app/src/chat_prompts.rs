@@ -279,6 +279,19 @@ impl EngineState {
             (PromptKind::Approval(_), _) => true,
         });
     }
+
+    /// `approval.cancelled` (card Q10): the gateway dropped these approval
+    /// requests. Only approvals whose request id is listed go; clarify
+    /// prompts and unlisted approvals stay.
+    pub fn cancel_approvals(&mut self, request_ids: &[String]) {
+        self.prompts.retain(|p| match &p.kind {
+            PromptKind::Approval(_) => p
+                .request_id
+                .as_deref()
+                .is_none_or(|rid| !request_ids.iter().any(|id| id == rid)),
+            PromptKind::Clarify(_) => true,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -510,6 +523,33 @@ mod prompt_tests {
         feed(&mut state, expire);
         let ids: Vec<&str> = state.prompts.iter().map(|p| p.id.as_str()).collect();
         assert_eq!(ids, ["req-2", "cl-B"]);
+    }
+
+    #[test]
+    fn approval_cancelled_removes_only_the_listed_approvals() {
+        let mut state = state_with_runtime();
+        state.upsert_prompt(legacy_approval("req-1"));
+        state.upsert_prompt(legacy_approval("req-2"));
+        let questions = vec![ClarifyQuestion {
+            qid: "q0".into(),
+            question: "Ok?".into(),
+            choices: None,
+            multi_select: false,
+        }];
+        state.upsert_prompt(clarify_prompt(None, Some("cl-A".into()), &questions).unwrap());
+        let cancelled = parse_gateway_event(&envelope(
+            "approval.cancelled",
+            json!({"session_id": "rt", "cancelled_count": 1, "request_ids": ["req-1", ""]}),
+        ))
+        .expect("approval.cancelled parses");
+        assert!(matches!(
+            cancelled,
+            GatewayEvent::ApprovalCancelled { ref request_ids }
+                if request_ids == &["req-1".to_owned()]
+        ));
+        feed(&mut state, cancelled);
+        let ids: Vec<&str> = state.prompts.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["req-2", "cl-A"], "only the listed approval leaves");
     }
 
     #[test]

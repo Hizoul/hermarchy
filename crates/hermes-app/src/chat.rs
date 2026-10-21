@@ -328,6 +328,12 @@ pub enum GatewayEvent {
     ClarifyExpired {
         request_id: Option<String>,
     },
+    /// `approval.cancelled` (x-notifications): the gateway dropped these
+    /// approval requests (`request_ids`). Card Q10: mobile does not parse it;
+    /// desktop follows the contract so a cancelled card leaves the transcript.
+    ApprovalCancelled {
+        request_ids: Vec<String>,
+    },
 }
 
 /// A (replayed or live) event with its seq — the watermark input of
@@ -430,6 +436,17 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
         "clarify.expire" => Some(GatewayEvent::ClarifyExpired {
             request_id: payload_str(payload, "request_id")
                 .or_else(|| payload_str(payload, "clarify_id")),
+        }),
+        "approval.cancelled" => Some(GatewayEvent::ApprovalCancelled {
+            request_ids: payload
+                .and_then(|p| p.get("request_ids"))
+                .and_then(Value::as_array)
+                .map(|ids| {
+                    ids.iter()
+                        .filter_map(|id| id.as_str().filter(|s| !s.is_empty()).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default(),
         }),
         "request.cancel" => Some(GatewayEvent::RequestCancelled {
             server_request_id: payload_str(payload, "id")?,
@@ -1201,6 +1218,9 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
         }
         GatewayEvent::ClarifyExpired { request_id } => {
             state.expire_clarify(request_id.as_deref());
+        }
+        GatewayEvent::ApprovalCancelled { request_ids } => {
+            state.cancel_approvals(request_ids);
         }
         // Non-transcript (E4.6): the meter merges the push; no row, no write.
         GatewayEvent::SessionUsage { usage } => state.apply_usage(usage.as_ref().clone()),
