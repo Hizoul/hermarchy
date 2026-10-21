@@ -52,6 +52,8 @@ pub enum Notice {
         session_key: String,
         command: String,
     },
+    /// Card Q10b: a batch clarify (`count` questions) waits for answers.
+    ClarifyNeeded { session_key: String, count: usize },
 }
 
 impl Notice {
@@ -64,6 +66,7 @@ impl Notice {
             }
             Notice::KanbanBlocked { board, .. } => format!("kanban:{board}"),
             Notice::ApprovalNeeded { session_key, .. } => format!("approval:{session_key}"),
+            Notice::ClarifyNeeded { session_key, .. } => format!("clarify:{session_key}"),
         }
     }
 }
@@ -165,6 +168,10 @@ pub fn decide(
         },
         // Q10: the summary is the fixed copy the owner asked for; the body
         // is the command itself (not markdown: whitespace collapsed, cut).
+        Notice::ClarifyNeeded { count, .. } => Message {
+            summary: format!("Hermes has {count} questions"),
+            body: "Answer them in the chat.".to_owned(),
+        },
         Notice::ApprovalNeeded { command, .. } => Message {
             summary: "Hermes needs approval".to_owned(),
             body: truncate_chars(

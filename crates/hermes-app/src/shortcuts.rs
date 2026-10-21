@@ -85,6 +85,16 @@ pub enum ActionId {
     PromptAllowOnce,
     PromptDeny,
     PromptFocus,
+    /// Card Q10b batch clarify: Alt+5..9 (Alt+1..4 above), Shift+Tab back a
+    /// section, Ctrl+Enter submit all, Esc leave the answer box.
+    PromptChoice5,
+    PromptChoice6,
+    PromptChoice7,
+    PromptChoice8,
+    PromptChoice9,
+    PromptFocusPrev,
+    PromptSubmit,
+    PromptEscape,
     /// Q6 session switcher (Ctrl+K): open it and drive the popup.
     OpenSwitcher,
     SwitcherMoveUp,
@@ -310,7 +320,16 @@ const KEYS_ALT_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), ALT)];
 const KEYS_ALT_Y: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Y'), ALT)];
 const KEYS_ALT_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), ALT)];
 const KEYS_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, 0)];
+const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
 const SCOPE_CHAT_PROMPT: [Scope; 1] = [Scope::ChatPrompt];
+const KEYS_ALT_5: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'5'), ALT)];
+const KEYS_ALT_6: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'6'), ALT)];
+const KEYS_ALT_7: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'7'), ALT)];
+const KEYS_ALT_8: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'8'), ALT)];
+const KEYS_ALT_9: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'9'), ALT)];
+const KEYS_SHIFT_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, qt::MOD_SHIFT)];
+const KEYS_CTRL_RETURN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
+
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 // Q6 chat shortcuts. Ctrl+N is global; the rest are chat-scoped.
 const KEYS_CTRL_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), CTRL)];
@@ -356,7 +375,7 @@ const KEYS_COMMIT: [KeyCombo; 2] = [
     KeyCombo::key(qt::KEY_RETURN, 0),
     KeyCombo::key(qt::KEY_ENTER, 0),
 ];
-const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
+
 // Q3 kanban keyboard. Plain letters are TEXT combos (key code OR printable
 // text, Ctrl/Alt/Meta absent): they only reach this table when no text field
 // has focus, because a focused TextEdit/TextField accepts printable keys
@@ -415,7 +434,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 76] = [
+pub static REGISTRY: [ShortcutAction; 84] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -1005,6 +1024,73 @@ pub static REGISTRY: [ShortcutAction; 76] = [
         keys: &KEYS_TAB,
         scopes: &SCOPE_CHAT_PROMPT,
     },
+    // Card Q10b batch clarify keys (same scope). Alt+1..9 answer the focused
+    // question; Shift+Tab steps back a section; Ctrl+Enter submits when every
+    // question is answered; Esc leaves a section field for the block.
+    ShortcutAction {
+        id: "chat.prompt_choice_5",
+        action_id: ActionId::PromptChoice5,
+        label: "Prompt: choose the 5th option",
+        sequence: "Alt+5",
+        keys: &KEYS_ALT_5,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_6",
+        action_id: ActionId::PromptChoice6,
+        label: "Prompt: choose the 6th option",
+        sequence: "Alt+6",
+        keys: &KEYS_ALT_6,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_7",
+        action_id: ActionId::PromptChoice7,
+        label: "Prompt: choose the 7th option",
+        sequence: "Alt+7",
+        keys: &KEYS_ALT_7,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_8",
+        action_id: ActionId::PromptChoice8,
+        label: "Prompt: choose the 8th option",
+        sequence: "Alt+8",
+        keys: &KEYS_ALT_8,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_9",
+        action_id: ActionId::PromptChoice9,
+        label: "Prompt: choose the 9th option",
+        sequence: "Alt+9",
+        keys: &KEYS_ALT_9,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_focus_prev",
+        action_id: ActionId::PromptFocusPrev,
+        label: "Prompt: previous question",
+        sequence: "Shift+Tab",
+        keys: &KEYS_SHIFT_TAB,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_submit",
+        action_id: ActionId::PromptSubmit,
+        label: "Prompt: submit all answers",
+        sequence: "Ctrl+Enter",
+        keys: &KEYS_CTRL_RETURN,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_escape",
+        action_id: ActionId::PromptEscape,
+        label: "Prompt: leave the answer box",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
     // Q6 session switcher keys (Switcher scope: the popup is open).
     ShortcutAction {
         id: "switcher.move_up",
@@ -1072,6 +1158,14 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::PromptAllowOnce => "chat.prompt_allow_once",
         ActionId::PromptDeny => "chat.prompt_deny",
         ActionId::PromptFocus => "chat.prompt_focus",
+        ActionId::PromptChoice5 => "chat.prompt_choice_5",
+        ActionId::PromptChoice6 => "chat.prompt_choice_6",
+        ActionId::PromptChoice7 => "chat.prompt_choice_7",
+        ActionId::PromptChoice8 => "chat.prompt_choice_8",
+        ActionId::PromptChoice9 => "chat.prompt_choice_9",
+        ActionId::PromptFocusPrev => "chat.prompt_focus_prev",
+        ActionId::PromptSubmit => "chat.prompt_submit",
+        ActionId::PromptEscape => "chat.prompt_escape",
         _ => return None,
     })
 }
@@ -1385,8 +1479,12 @@ mod tests {
             id(ctx_prompt("chat", true), &alt_n),
             Some("chat.prompt_deny")
         );
+        // Ctrl+Enter submits a batch (Q10b); it is never an approve key.
         let ctrl_enter = ev(qt::KEY_RETURN, qt::MOD_CTRL, "");
-        assert_eq!(id(ctx_prompt("chat", true), &ctrl_enter), None);
+        assert_eq!(
+            id(ctx_prompt("chat", true), &ctrl_enter),
+            Some("chat.prompt_submit")
+        );
         assert_eq!(
             chat_command_name(ActionId::PromptAllowOnce),
             Some("chat.prompt_allow_once")

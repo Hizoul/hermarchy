@@ -156,6 +156,9 @@ pub mod qobject {
         // and the smart-denied hint (empty when none).
         #[qproperty(QStringList, prompt_labels, cxx_name = "promptLabels", READ, NOTIFY = chat_changed)]
         #[qproperty(QStringList, prompt_hints, cxx_name = "promptHints", READ, NOTIFY = chat_changed)]
+        // Card Q10b: per batch-clarify row, the JSON the block lays out
+        // (progress + one object per question; empty for other rows).
+        #[qproperty(QStringList, prompt_questions, cxx_name = "promptQuestions", READ, NOTIFY = chat_changed)]
         // ── token meter (E4.6): pre-formatted label/value pairs + the
         // meter-local failure flag. Parallel lists, like the transcript rows.
         #[qproperty(
@@ -281,6 +284,38 @@ pub mod qobject {
         #[cxx_name = "answerClarify"]
         fn answer_clarify(self: Pin<&mut Self>, prompt_id: &QString, text: &QString);
 
+        /// Card Q10b batch clarify: pick or unpick a choice of one question
+        /// (single-select holds one, multi-select toggles).
+        #[qinvokable]
+        #[cxx_name = "toggleClarifyChoice"]
+        fn toggle_clarify_choice(
+            self: Pin<&mut Self>,
+            prompt_id: &QString,
+            qid: &QString,
+            choice: &QString,
+        );
+
+        /// Card Q10b batch clarify: the typed draft of one question.
+        #[qinvokable]
+        #[cxx_name = "setClarifyText"]
+        fn set_clarify_text(
+            self: Pin<&mut Self>,
+            prompt_id: &QString,
+            qid: &QString,
+            text: &QString,
+        );
+
+        /// Card Q10b: submit every answer as one reply (refused while any
+        /// open question is unanswered).
+        #[qinvokable]
+        #[cxx_name = "submitClarify"]
+        fn submit_clarify(self: Pin<&mut Self>, prompt_id: &QString);
+
+        /// Card Q10b: dismiss the clarify (the empty answer, no reply text).
+        #[qinvokable]
+        #[cxx_name = "dismissClarify"]
+        fn dismiss_clarify(self: Pin<&mut Self>, prompt_id: &QString);
+
         /// --chatsmoke: emit the canned approval + clarify pair.
         #[qinvokable]
         #[cxx_name = "startFixturePrompts"]
@@ -362,6 +397,7 @@ pub struct ChatRust {
     prompt_flags: QStringList,
     prompt_labels: QStringList,
     prompt_hints: QStringList,
+    prompt_questions: QStringList,
     usage_labels: QStringList,
     usage_values: QStringList,
     usage_unavailable: bool,
@@ -434,6 +470,7 @@ impl Default for ChatRust {
             prompt_flags: QStringList::default(),
             prompt_labels: QStringList::default(),
             prompt_hints: QStringList::default(),
+            prompt_questions: QStringList::default(),
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
@@ -533,6 +570,9 @@ impl qobject::Chat {
             rust.prompt_flags = qsl(prompts.iter().map(|p| prompt_flags(&p.kind)));
             rust.prompt_labels = qsl(prompts.iter().map(|p| prompt_labels(&p.kind)));
             rust.prompt_hints = qsl(prompts.iter().map(|p| prompt_hint(&p.kind)));
+            rust.prompt_questions = qsl(prompts
+                .iter()
+                .map(|p| crate::chat_prompts::batch_questions_json(&p.kind)));
             // Token meter (E4.6): rows are empty until the first successful
             // session.usage; the failure flag never touches the transcript.
             rust.usage_labels = qsl(snapshot.usage.rows.iter().map(|(label, _)| label.clone()));
@@ -681,6 +721,46 @@ impl qobject::Chat {
             .answer_clarify(&prompt_id.to_string(), &text.to_string());
     }
 
+    pub fn toggle_clarify_choice(
+        self: Pin<&mut Self>,
+        prompt_id: &QString,
+        qid: &QString,
+        choice: &QString,
+    ) {
+        self.as_ref().rust().engine.toggle_clarify_choice(
+            &prompt_id.to_string(),
+            &qid.to_string(),
+            &choice.to_string(),
+        );
+    }
+
+    pub fn set_clarify_text(
+        self: Pin<&mut Self>,
+        prompt_id: &QString,
+        qid: &QString,
+        text: &QString,
+    ) {
+        self.as_ref().rust().engine.set_clarify_text(
+            &prompt_id.to_string(),
+            &qid.to_string(),
+            &text.to_string(),
+        );
+    }
+
+    pub fn submit_clarify(self: Pin<&mut Self>, prompt_id: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .submit_clarify(&prompt_id.to_string());
+    }
+
+    pub fn dismiss_clarify(self: Pin<&mut Self>, prompt_id: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .dismiss_clarify(&prompt_id.to_string());
+    }
+
     pub fn start_fixture_prompts(self: Pin<&mut Self>) {
         self.as_ref().rust().engine.start_fixture_prompts();
     }
@@ -765,7 +845,10 @@ fn prompt_kind_label(kind: &crate::chat_prompts::PromptKind) -> &'static str {
 fn prompt_title(kind: &crate::chat_prompts::PromptKind) -> String {
     match kind {
         crate::chat_prompts::PromptKind::Approval(a) => a.description.clone(),
-        crate::chat_prompts::PromptKind::Clarify(c) => c.question.clone(),
+        crate::chat_prompts::PromptKind::Clarify(c) if c.batch => {
+            format!("Hermes has {} questions", c.questions.len())
+        }
+        crate::chat_prompts::PromptKind::Clarify(c) => c.questions[0].question.clone(),
     }
 }
 
@@ -785,7 +868,9 @@ fn prompt_choices(kind: &crate::chat_prompts::PromptKind) -> String {
 fn choices_of(kind: &crate::chat_prompts::PromptKind) -> &[String] {
     match kind {
         crate::chat_prompts::PromptKind::Approval(a) => &a.choices,
-        crate::chat_prompts::PromptKind::Clarify(c) => &c.choices,
+        // A batch's choices live in its question objects, not the row.
+        crate::chat_prompts::PromptKind::Clarify(c) if c.batch => &[],
+        crate::chat_prompts::PromptKind::Clarify(c) => &c.questions[0].choices,
     }
 }
 
@@ -825,7 +910,7 @@ fn prompt_flags(kind: &crate::chat_prompts::PromptKind) -> String {
             }
         }
         crate::chat_prompts::PromptKind::Clarify(c) => {
-            if c.allow_free_text {
+            if !c.batch && c.questions[0].allow_free_text {
                 flags.push('f');
             }
         }

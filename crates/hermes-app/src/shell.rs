@@ -597,7 +597,15 @@ impl ShellRust {
             | ActionId::PromptChoice4
             | ActionId::PromptAllowOnce
             | ActionId::PromptDeny
-            | ActionId::PromptFocus => {
+            | ActionId::PromptFocus
+            | ActionId::PromptChoice5
+            | ActionId::PromptChoice6
+            | ActionId::PromptChoice7
+            | ActionId::PromptChoice8
+            | ActionId::PromptChoice9
+            | ActionId::PromptFocusPrev
+            | ActionId::PromptSubmit
+            | ActionId::PromptEscape => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)

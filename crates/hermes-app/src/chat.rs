@@ -421,12 +421,12 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
             let request_id = payload_str(Some(payload), "clarify_id")
                 .or_else(|| payload_str(Some(payload), "request_id"));
             let questions = clarify_questions_from_push(payload);
-            match clarify_prompt(None, request_id.clone(), &questions) {
+            match clarify_prompt(None, request_id.clone(), &questions, None) {
                 Some(prompt) => Some(GatewayEvent::PromptRequested {
                     prompt: Box::new(prompt),
                 }),
-                // Batch (or empty) clarify: not answerable on desktop yet —
-                // the once-per-id notice keeps the wait visible.
+                // No questions at all: nothing to answer; the once-per-id
+                // notice keeps the wait visible.
                 None => Some(GatewayEvent::ServerRequestNotice {
                     id: request_id.unwrap_or_else(|| "clarify".to_owned()),
                     method: "clarify".to_owned(),
@@ -652,6 +652,26 @@ pub enum ChatOp {
     AnswerClarify {
         prompt_id: String,
         text: String,
+    },
+    /// Batch clarify (card Q10b): pick or unpick one choice of one question.
+    ClarifyToggle {
+        prompt_id: String,
+        qid: String,
+        choice: String,
+    },
+    /// Batch clarify (card Q10b): replace one question's typed draft.
+    ClarifyText {
+        prompt_id: String,
+        qid: String,
+        text: String,
+    },
+    /// Batch clarify (card Q10b): submit every answer as one reply.
+    ClarifySubmit {
+        prompt_id: String,
+    },
+    /// Clarify dismiss (card Q10b): reply with the empty answer.
+    ClarifyDismiss {
+        prompt_id: String,
     },
     /// Result of a legacy (no server request id) prompt reply, posted back by
     /// the spawned RPC task. `error` = None means the gateway accepted it.

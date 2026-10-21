@@ -45,16 +45,127 @@ pub struct ApprovalPrompt {
     pub smart_denied: bool,
 }
 
-/// One clarify question awaiting an answer.
+/// A clarify request awaiting answers (mobile `ClarifyUi`). One question is
+/// the single shape (`{answer}` reply, Q9); more than one is a batch
+/// (`{answers: {qid: text}}` reply, card Q10b).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClarifyPrompt {
+    pub questions: Vec<ClarifyItem>,
+    /// True for a multi-question request.
+    pub batch: bool,
+}
+
+/// One question of a clarify request (mobile `ClarifyQuestionUi`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClarifyItem {
     /// The question's qid (the legacy `clarify.respond` `question_id`).
     pub qid: String,
     pub question: String,
     pub choices: Vec<String>,
+    /// Several choices may be picked (toggles) instead of one (radio-like).
+    pub multi_select: bool,
     /// Always true: the wire carries no free-text flag and mobile lets the
     /// user type an answer for every unlocked question (protocol-notes).
     pub allow_free_text: bool,
+    /// Set by a server replay: a locked answer is read-only.
+    pub lock: ClarifyLock,
+    /// The user's unsent answer to this question (engine-owned draft).
+    pub draft: ClarifyDraft,
+}
+
+/// Whether the server already settled a question (replay `answers`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum ClarifyLock {
+    #[default]
+    Open,
+    /// Locked with an answer (`answers.qid` is a string).
+    Answered(String),
+    /// Locked as skipped (`answers.qid` is null): never re-sent.
+    Skipped,
+}
+
+/// The unsent answer for one question: picked choices plus typed text.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ClarifyDraft {
+    pub selected: Vec<String>,
+    pub text: String,
+}
+
+impl ClarifyPrompt {
+    /// Questions the user still has to answer (not locked).
+    pub fn open_count(&self) -> usize {
+        self.questions
+            .iter()
+            .filter(|q| q.lock == ClarifyLock::Open)
+            .count()
+    }
+
+    /// Questions settled by a lock or a draft answer ("2 of 3 answered").
+    pub fn answered_count(&self) -> usize {
+        self.questions
+            .iter()
+            .filter(|q| q.lock != ClarifyLock::Open || draft_answer(q).is_some())
+            .count()
+    }
+
+    /// Every open question has a draft answer: the batch may be submitted.
+    pub fn is_complete(&self) -> bool {
+        self.questions
+            .iter()
+            .all(|q| q.lock != ClarifyLock::Open || draft_answer(q).is_some())
+    }
+
+    /// The `answers` map of the batch reply: locked answers plus the new
+    /// draft answers. Skipped questions are left out.
+    pub fn reply_answers(&self) -> std::collections::BTreeMap<String, String> {
+        self.questions
+            .iter()
+            .filter_map(|q| match &q.lock {
+                ClarifyLock::Answered(text) => Some((q.qid.clone(), text.clone())),
+                ClarifyLock::Skipped => None,
+                ClarifyLock::Open => draft_answer(q).map(|text| (q.qid.clone(), text)),
+            })
+            .collect()
+    }
+
+    /// The question with this qid, if any.
+    pub fn item_mut(&mut self, qid: &str) -> Option<&mut ClarifyItem> {
+        self.questions.iter_mut().find(|q| q.qid == qid)
+    }
+}
+
+/// The answer text a draft produces (mobile `ClarifyBubble` /
+/// `ChatClarifyDelegate`): the picked choices in PICK order, then the typed
+/// text, joined with ", ". None when nothing is picked or typed.
+pub fn draft_answer(item: &ClarifyItem) -> Option<String> {
+    let mut parts: Vec<String> = item.draft.selected.clone();
+    let typed = item.draft.text.trim();
+    if !typed.is_empty() {
+        parts.push(typed.to_owned());
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// Pick or unpick a choice in a draft. A multi-select question toggles the
+/// choice; a single-select question holds at most one (picking the held
+/// choice again clears it). False when the question does not offer it.
+pub fn toggle_choice(item: &mut ClarifyItem, choice: &str) -> bool {
+    if !item.choices.iter().any(|offered| offered == choice) {
+        return false;
+    }
+    let picked = item.draft.selected.iter().any(|c| c == choice);
+    if item.multi_select {
+        if picked {
+            item.draft.selected.retain(|c| c != choice);
+        } else {
+            item.draft.selected.push(choice.to_owned());
+        }
+    } else if picked {
+        item.draft.selected.clear();
+    } else {
+        item.draft.selected = vec![choice.to_owned()];
+    }
+    true
 }
 
 /// What [`EngineState::upsert_prompt`] did with an incoming prompt.
@@ -178,26 +289,47 @@ pub fn approval_prompt(
     })
 }
 
-/// Build a clarify prompt. Only ONE question is answerable here: batch
-/// clarify keeps the unsupported notice (protocol-notes § Scope notes).
+/// Build a clarify prompt from its questions. `locks` is the replay's
+/// `answers` map (a null value = skipped). A single question ignores a skip
+/// lock: it has no batch to submit around it, so it stays answerable.
+/// None when there are no questions.
 pub fn clarify_prompt(
     server_request_id: Option<String>,
     request_id: Option<String>,
     questions: &[ClarifyQuestion],
+    locks: Option<&std::collections::BTreeMap<String, Option<String>>>,
 ) -> Option<PendingPrompt> {
-    let [question] = questions else {
+    if questions.is_empty() {
         return None;
-    };
+    }
+    let batch = questions.len() > 1;
+    let items = questions
+        .iter()
+        .map(|question| {
+            let lock = match locks.and_then(|l| l.get(&question.qid)) {
+                Some(Some(text)) => ClarifyLock::Answered(text.clone()),
+                Some(None) if batch => ClarifyLock::Skipped,
+                _ => ClarifyLock::Open,
+            };
+            ClarifyItem {
+                qid: question.qid.clone(),
+                question: question.question.clone(),
+                choices: question.choices.clone().unwrap_or_default(),
+                multi_select: question.multi_select,
+                allow_free_text: true,
+                lock,
+                draft: ClarifyDraft::default(),
+            }
+        })
+        .collect();
     let id = prompt_local_id(server_request_id.as_deref(), request_id.as_deref());
     Some(PendingPrompt {
         id,
         server_request_id,
         request_id,
         kind: PromptKind::Clarify(ClarifyPrompt {
-            qid: question.qid.clone(),
-            question: question.question.clone(),
-            choices: question.choices.clone().unwrap_or_default(),
-            allow_free_text: true,
+            questions: items,
+            batch,
         }),
     })
 }
@@ -250,7 +382,12 @@ pub fn clarify_prompt_from_request(
     let params: ClarifyRequestParams = serde_json::from_value(payload.clone()).ok()?;
     let request_id = payload_str(Some(payload), "clarify_id")
         .or_else(|| payload_str(Some(payload), "request_id"));
-    clarify_prompt(Some(server_request_id), request_id, &params.questions)
+    clarify_prompt(
+        Some(server_request_id),
+        request_id,
+        &params.questions,
+        params.answers.as_ref(),
+    )
 }
 
 fn merge_prompt_kind(old: &PromptKind, mut incoming: PromptKind) -> PromptKind {
@@ -260,7 +397,29 @@ fn merge_prompt_kind(old: &PromptKind, mut incoming: PromptKind) -> PromptKind {
     {
         new.command = old.command.clone();
     }
+    // A replay keeps the user's unsent drafts; the server's locks win.
+    if let (PromptKind::Clarify(old), PromptKind::Clarify(new)) = (old, &mut incoming) {
+        for item in &mut new.questions {
+            if item.lock != ClarifyLock::Open {
+                continue;
+            }
+            if let Some(prev) = old.questions.iter().find(|q| q.qid == item.qid) {
+                item.draft = prev.draft.clone();
+            }
+        }
+    }
     incoming
+}
+
+impl PendingPrompt {
+    /// The clarify payload (test helper; panics on an approval).
+    #[cfg(test)]
+    pub fn kind_clarify_mut(&mut self) -> &mut ClarifyPrompt {
+        match &mut self.kind {
+            PromptKind::Clarify(clarify) => clarify,
+            PromptKind::Approval(_) => panic!("clarify kind expected"),
+        }
+    }
 }
 
 impl EngineState {
@@ -341,6 +500,47 @@ impl EngineState {
             PromptKind::Clarify(_) => true,
         });
     }
+}
+
+/// The batch clarify payload the QML block reads (card Q10b): progress plus
+/// one object per question. Empty for approvals and the single-question
+/// shape, which keep the parallel rows of Q9/Q10.
+pub fn batch_questions_json(kind: &PromptKind) -> String {
+    let PromptKind::Clarify(clarify) = kind else {
+        return String::new();
+    };
+    if !clarify.batch {
+        return String::new();
+    }
+    let questions: Vec<Value> = clarify
+        .questions
+        .iter()
+        .map(|q| {
+            let (lock, locked) = match &q.lock {
+                ClarifyLock::Open => ("open", String::new()),
+                ClarifyLock::Answered(text) => ("answered", text.clone()),
+                ClarifyLock::Skipped => ("skipped", String::new()),
+            };
+            serde_json::json!({
+                "qid": q.qid,
+                "question": q.question,
+                "choices": q.choices,
+                "multiSelect": q.multi_select,
+                "lock": lock,
+                "locked": locked,
+                "selected": q.draft.selected,
+                "text": q.draft.text,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "total": clarify.questions.len(),
+        "answered": clarify.answered_count(),
+        "open": clarify.open_count(),
+        "complete": clarify.is_complete(),
+        "questions": questions,
+    })
+    .to_string()
 }
 
 #[cfg(test)]
@@ -498,17 +698,19 @@ mod prompt_tests {
             choices: Some(vec!["main".into(), "dev".into()]),
             multi_select: false,
         }];
-        let first = clarify_prompt(Some("srv-3".into()), Some("cl-1".into()), &questions).unwrap();
-        let again = clarify_prompt(None, Some("cl-1".into()), &questions).unwrap();
+        let first =
+            clarify_prompt(Some("srv-3".into()), Some("cl-1".into()), &questions, None).unwrap();
+        let again = clarify_prompt(None, Some("cl-1".into()), &questions, None).unwrap();
         assert_eq!(state.upsert_prompt(first), PromptOutcome::Added);
         assert_eq!(state.upsert_prompt(again), PromptOutcome::Duplicate);
         assert_eq!(state.prompts.len(), 1);
         let PromptKind::Clarify(clarify) = &state.prompts[0].kind else {
             panic!("clarify kind expected");
         };
-        assert_eq!(clarify.qid, "q0");
-        assert_eq!(clarify.choices, ["main", "dev"]);
-        assert!(clarify.allow_free_text);
+        assert!(!clarify.batch, "one question is the single shape");
+        assert_eq!(clarify.questions[0].qid, "q0");
+        assert_eq!(clarify.questions[0].choices, ["main", "dev"]);
+        assert!(clarify.questions[0].allow_free_text);
     }
 
     #[test]
@@ -527,21 +729,26 @@ mod prompt_tests {
         let PromptKind::Clarify(clarify) = &state.prompts[1].kind else {
             panic!("clarify kind expected");
         };
-        assert_eq!(clarify.qid, "q9");
+        assert_eq!(clarify.questions[0].qid, "q9");
         assert_eq!(state.prompts[1].request_id.as_deref(), Some("cl-5"));
     }
 
     #[test]
-    fn batch_clarify_keeps_the_notice_path() {
+    fn batch_clarify_becomes_a_batch_prompt() {
         let payload = json!({"questions": [
             {"qid": "q0", "question": "A?"},
-            {"qid": "q1", "question": "B?"}
+            {"qid": "q1", "question": "B?", "multi_select": true, "choices": ["x", "y"]}
         ]});
         let event = parse_gateway_event(&envelope("clarify.request", payload)).expect("parses");
-        assert!(
-            matches!(event, GatewayEvent::ServerRequestNotice { ref method, .. } if method == "clarify"),
-            "a multi-question clarify is not answerable yet: {event:?}"
-        );
+        let GatewayEvent::PromptRequested { prompt } = event else {
+            panic!("a batch clarify is answerable: {event:?}");
+        };
+        let PromptKind::Clarify(clarify) = &prompt.kind else {
+            panic!("clarify kind expected");
+        };
+        assert!(clarify.batch);
+        assert_eq!(clarify.questions.len(), 2);
+        assert!(clarify.questions[1].multi_select);
     }
 
     #[test]
@@ -564,8 +771,8 @@ mod prompt_tests {
             choices: None,
             multi_select: false,
         }];
-        state.upsert_prompt(clarify_prompt(None, Some("cl-A".into()), &questions).unwrap());
-        state.upsert_prompt(clarify_prompt(None, Some("cl-B".into()), &questions).unwrap());
+        state.upsert_prompt(clarify_prompt(None, Some("cl-A".into()), &questions, None).unwrap());
+        state.upsert_prompt(clarify_prompt(None, Some("cl-B".into()), &questions, None).unwrap());
         let expire =
             parse_gateway_event(&envelope("clarify.expire", json!({"request_id": "cl-A"})))
                 .expect("clarify.expire parses");
@@ -585,7 +792,7 @@ mod prompt_tests {
             choices: None,
             multi_select: false,
         }];
-        state.upsert_prompt(clarify_prompt(None, Some("cl-A".into()), &questions).unwrap());
+        state.upsert_prompt(clarify_prompt(None, Some("cl-A".into()), &questions, None).unwrap());
         let cancelled = parse_gateway_event(&envelope(
             "approval.cancelled",
             json!({"session_id": "rt", "cancelled_count": 1, "request_ids": ["req-1", ""]}),
@@ -638,5 +845,178 @@ mod prompt_tests {
         let snapshot_copy = state.prompts.clone();
         assert_eq!(snapshot_copy, state.prompts);
         assert!(matches!(snapshot_copy[0].kind, PromptKind::Approval(_)));
+    }
+}
+
+#[cfg(test)]
+mod clarify_batch_tests {
+    use std::collections::BTreeMap;
+
+    use hermes_proto::params::ClarifyQuestion;
+
+    use super::*;
+
+    fn question(qid: &str, choices: Option<&[&str]>, multi: bool) -> ClarifyQuestion {
+        ClarifyQuestion {
+            qid: qid.into(),
+            question: format!("{qid}?"),
+            choices: choices.map(|c| c.iter().map(|s| (*s).to_owned()).collect()),
+            multi_select: multi,
+        }
+    }
+
+    fn three_questions(locks: Option<&BTreeMap<String, Option<String>>>) -> ClarifyPrompt {
+        let questions = [
+            question("q0", Some(&["main", "dev"]), false),
+            question("q1", Some(&["lint", "test", "docs"]), true),
+            question("q2", None, false),
+        ];
+        match clarify_prompt(Some("srv".into()), Some("cl".into()), &questions, locks)
+            .expect("three questions build")
+            .kind
+        {
+            PromptKind::Clarify(clarify) => clarify,
+            other => panic!("clarify kind expected: {other:?}"),
+        }
+    }
+
+    fn item<'a>(prompt: &'a ClarifyPrompt, qid: &str) -> &'a ClarifyItem {
+        prompt.questions.iter().find(|q| q.qid == qid).expect("qid")
+    }
+
+    #[test]
+    fn multi_select_joins_picks_in_pick_order_then_text() {
+        let mut prompt = three_questions(None);
+        let q1 = prompt.item_mut("q1").unwrap();
+        assert!(toggle_choice(q1, "docs"));
+        assert!(toggle_choice(q1, "lint"));
+        assert_eq!(
+            draft_answer(q1).as_deref(),
+            Some("docs, lint"),
+            "pick order"
+        );
+        assert!(toggle_choice(q1, "docs"), "a second press unpicks");
+        assert_eq!(draft_answer(q1).as_deref(), Some("lint"));
+        q1.draft.text = "  and fmt  ".into();
+        assert_eq!(draft_answer(q1).as_deref(), Some("lint, and fmt"));
+        assert!(!toggle_choice(q1, "nope"), "an unoffered choice is refused");
+    }
+
+    #[test]
+    fn single_select_holds_one_choice_and_clears_on_repeat() {
+        let mut prompt = three_questions(None);
+        let q0 = prompt.item_mut("q0").unwrap();
+        toggle_choice(q0, "main");
+        toggle_choice(q0, "dev");
+        assert_eq!(q0.draft.selected, ["dev"], "picking replaces the choice");
+        toggle_choice(q0, "dev");
+        assert_eq!(draft_answer(q0), None, "picking the held choice clears it");
+    }
+
+    #[test]
+    fn incomplete_batch_cannot_submit() {
+        let mut prompt = three_questions(None);
+        assert!(!prompt.is_complete());
+        assert_eq!(prompt.open_count(), 3);
+        toggle_choice(prompt.item_mut("q0").unwrap(), "main");
+        prompt.item_mut("q1").unwrap().draft.text = "   ".into();
+        assert!(!prompt.is_complete(), "blank text is no answer");
+        assert_eq!(prompt.answered_count(), 1);
+        prompt.item_mut("q2").unwrap().draft.text = "ship it".into();
+        assert!(!prompt.is_complete(), "q1 still open");
+        toggle_choice(prompt.item_mut("q1").unwrap(), "test");
+        assert!(prompt.is_complete());
+        assert_eq!(prompt.answered_count(), 3);
+    }
+
+    #[test]
+    fn batch_reply_carries_locks_and_new_answers() {
+        let mut locks = BTreeMap::new();
+        locks.insert("q0".to_owned(), Some("dev".to_owned()));
+        let mut prompt = three_questions(Some(&locks));
+        assert_eq!(
+            item(&prompt, "q0").lock,
+            ClarifyLock::Answered("dev".into())
+        );
+        assert_eq!(prompt.open_count(), 2);
+        toggle_choice(prompt.item_mut("q1").unwrap(), "lint");
+        prompt.item_mut("q2").unwrap().draft.text = "fix: x".into();
+        assert!(prompt.is_complete());
+        let answers = prompt.reply_answers();
+        assert_eq!(answers.len(), 3);
+        assert_eq!(answers["q0"], "dev");
+        assert_eq!(answers["q1"], "lint");
+        assert_eq!(answers["q2"], "fix: x");
+    }
+
+    #[test]
+    fn replay_locks_are_read_only_and_skips_never_reach_the_reply() {
+        let mut locks = BTreeMap::new();
+        locks.insert("q0".to_owned(), None);
+        locks.insert("q1".to_owned(), Some("test".to_owned()));
+        let mut prompt = three_questions(Some(&locks));
+        assert_eq!(item(&prompt, "q0").lock, ClarifyLock::Skipped);
+        assert_eq!(
+            item(&prompt, "q1").lock,
+            ClarifyLock::Answered("test".into())
+        );
+        prompt.item_mut("q2").unwrap().draft.text = "go".into();
+        assert!(prompt.is_complete());
+        let answers = prompt.reply_answers();
+        assert!(!answers.contains_key("q0"), "skipped stays out");
+        assert_eq!(answers["q1"], "test", "the lock is the answer");
+    }
+
+    #[test]
+    fn replay_keeps_the_users_unsent_drafts() {
+        let mut state = crate::chat::EngineState {
+            stored_id: "stored".into(),
+            runtime_id: "rt".into(),
+            ..crate::chat::EngineState::default()
+        };
+        let questions = [question("q0", None, false), question("q1", None, false)];
+        state.upsert_prompt(
+            clarify_prompt(Some("srv".into()), Some("cl".into()), &questions, None).unwrap(),
+        );
+        state.prompts[0]
+            .kind_clarify_mut()
+            .item_mut("q1")
+            .unwrap()
+            .draft
+            .text = "half typed".into();
+        let mut locks = BTreeMap::new();
+        locks.insert("q0".to_owned(), Some("yes".to_owned()));
+        let replay = clarify_prompt(
+            Some("srv".into()),
+            Some("cl".into()),
+            &questions,
+            Some(&locks),
+        )
+        .unwrap();
+        assert_eq!(state.upsert_prompt(replay), PromptOutcome::Upgraded);
+        let clarify = state.prompts[0].kind_clarify_mut();
+        assert_eq!(clarify.item_mut("q1").unwrap().draft.text, "half typed");
+        assert_eq!(
+            clarify.item_mut("q0").unwrap().lock,
+            ClarifyLock::Answered("yes".into())
+        );
+    }
+
+    #[test]
+    fn single_question_ignores_a_skip_lock() {
+        let mut locks = BTreeMap::new();
+        locks.insert("q0".to_owned(), None);
+        let prompt = clarify_prompt(
+            None,
+            Some("cl".into()),
+            &[question("q0", None, false)],
+            Some(&locks),
+        )
+        .unwrap();
+        let PromptKind::Clarify(clarify) = prompt.kind else {
+            panic!("clarify kind expected");
+        };
+        assert!(!clarify.batch);
+        assert_eq!(clarify.questions[0].lock, ClarifyLock::Open);
     }
 }

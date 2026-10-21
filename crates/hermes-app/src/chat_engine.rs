@@ -59,8 +59,8 @@ use crate::chat::{
     parse_gateway_event,
 };
 use crate::chat_prompts::{
-    PromptKind, approval_prompt, approval_record, clarify_prompt, clarify_prompt_from_request,
-    clarify_record,
+    ClarifyLock, PendingPrompt, PromptKind, approval_prompt, approval_record, clarify_prompt,
+    clarify_prompt_from_request, clarify_record, toggle_choice,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 
@@ -411,6 +411,38 @@ impl ChatEngine {
         }));
     }
 
+    /// Batch clarify (card Q10b): pick or unpick one choice of one question.
+    pub fn toggle_clarify_choice(&self, prompt_id: &str, qid: &str, choice: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ClarifyToggle {
+            prompt_id: prompt_id.to_owned(),
+            qid: qid.to_owned(),
+            choice: choice.to_owned(),
+        }));
+    }
+
+    /// Batch clarify (card Q10b): replace one question's typed draft.
+    pub fn set_clarify_text(&self, prompt_id: &str, qid: &str, text: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ClarifyText {
+            prompt_id: prompt_id.to_owned(),
+            qid: qid.to_owned(),
+            text: text.to_owned(),
+        }));
+    }
+
+    /// Batch clarify (card Q10b): submit every answer as one reply.
+    pub fn submit_clarify(&self, prompt_id: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ClarifySubmit {
+            prompt_id: prompt_id.to_owned(),
+        }));
+    }
+
+    /// Clarify dismiss (card Q10b): the empty answer, no reply text.
+    pub fn dismiss_clarify(&self, prompt_id: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ClarifyDismiss {
+            prompt_id: prompt_id.to_owned(),
+        }));
+    }
+
     /// Fixture mode: emit the canned approval + clarify pair (card Q9).
     pub fn start_fixture_prompts(&self) {
         let _ = self.ops.send(Inbox::Op(ChatOp::FixturePrompts));
@@ -732,6 +764,18 @@ impl EngineTask {
                 record,
                 error,
             } => self.on_prompt_settled(prompt_id, record, error).await,
+            ChatOp::ClarifyToggle {
+                prompt_id,
+                qid,
+                choice,
+            } => self.op_clarify_toggle(&prompt_id, &qid, &choice),
+            ChatOp::ClarifyText {
+                prompt_id,
+                qid,
+                text,
+            } => self.op_clarify_text(&prompt_id, &qid, &text),
+            ChatOp::ClarifySubmit { prompt_id } => self.op_clarify_submit(prompt_id).await,
+            ChatOp::ClarifyDismiss { prompt_id } => self.op_clarify_dismiss(prompt_id).await,
             ChatOp::FixturePrompts => self.emit_fixture_prompts().await,
         }
     }
@@ -1537,13 +1581,20 @@ impl EngineTask {
             "clarify" => {
                 let prompt = clarify_prompt_from_request(request_id.clone(), params);
                 if let Some(PromptKind::Clarify(clarify)) = prompt.as_ref().map(|p| &p.kind)
-                    && let Some(locked) = params
-                        .get("answers")
-                        .and_then(Value::as_object)
-                        .and_then(|answers| answers.get(&clarify.qid))
-                        .and_then(Value::as_str)
+                    && clarify
+                        .questions
+                        .iter()
+                        .all(|q| matches!(q.lock, ClarifyLock::Answered(_)))
                 {
-                    let body = ClarifyAnswer::Single(locked.to_owned()).to_result();
+                    // Every question is already locked (replay): nothing is
+                    // left to type, so the locks are sent straight back.
+                    let mut answers = clarify.reply_answers();
+                    let body = if clarify.batch {
+                        ClarifyAnswer::Batch(answers).to_result()
+                    } else {
+                        let text = answers.pop_first().map(|(_, text)| text);
+                        ClarifyAnswer::Single(text.unwrap_or_default()).to_result()
+                    };
                     self.respond_server_request(&request_id, body);
                     self.mark_dirty();
                     return;
@@ -1617,6 +1668,7 @@ impl EngineTask {
     }
 
     /// Answer a pending clarify question with free text (or a choice's text).
+    /// Single-question shape only (Q9); a batch answers through submit.
     async fn op_answer_clarify(&mut self, prompt_id: String, text: String) {
         let Some(prompt) = self.state.prompt(&prompt_id).cloned() else {
             self.prompt_notice("That question is no longer pending.");
@@ -1625,6 +1677,11 @@ impl EngineTask {
         let PromptKind::Clarify(clarify) = &prompt.kind else {
             return;
         };
+        if clarify.batch {
+            self.prompt_notice("Answer each question, then press Submit all.");
+            return;
+        }
+        let question = clarify.questions[0].question.clone();
         let answer = text.trim().to_owned();
         if answer.is_empty() {
             self.prompt_notice("Type an answer before sending.");
@@ -1634,7 +1691,7 @@ impl EngineTask {
             let body = ClarifyAnswer::Single(answer.clone()).to_result();
             if self.respond_server_request(server_id, body) {
                 self.state.remove_prompt(&prompt_id);
-                self.prompt_notice(clarify_record(&clarify.question, &answer));
+                self.prompt_notice(clarify_record(&question, &answer));
                 self.mark_dirty();
             } else {
                 self.prompt_notice(
@@ -1645,37 +1702,181 @@ impl EngineTask {
         }
         // Legacy clarify (no server request id): clarify.respond, untyped
         // (LEGACY_RESPOND_METHODS). Field set mirrors mobile respondToClarifyBatch.
+        let params = self.legacy_clarify_params(&prompt, &clarify.questions[0].qid, &answer);
+        self.spawn_prompt_replies(
+            prompt_id,
+            vec![("clarify.respond", params)],
+            clarify_record(&question, &answer),
+        );
+    }
+
+    /// Batch clarify (card Q10b): pick or unpick one choice of one question.
+    /// Locked questions and single-question prompts are left alone.
+    fn op_clarify_toggle(&mut self, prompt_id: &str, qid: &str, choice: &str) {
+        let changed = match self.state.prompts.iter_mut().find(|p| p.id == prompt_id) {
+            Some(prompt) => match &mut prompt.kind {
+                PromptKind::Clarify(clarify) if clarify.batch => match clarify.item_mut(qid) {
+                    Some(item) if item.lock == ClarifyLock::Open => toggle_choice(item, choice),
+                    _ => false,
+                },
+                _ => false,
+            },
+            None => false,
+        };
+        if changed {
+            self.mark_dirty();
+        }
+    }
+
+    /// Batch clarify (card Q10b): replace one question's typed text draft.
+    fn op_clarify_text(&mut self, prompt_id: &str, qid: &str, text: &str) {
+        let changed = match self.state.prompts.iter_mut().find(|p| p.id == prompt_id) {
+            Some(prompt) => match &mut prompt.kind {
+                PromptKind::Clarify(clarify) if clarify.batch => match clarify.item_mut(qid) {
+                    Some(item) if item.lock == ClarifyLock::Open => {
+                        item.draft.text = text.to_owned();
+                        true
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            None => false,
+        };
+        if changed {
+            self.mark_dirty();
+        }
+    }
+
+    /// Batch clarify (card Q10b): send one reply with the locked answers and
+    /// the new draft answers. Refused until every open question has one.
+    async fn op_clarify_submit(&mut self, prompt_id: String) {
+        let Some(prompt) = self.state.prompt(&prompt_id).cloned() else {
+            self.prompt_notice("That question is no longer pending.");
+            return;
+        };
+        let PromptKind::Clarify(clarify) = &prompt.kind else {
+            return;
+        };
+        if !clarify.batch {
+            self.prompt_notice("Answer the question with its own answer box.");
+            return;
+        }
+        if !clarify.is_complete() {
+            self.prompt_notice("Answer every question before submitting.");
+            return;
+        }
+        let answers = clarify.reply_answers();
+        let records: Vec<String> = clarify
+            .questions
+            .iter()
+            .filter_map(|q| answers.get(&q.qid).map(|a| clarify_record(&q.question, a)))
+            .collect();
+        match prompt.server_request_id.as_deref() {
+            Some(server_id) => {
+                let body = ClarifyAnswer::Batch(answers).to_result();
+                if self.respond_server_request(server_id, body) {
+                    self.state.remove_prompt(&prompt_id);
+                    for record in records {
+                        self.prompt_notice(record);
+                    }
+                    self.mark_dirty();
+                } else {
+                    self.prompt_notice(
+                        "Could not send the answers. They stay open; check the connection and try again.",
+                    );
+                }
+            }
+            None => {
+                // Legacy batch: one clarify.respond per open question, as
+                // mobile respondToClarifyBatch does.
+                let mut calls = Vec::new();
+                for q in clarify
+                    .questions
+                    .iter()
+                    .filter(|q| q.lock == ClarifyLock::Open)
+                {
+                    if let Some(answer) = answers.get(&q.qid) {
+                        let params = self.legacy_clarify_params(&prompt, &q.qid, answer);
+                        calls.push(("clarify.respond", params));
+                    }
+                }
+                self.spawn_prompt_replies(prompt_id, calls, records.join("\n"));
+            }
+        }
+    }
+
+    /// Batch clarify (card Q10b) or single: dismiss with the empty body
+    /// (`{}`), mobile `dismissClarify`. A legacy request gets an empty
+    /// `clarify.respond` per question instead.
+    async fn op_clarify_dismiss(&mut self, prompt_id: String) {
+        let Some(prompt) = self.state.prompt(&prompt_id).cloned() else {
+            self.prompt_notice("That question is no longer pending.");
+            return;
+        };
+        let PromptKind::Clarify(clarify) = &prompt.kind else {
+            return;
+        };
+        const DISMISSED: &str = "Clarify dismissed — no answer sent.";
+        match prompt.server_request_id.as_deref() {
+            Some(server_id) => {
+                if self.respond_server_request(server_id, ClarifyAnswer::Dismiss.to_result()) {
+                    self.state.remove_prompt(&prompt_id);
+                    self.prompt_notice(DISMISSED);
+                    self.mark_dirty();
+                } else {
+                    self.prompt_notice(
+                        "Could not send the dismissal. It stays open; check the connection and try again.",
+                    );
+                }
+            }
+            None => {
+                let calls = clarify
+                    .questions
+                    .iter()
+                    .map(|q| {
+                        (
+                            "clarify.respond",
+                            self.legacy_clarify_params(&prompt, &q.qid, ""),
+                        )
+                    })
+                    .collect();
+                self.spawn_prompt_replies(prompt_id, calls, DISMISSED.to_owned());
+            }
+        }
+    }
+
+    /// The legacy `clarify.respond` params for one question (mobile
+    /// `respondToClarifyBatch` field set; the clarify id rides when known).
+    fn legacy_clarify_params(&self, prompt: &PendingPrompt, qid: &str, answer: &str) -> Value {
         let mut params = json!({
             "session_id": self.state.runtime_id,
             "response": answer,
             "answer": answer,
-            "question_id": clarify.qid,
+            "question_id": qid,
         });
         if let Some(request_id) = &prompt.request_id {
             params["clarify_id"] = json!(request_id);
             params["request_id"] = json!(request_id);
         }
-        self.spawn_prompt_reply(
-            prompt_id,
-            "clarify.respond",
-            params,
-            clarify_record(&clarify.question, &answer),
-        );
+        params
     }
 
-    /// Legacy prompt reply off the turn loop: the call runs on a cloned WS
-    /// handle and posts `PromptSettled` back through the inbox. Fixture mode
-    /// records the call and settles at once.
-    fn spawn_prompt_reply(
+    /// Legacy prompt replies off the turn loop: one call per entry, in order,
+    /// on a cloned WS handle; the first failure stops the rest and is
+    /// reported. Posts `PromptSettled` back through the inbox. Fixture mode
+    /// records the calls and settles at once.
+    fn spawn_prompt_replies(
         &self,
         prompt_id: String,
-        method: &'static str,
-        params: Value,
+        calls: Vec<(&'static str, Value)>,
         record: String,
     ) {
         let inbox = self.inbox_tx.clone();
         if self.fixture {
-            record_fixture_call(method, &params);
+            for (method, params) in &calls {
+                record_fixture_call(method, params);
+            }
             let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
                 prompt_id,
                 record,
@@ -1692,17 +1893,30 @@ impl EngineTask {
             return;
         };
         tokio::spawn(async move {
-            let error = ws
-                .call_with_timeout(method, params, SUBMIT_TIMEOUT)
-                .await
-                .err()
-                .map(|e| e.to_string());
+            let mut error = None;
+            for (method, params) in calls {
+                if let Err(e) = ws.call_with_timeout(method, params, SUBMIT_TIMEOUT).await {
+                    error = Some(e.to_string());
+                    break;
+                }
+            }
             let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
                 prompt_id,
                 record,
                 error,
             }));
         });
+    }
+
+    /// Legacy single prompt reply (approvals and single clarify).
+    fn spawn_prompt_reply(
+        &self,
+        prompt_id: String,
+        method: &'static str,
+        params: Value,
+        record: String,
+    ) {
+        self.spawn_prompt_replies(prompt_id, vec![(method, params)], record);
     }
 
     /// Settle a legacy reply. Success removes the card and, after an
@@ -1793,8 +2007,42 @@ impl EngineTask {
                 choices: Some(vec!["main".to_owned(), "dev".to_owned()]),
                 multi_select: false,
             }],
+            None,
         );
-        for prompt in [approval, clarify].into_iter().flatten() {
+        let batch = clarify_prompt(
+            Some("fx-batch-1".to_owned()),
+            Some("fx-batch-req-1".to_owned()),
+            &[
+                ClarifyQuestion {
+                    qid: "q0".to_owned(),
+                    question: "Which base branch should the fixture use?".to_owned(),
+                    choices: Some(vec!["main".to_owned(), "dev".to_owned()]),
+                    multi_select: false,
+                },
+                ClarifyQuestion {
+                    qid: "q1".to_owned(),
+                    question: "Which checks should run?".to_owned(),
+                    choices: Some(vec![
+                        "lint".to_owned(),
+                        "test".to_owned(),
+                        "docs".to_owned(),
+                    ]),
+                    multi_select: true,
+                },
+                ClarifyQuestion {
+                    qid: "q2".to_owned(),
+                    question: "What should the commit say?".to_owned(),
+                    choices: None,
+                    multi_select: false,
+                },
+            ],
+            // Replay: q0 is already locked by the server.
+            Some(&std::collections::BTreeMap::from([(
+                "q0".to_owned(),
+                Some("main".to_owned()),
+            )])),
+        );
+        for prompt in [approval, clarify, batch].into_iter().flatten() {
             self.apply_gateway_event(
                 None,
                 GatewayEvent::PromptRequested {
@@ -1875,6 +2123,24 @@ impl EngineTask {
         })
     }
 
+    /// Card Q10b: a new batch clarify notifies with its question count (a
+    /// single question keeps the Q10 rule: no notice). Replays do not.
+    fn clarify_notice(&self, event: &GatewayEvent) -> Option<crate::notify::Notice> {
+        let GatewayEvent::PromptRequested { prompt } = event else {
+            return None;
+        };
+        let PromptKind::Clarify(clarify) = &prompt.kind else {
+            return None;
+        };
+        if !clarify.batch || self.state.has_matching_prompt(prompt) {
+            return None;
+        }
+        Some(crate::notify::Notice::ClarifyNeeded {
+            session_key: self.state.stored_id.clone(),
+            count: clarify.questions.len(),
+        })
+    }
+
     async fn apply_gateway_event(&mut self, seq: Option<i64>, event: GatewayEvent) {
         let background_complete = matches!(event, GatewayEvent::BackgroundComplete);
         // Q8: a finished or failed turn may need a desktop notice (decided
@@ -1890,6 +2156,7 @@ impl EngineTask {
             None
         } else {
             self.approval_notice(&event)
+                .or_else(|| self.clarify_notice(&event))
         };
         // E4.6: the turn's end re-reads the cumulative usage (the mid-turn
         // pushes are ticks; message.complete is the final tally).
@@ -3227,9 +3494,10 @@ mod tests {
         engine.start_fixture();
         wait_snapshot(&rx, |s| s.can_submit, 5_000);
         engine.start_fixture_prompts();
-        let open = wait_snapshot(&rx, |s| s.prompts.len() == 2, 5_000);
+        let open = wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
         assert_eq!(open.prompts[0].id, "fx-approval-1");
         assert_eq!(open.prompts[1].id, "fx-clarify-1");
+        assert_eq!(open.prompts[2].id, "fx-batch-1");
 
         // A choice the approval does not offer is refused; the card stays.
         engine.answer_approval("fx-approval-1", "bogus");
@@ -3242,7 +3510,7 @@ mod tests {
 
         // An offered choice answers the server request by its own id.
         engine.answer_approval("fx-approval-1", "once");
-        let after_approval = wait_snapshot(&rx, |s| s.prompts.len() == 1, 5_000);
+        let after_approval = wait_snapshot(&rx, |s| s.prompts.len() == 2, 5_000);
         assert_eq!(after_approval.prompts[0].id, "fx-clarify-1");
         let approval_body =
             json!({"id": "fx-approval-1", "result": {"choice": "once", "all": false}});
@@ -3252,7 +3520,11 @@ mod tests {
 
         // Free text answers the clarify with the single-question `answer` body.
         engine.answer_clarify("fx-clarify-1", "  dev  ");
-        wait_snapshot(&rx, |s| s.prompts.is_empty(), 5_000);
+        wait_snapshot(
+            &rx,
+            |s| s.prompts.len() == 1 && s.prompts[0].id == "fx-batch-1",
+            5_000,
+        );
         let clarify_body = json!({"id": "fx-clarify-1", "result": {"answer": "dev"}});
         assert!(fixture_ops_contains(&format!(
             "server.respond {clarify_body}"
@@ -3268,7 +3540,7 @@ mod tests {
         engine.start_fixture();
         wait_snapshot(&rx, |s| s.can_submit, 5_000);
         engine.start_fixture_prompts();
-        wait_snapshot(&rx, |s| s.prompts.len() == 2, 5_000);
+        wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
         engine.answer_clarify("fx-clarify-1", "   ");
         let still = wait_snapshot(
             &rx,
