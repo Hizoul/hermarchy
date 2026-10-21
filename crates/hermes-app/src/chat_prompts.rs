@@ -90,6 +90,45 @@ pub fn default_approval_choices(
     out
 }
 
+/// Button label for an approval choice (card Q10 copy). The wire value stays
+/// the choice itself; this is display text only.
+pub fn choice_label(choice: &str) -> String {
+    match choice {
+        "once" => "Allow once".to_owned(),
+        "session" => "Allow for session".to_owned(),
+        "always" => "Always allow".to_owned(),
+        "deny" => "Deny".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// The hint shown under a smart-denied approval (only once/deny are offered).
+pub const SMART_DENIED_HINT: &str =
+    "The gateway's smart approval flagged this command, so only one-time allow or deny is offered.";
+
+/// The one-line transcript record an answered approval leaves behind
+/// (card Q10: "Approved once: <command>"). A command the gateway omitted is
+/// named by its description.
+pub fn approval_record(choice: &str, approval: &ApprovalPrompt) -> String {
+    let what = if approval.command.is_empty() {
+        approval.description.as_str()
+    } else {
+        approval.command.as_str()
+    };
+    match choice {
+        "once" => format!("Approved once: {what}"),
+        "session" => format!("Approved for session: {what}"),
+        "always" => format!("Always approved: {what}"),
+        "deny" => format!("Denied: {what}"),
+        other => format!("{other}: {what}"),
+    }
+}
+
+/// The transcript record an answered clarify leaves behind.
+pub fn clarify_record(question: &str, answer: &str) -> String {
+    format!("Answered “{question}”: {answer}")
+}
+
 /// Local key for a new prompt: the server request id, else the gateway
 /// request id, else a fresh row id.
 fn prompt_local_id(server_request_id: Option<&str>, request_id: Option<&str>) -> String {
@@ -231,11 +270,7 @@ impl EngineState {
     /// place (the next answer goes to that JSON-RPC request); any other match
     /// is a duplicate and changes nothing.
     pub fn upsert_prompt(&mut self, incoming: PendingPrompt) -> PromptOutcome {
-        let matched = self.prompts.iter().position(|p| {
-            (incoming.server_request_id.is_some()
-                && p.server_request_id == incoming.server_request_id)
-                || (incoming.request_id.is_some() && p.request_id == incoming.request_id)
-        });
+        let matched = self.matching_prompt(&incoming);
         let Some(idx) = matched else {
             self.prompts.push(incoming);
             return PromptOutcome::Added;
@@ -250,6 +285,20 @@ impl EngineState {
         }
         existing.kind = merge_prompt_kind(&existing.kind, incoming.kind);
         PromptOutcome::Upgraded
+    }
+
+    /// Whether an incoming prompt is already pending (same server request id
+    /// or same gateway request id). Used by the reducer and the notice path.
+    pub fn has_matching_prompt(&self, incoming: &PendingPrompt) -> bool {
+        self.matching_prompt(incoming).is_some()
+    }
+
+    fn matching_prompt(&self, incoming: &PendingPrompt) -> Option<usize> {
+        self.prompts.iter().position(|p| {
+            (incoming.server_request_id.is_some()
+                && p.server_request_id == incoming.server_request_id)
+                || (incoming.request_id.is_some() && p.request_id == incoming.request_id)
+        })
     }
 
     /// The prompt with this local id, if still pending.

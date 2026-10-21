@@ -46,6 +46,12 @@ pub enum Notice {
     },
     /// A kanban task on the selected board needs input.
     KanbanBlocked { board: String, title: String },
+    /// Q10: a dangerous command waits for an approval (the window is not
+    /// active). `command` is the redacted command, empty when omitted.
+    ApprovalNeeded {
+        session_key: String,
+        command: String,
+    },
 }
 
 impl Notice {
@@ -57,6 +63,7 @@ impl Notice {
                 format!("chat:{session_key}")
             }
             Notice::KanbanBlocked { board, .. } => format!("kanban:{board}"),
+            Notice::ApprovalNeeded { session_key, .. } => format!("approval:{session_key}"),
         }
     }
 }
@@ -155,6 +162,15 @@ pub fn decide(
         Notice::KanbanBlocked { title, .. } => Message {
             summary: format!("Kanban: {title} needs input"),
             body: String::new(),
+        },
+        // Q10: the summary is the fixed copy the owner asked for; the body
+        // is the command itself (not markdown: whitespace collapsed, cut).
+        Notice::ApprovalNeeded { command, .. } => Message {
+            summary: "Hermes needs approval".to_owned(),
+            body: truncate_chars(
+                &command.split_whitespace().collect::<Vec<_>>().join(" "),
+                EXCERPT_CHARS,
+            ),
         },
     };
     limiter.allow(&notice.rate_key(), now).then_some(message)
@@ -514,5 +530,22 @@ mod tests {
         }))
         .expect("event");
         assert!(crate::kanban::blocked_notice(&other, "b", &[], now).is_none());
+    }
+
+    #[test]
+    fn approval_needed_is_silent_while_active_and_rate_limited() {
+        let mut limiter = RateLimiter::default();
+        let now = Instant::now();
+        let notice = Notice::ApprovalNeeded {
+            session_key: "s1".into(),
+            command: "make   install\n  now".into(),
+        };
+        assert_eq!(decide(&notice, true, true, &mut limiter, now), None);
+        let message =
+            decide(&notice, false, true, &mut limiter, now).expect("inactive window notifies");
+        assert_eq!(message.summary, "Hermes needs approval");
+        assert_eq!(message.body, "make install now");
+        assert_eq!(decide(&notice, false, true, &mut limiter, now), None);
+        assert_eq!(decide(&notice, false, false, &mut limiter, now), None);
     }
 }

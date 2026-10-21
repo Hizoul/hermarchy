@@ -152,6 +152,10 @@ pub mod qobject {
         #[qproperty(QStringList, prompt_details, cxx_name = "promptDetails", READ, NOTIFY = chat_changed)]
         #[qproperty(QStringList, prompt_choices, cxx_name = "promptChoices", READ, NOTIFY = chat_changed)]
         #[qproperty(QStringList, prompt_flags, cxx_name = "promptFlags", READ, NOTIFY = chat_changed)]
+        // Q10: display text per choice (same U+001F join as prompt_choices)
+        // and the smart-denied hint (empty when none).
+        #[qproperty(QStringList, prompt_labels, cxx_name = "promptLabels", READ, NOTIFY = chat_changed)]
+        #[qproperty(QStringList, prompt_hints, cxx_name = "promptHints", READ, NOTIFY = chat_changed)]
         // ── token meter (E4.6): pre-formatted label/value pairs + the
         // meter-local failure flag. Parallel lists, like the transcript rows.
         #[qproperty(
@@ -313,6 +317,12 @@ pub mod qobject {
         /// The saved draft for `key` ("" when none).
         #[qinvokable]
         fn draft(&self, key: &QString) -> QString;
+
+        /// Q10: the chat command a key event maps to in the registry while
+        /// a prompt is pending ("" when none). Used by the chatsmoke.
+        #[qinvokable]
+        #[cxx_name = "matchChatKey"]
+        fn match_chat_key(&self, key: i32, mods: i32, text: &QString) -> QString;
     }
 }
 
@@ -350,6 +360,8 @@ pub struct ChatRust {
     prompt_details: QStringList,
     prompt_choices: QStringList,
     prompt_flags: QStringList,
+    prompt_labels: QStringList,
+    prompt_hints: QStringList,
     usage_labels: QStringList,
     usage_values: QStringList,
     usage_unavailable: bool,
@@ -420,6 +432,8 @@ impl Default for ChatRust {
             prompt_details: QStringList::default(),
             prompt_choices: QStringList::default(),
             prompt_flags: QStringList::default(),
+            prompt_labels: QStringList::default(),
+            prompt_hints: QStringList::default(),
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
@@ -517,6 +531,8 @@ impl qobject::Chat {
             rust.prompt_details = qsl(prompts.iter().map(|p| prompt_detail(&p.kind)));
             rust.prompt_choices = qsl(prompts.iter().map(|p| prompt_choices(&p.kind)));
             rust.prompt_flags = qsl(prompts.iter().map(|p| prompt_flags(&p.kind)));
+            rust.prompt_labels = qsl(prompts.iter().map(|p| prompt_labels(&p.kind)));
+            rust.prompt_hints = qsl(prompts.iter().map(|p| prompt_hint(&p.kind)));
             // Token meter (E4.6): rows are empty until the first successful
             // session.usage; the failure flag never touches the transcript.
             rust.usage_labels = qsl(snapshot.usage.rows.iter().map(|(label, _)| label.clone()));
@@ -575,6 +591,29 @@ impl qobject::Chat {
 
     pub fn draft(&self, key: &QString) -> QString {
         QString::from(self.rust().drafts.get(&key.to_string()).as_str())
+    }
+
+    /// Q10: the registry's chat-scope match for one raw key event, as the
+    /// chat command QML runs ("" when no chat action matches). The shell
+    /// does the same match for real key presses; the chatsmoke uses this
+    /// to prove the Alt+Y / Alt+N / Tab scope without a shell.
+    pub fn match_chat_key(&self, key: i32, mods: i32, text: &QString) -> QString {
+        let text = text.to_string();
+        let ctx = crate::shortcuts::MatchCtx {
+            palette_open: false,
+            switcher_open: false,
+            prompt_pending: !self.rust().prompt_ids.is_empty(),
+            current_screen: crate::shortcuts::SCREENS[0].id,
+        };
+        let event = crate::shortcuts::KeyEvent {
+            key,
+            mods,
+            text: &text,
+        };
+        let command = crate::shortcuts::dispatch(&ctx, &event)
+            .and_then(|action| crate::shortcuts::chat_command_name(action.action_id))
+            .unwrap_or("");
+        QString::from(command)
     }
 
     pub fn activate(mut self: Pin<&mut Self>, profile_id: &QString) {
@@ -740,11 +779,37 @@ fn prompt_detail(kind: &crate::chat_prompts::PromptKind) -> String {
 
 /// Offered choices, joined by U+001F (choice text may hold spaces or commas).
 fn prompt_choices(kind: &crate::chat_prompts::PromptKind) -> String {
-    let choices: &[String] = match kind {
+    choices_of(kind).join("\u{1f}")
+}
+
+fn choices_of(kind: &crate::chat_prompts::PromptKind) -> &[String] {
+    match kind {
         crate::chat_prompts::PromptKind::Approval(a) => &a.choices,
         crate::chat_prompts::PromptKind::Clarify(c) => &c.choices,
+    }
+}
+
+/// Button text per choice, joined by U+001F, parallel to [`prompt_choices`].
+fn prompt_labels(kind: &crate::chat_prompts::PromptKind) -> String {
+    let labels: Vec<String> = match kind {
+        crate::chat_prompts::PromptKind::Approval(_) => choices_of(kind)
+            .iter()
+            .map(|c| crate::chat_prompts::choice_label(c))
+            .collect(),
+        // A clarify choice is the answer text itself.
+        crate::chat_prompts::PromptKind::Clarify(_) => choices_of(kind).to_vec(),
     };
-    choices.join("\u{1f}")
+    labels.join("\u{1f}")
+}
+
+/// The smart-denied hint for an approval ("" otherwise).
+fn prompt_hint(kind: &crate::chat_prompts::PromptKind) -> String {
+    match kind {
+        crate::chat_prompts::PromptKind::Approval(a) if a.smart_denied => {
+            crate::chat_prompts::SMART_DENIED_HINT.to_owned()
+        }
+        _ => String::new(),
+    }
 }
 
 /// `p` always offered, `s` smart-denied (approval); `f` free text (clarify).

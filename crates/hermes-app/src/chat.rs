@@ -657,6 +657,8 @@ pub enum ChatOp {
     /// the spawned RPC task. `error` = None means the gateway accepted it.
     PromptSettled {
         prompt_id: String,
+        /// The transcript record to leave once the gateway accepted the reply.
+        record: String,
         error: Option<String>,
     },
     /// --chatsmoke / tests: emit one canned approval and one canned clarify

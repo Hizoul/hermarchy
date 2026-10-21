@@ -59,7 +59,8 @@ use crate::chat::{
     parse_gateway_event,
 };
 use crate::chat_prompts::{
-    PromptKind, approval_prompt, clarify_prompt, clarify_prompt_from_request,
+    PromptKind, approval_prompt, approval_record, clarify_prompt, clarify_prompt_from_request,
+    clarify_record,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 
@@ -726,9 +727,11 @@ impl EngineTask {
             ChatOp::AnswerClarify { prompt_id, text } => {
                 self.op_answer_clarify(prompt_id, text).await
             }
-            ChatOp::PromptSettled { prompt_id, error } => {
-                self.on_prompt_settled(prompt_id, error).await
-            }
+            ChatOp::PromptSettled {
+                prompt_id,
+                record,
+                error,
+            } => self.on_prompt_settled(prompt_id, record, error).await,
             ChatOp::FixturePrompts => self.emit_fixture_prompts().await,
         }
     }
@@ -1592,6 +1595,7 @@ impl EngineTask {
                 serde_json::to_value(ApprovalAnswer::choice(&choice)).unwrap_or_else(|_| json!({}));
             if self.respond_server_request(server_id, body) {
                 self.state.remove_prompt(&prompt_id);
+                self.prompt_notice(approval_record(&choice, approval));
                 self.mark_dirty();
             } else {
                 self.prompt_notice(
@@ -1602,12 +1606,13 @@ impl EngineTask {
         }
         let params = ApprovalRespondParams {
             session_id: self.state.runtime_id.clone(),
-            choice: Some(choice),
+            choice: Some(choice.clone()),
             all: Some(false),
             request_id: prompt.request_id.clone(),
         };
+        let record = approval_record(&choice, approval);
         if let Ok(params) = serde_json::to_value(params) {
-            self.spawn_prompt_reply(prompt_id, APPROVAL_RESPOND.name, params);
+            self.spawn_prompt_reply(prompt_id, APPROVAL_RESPOND.name, params, record);
         }
     }
 
@@ -1629,6 +1634,7 @@ impl EngineTask {
             let body = ClarifyAnswer::Single(answer.clone()).to_result();
             if self.respond_server_request(server_id, body) {
                 self.state.remove_prompt(&prompt_id);
+                self.prompt_notice(clarify_record(&clarify.question, &answer));
                 self.mark_dirty();
             } else {
                 self.prompt_notice(
@@ -1649,18 +1655,30 @@ impl EngineTask {
             params["clarify_id"] = json!(request_id);
             params["request_id"] = json!(request_id);
         }
-        self.spawn_prompt_reply(prompt_id, "clarify.respond", params);
+        self.spawn_prompt_reply(
+            prompt_id,
+            "clarify.respond",
+            params,
+            clarify_record(&clarify.question, &answer),
+        );
     }
 
     /// Legacy prompt reply off the turn loop: the call runs on a cloned WS
     /// handle and posts `PromptSettled` back through the inbox. Fixture mode
     /// records the call and settles at once.
-    fn spawn_prompt_reply(&self, prompt_id: String, method: &'static str, params: Value) {
+    fn spawn_prompt_reply(
+        &self,
+        prompt_id: String,
+        method: &'static str,
+        params: Value,
+        record: String,
+    ) {
         let inbox = self.inbox_tx.clone();
         if self.fixture {
             record_fixture_call(method, &params);
             let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
                 prompt_id,
+                record,
                 error: None,
             }));
             return;
@@ -1668,6 +1686,7 @@ impl EngineTask {
         let Some(ws) = self.ws().cloned() else {
             let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
                 prompt_id,
+                record,
                 error: Some("not connected to the gateway".to_owned()),
             }));
             return;
@@ -1678,14 +1697,23 @@ impl EngineTask {
                 .await
                 .err()
                 .map(|e| e.to_string());
-            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled { prompt_id, error }));
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                record,
+                error,
+            }));
         });
     }
 
     /// Settle a legacy reply. Success removes the card and, after an
     /// approval, re-reads the queue for the next parked one (mobile
     /// `respondToApproval` → `replayPendingApproval`). Failure keeps the card.
-    async fn on_prompt_settled(&mut self, prompt_id: String, error: Option<String>) {
+    async fn on_prompt_settled(
+        &mut self,
+        prompt_id: String,
+        record: String,
+        error: Option<String>,
+    ) {
         match error {
             None => {
                 let was_approval = matches!(
@@ -1693,6 +1721,9 @@ impl EngineTask {
                     Some(PromptKind::Approval(_))
                 );
                 self.state.remove_prompt(&prompt_id);
+                if !record.is_empty() {
+                    self.prompt_notice(record);
+                }
                 self.mark_dirty();
                 let runtime = self.state.runtime_id.clone();
                 if was_approval && !runtime.is_empty() {
@@ -1826,6 +1857,24 @@ impl EngineTask {
         self.apply_gateway_event(seq, event).await;
     }
 
+    /// Q10: the desktop notice for a new approval (not a replay or a
+    /// same-id upgrade). Clarify prompts do not notify (Q10 scope).
+    fn approval_notice(&self, event: &GatewayEvent) -> Option<crate::notify::Notice> {
+        let GatewayEvent::PromptRequested { prompt } = event else {
+            return None;
+        };
+        let PromptKind::Approval(approval) = &prompt.kind else {
+            return None;
+        };
+        if self.state.has_matching_prompt(prompt) {
+            return None;
+        }
+        Some(crate::notify::Notice::ApprovalNeeded {
+            session_key: self.state.stored_id.clone(),
+            command: approval.command.clone(),
+        })
+    }
+
     async fn apply_gateway_event(&mut self, seq: Option<i64>, event: GatewayEvent) {
         let background_complete = matches!(event, GatewayEvent::BackgroundComplete);
         // Q8: a finished or failed turn may need a desktop notice (decided
@@ -1835,6 +1884,13 @@ impl EngineTask {
         } else {
             desktop_notice(&event, &self.state.title, &self.state.stored_id)
         };
+        // Q10: a new approval asks for a decision (read before the reducer
+        // dedupes it: a replay of a pending card must not notify again).
+        let approval_notice = if self.fixture {
+            None
+        } else {
+            self.approval_notice(&event)
+        };
         // E4.6: the turn's end re-reads the cumulative usage (the mid-turn
         // pushes are ticks; message.complete is the final tally).
         let turn_complete = matches!(event, GatewayEvent::MessageComplete { .. });
@@ -1842,6 +1898,9 @@ impl EngineTask {
         self.run_writes(writes);
         self.mark_dirty();
         if let Some(notice) = notice {
+            crate::notify::notify(&notice);
+        }
+        if let Some(notice) = approval_notice {
             crate::notify::notify(&notice);
         }
         if turn_complete {
