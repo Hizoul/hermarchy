@@ -859,6 +859,12 @@ impl EngineTask {
     /// (credential + ws config — the live-e2e / loopback-test path) the
     /// profile store is skipped.
     async fn activate(&mut self, profile_id: String) {
+        // Fixture mode (--demo, --screenshot, --chatsmoke) owns the state:
+        // the page's activate("") must not look for a saved profile and
+        // show the "No saved connection profile" error over the fixture.
+        if self.fixture {
+            return;
+        }
         let test_seam = self.cfg.credential.is_some() && self.cfg.ws_config.is_some();
         if test_seam {
             // Both stores open from the OVERRIDDEN dirs (hermetic for the
@@ -3529,6 +3535,23 @@ mod tests {
         assert!(fixture_ops_contains(&format!(
             "server.respond {clarify_body}"
         )));
+    }
+
+    #[test]
+    fn fixture_activate_shows_no_profile_error() {
+        // The chat page calls activate("") on load; in fixture mode (--demo)
+        // that must not replace the fixture with the "No saved connection
+        // profile" error (card t_517f88be bug 4).
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.activate("");
+        engine.start_fixture_prompts();
+        let snap = wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+        assert_eq!(snap.error, "");
     }
 
     #[test]
