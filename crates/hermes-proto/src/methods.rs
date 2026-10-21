@@ -153,6 +153,10 @@ impl<P: ContractParams, R> ContractMethodMeta for RpcMethod<P, R> {
 use crate::rest::ModelOptionsResponse;
 
 use crate::params::{
+    ApprovalPendingParams, ApprovalPendingResult, ApprovalReceivedParams, ApprovalReceivedResult,
+    ApprovalRespondParams, ApprovalRespondResult,
+};
+use crate::params::{
     ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, CronManageParams, CronManageResult,
     InsightsGetParams, InsightsGetResult, ModelOptionsParams, PluginsManageParams,
     PluginsManageResult, ProcessKillParams, ProcessKillResult, ProcessListParams,
@@ -162,10 +166,6 @@ use crate::params::{
     SessionIdParams, SessionInterruptParams, SessionInterruptResult, SessionListParams,
     SessionListResult, SessionResumeParams, SessionResumeResult, SessionStatusResult,
     SessionUsageParams, SessionUsageResult,
-};
-use crate::params::{
-    ApprovalPendingParams, ApprovalPendingResult, ApprovalReceivedParams, ApprovalReceivedResult,
-    ApprovalRespondParams, ApprovalRespondResult,
 };
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).

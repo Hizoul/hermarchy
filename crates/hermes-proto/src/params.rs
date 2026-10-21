@@ -1619,11 +1619,18 @@ mod approval_clarify_tests {
         let params: ClarifyRequestParams = serde_json::from_value(raw).unwrap();
         assert_eq!(params.questions.len(), 2);
         assert_eq!(params.questions[0].choices.as_ref().map(Vec::len), Some(2));
-        assert!(!params.questions[0].multi_select, "multi_select defaults to false");
+        assert!(
+            !params.questions[0].multi_select,
+            "multi_select defaults to false"
+        );
         assert!(params.questions[1].multi_select);
         let locks = params.answers.expect("replay carries locks");
         assert_eq!(locks.get("q0"), Some(&Some("dev".to_owned())));
-        assert_eq!(locks.get("q1"), Some(&None), "a null lock is a skipped answer");
+        assert_eq!(
+            locks.get("q1"),
+            Some(&None),
+            "a null lock is a skipped answer"
+        );
     }
 
     #[test]
