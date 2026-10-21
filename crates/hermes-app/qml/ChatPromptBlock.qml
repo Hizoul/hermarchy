@@ -395,7 +395,9 @@ Rectangle {
 
             HButton {
                 text: qsTr("Submit all")
-                primary: true
+                // Primary (accent fill) only when it can submit: a disabled
+                // primary would put the dimmed label on the accent fill.
+                primary: block.isBatch && block.batch.complete
                 enabled: block.isBatch && block.batch.complete
                 activeFocusOnTab: true
                 onClicked: block.submitAll()
