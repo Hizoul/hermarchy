@@ -275,6 +275,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setDesktopNotifications"]
         fn set_desktop_notifications(self: Pin<&mut Self>, enabled: bool);
+
+        /// Q10: the chat page reports whether an inline prompt waits, so the
+        /// prompt keys (Alt+Y, Alt+1..4, Tab) are live only then.
+        #[qinvokable]
+        #[cxx_name = "setPromptPending"]
+        fn set_prompt_pending(self: Pin<&mut Self>, pending: bool);
     }
 }
 
@@ -292,6 +298,8 @@ pub struct ShellRust {
     palette_labels: QStringList,
     palette_sequences: QStringList,
     switcher_open: bool,
+    /// Q10: an inline approval or clarify prompt waits (reported by the chat page).
+    prompt_pending: bool,
     switcher_query: QString,
     switcher_index: i32,
     switcher_labels: QStringList,
@@ -348,6 +356,7 @@ impl Default for ShellRust {
             palette_labels: QStringList::default(),
             palette_sequences: QStringList::default(),
             switcher_open: false,
+            prompt_pending: false,
             switcher_query: QString::default(),
             switcher_index: 0,
             switcher_labels: QStringList::default(),
@@ -492,6 +501,7 @@ impl ShellRust {
         let ctx = shortcuts::MatchCtx {
             palette_open: self.palette_open,
             switcher_open: self.switcher_open,
+            prompt_pending: self.prompt_pending,
             current_screen: &screen,
         };
         match shortcuts::dispatch(&ctx, event) {
@@ -580,7 +590,14 @@ impl ShellRust {
             | ActionId::ChatRecallNext
             | ActionId::ChatEscape
             | ActionId::ChatInterrupt
-            | ActionId::ChatToggleProcesses => {
+            | ActionId::ChatToggleProcesses
+            | ActionId::PromptChoice1
+            | ActionId::PromptChoice2
+            | ActionId::PromptChoice3
+            | ActionId::PromptChoice4
+            | ActionId::PromptAllowOnce
+            | ActionId::PromptDeny
+            | ActionId::PromptFocus => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)
@@ -719,6 +736,7 @@ impl ShellRust {
         let ctx = shortcuts::MatchCtx {
             palette_open: self.palette_open,
             switcher_open: self.switcher_open,
+            prompt_pending: self.prompt_pending,
             current_screen: &screen,
         };
         let event = KeyEvent { key, mods, text };
@@ -905,6 +923,11 @@ impl qobject::Shell {
     /// the visibility into the flag it sends).
     pub fn set_window_active(self: Pin<&mut Self>, active: bool) {
         notify::gate().set_window_active(active);
+    }
+
+    /// Q10: the chat page reports the pending-prompt flag (drives the scope).
+    pub fn set_prompt_pending(mut self: Pin<&mut Self>, pending: bool) {
+        self.as_mut().rust_mut().get_mut().prompt_pending = pending;
     }
 
     /// Q8: the app-local "Desktop notifications" switch (Settings → Desktop

@@ -76,6 +76,15 @@ pub enum ActionId {
     ChatToggleProcesses,
     ChatSessionPrev,
     ChatSessionNext,
+    /// Q10 inline prompt (scope `ChatPrompt`): the n-th choice of the first
+    /// pending prompt, allow once, deny, and focus into the prompt block.
+    PromptChoice1,
+    PromptChoice2,
+    PromptChoice3,
+    PromptChoice4,
+    PromptAllowOnce,
+    PromptDeny,
+    PromptFocus,
     /// Q6 session switcher (Ctrl+K): open it and drive the popup.
     OpenSwitcher,
     SwitcherMoveUp,
@@ -253,6 +262,9 @@ pub enum Scope {
     Palette,
     /// Only while the session switcher is open (Q6).
     Switcher,
+    /// Q10: the chat screen is current, no popup is open, and an inline
+    /// approval or clarify prompt is pending (the shell reports the flag).
+    ChatPrompt,
 }
 
 /// One registered action.
@@ -292,6 +304,13 @@ const KEYS_ALT_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), ALT)];
 // E4.4 per-model table sort: Alt+S next column, Alt+D flip direction.
 const KEYS_ALT_S: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'S'), ALT)];
 const KEYS_ALT_D: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'D'), ALT)];
+// Q10 inline prompt keys: Alt+1..4 pick a choice, Alt+Y allows once, Alt+N
+// denies (no Ctrl+Enter approve: an accidental approval must take two keys).
+const KEYS_ALT_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), ALT)];
+const KEYS_ALT_Y: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Y'), ALT)];
+const KEYS_ALT_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), ALT)];
+const KEYS_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, 0)];
+const SCOPE_CHAT_PROMPT: [Scope; 1] = [Scope::ChatPrompt];
 const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 // Q6 chat shortcuts. Ctrl+N is global; the rest are chat-scoped.
 const KEYS_CTRL_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), CTRL)];
@@ -396,7 +415,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 69] = [
+pub static REGISTRY: [ShortcutAction; 76] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -928,6 +947,64 @@ pub static REGISTRY: [ShortcutAction; 69] = [
         keys: &KEYS_ALT_DOWN,
         scopes: &SCOPE_SCREEN_CHAT,
     },
+    // Q10 inline prompt (scope ChatPrompt: only while a prompt waits). The
+    // rows come before the Q7 shell rows, so Tab lands in the prompt first.
+    ShortcutAction {
+        id: "chat.prompt_choice_1",
+        action_id: ActionId::PromptChoice1,
+        label: "Prompt: choose the 1st option",
+        sequence: "Alt+1",
+        keys: &KEYS_ALT_1,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_2",
+        action_id: ActionId::PromptChoice2,
+        label: "Prompt: choose the 2nd option",
+        sequence: "Alt+2",
+        keys: &KEYS_ALT_2,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_3",
+        action_id: ActionId::PromptChoice3,
+        label: "Prompt: choose the 3rd option",
+        sequence: "Alt+3",
+        keys: &KEYS_ALT_3,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_choice_4",
+        action_id: ActionId::PromptChoice4,
+        label: "Prompt: choose the 4th option",
+        sequence: "Alt+4",
+        keys: &KEYS_ALT_4,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_allow_once",
+        action_id: ActionId::PromptAllowOnce,
+        label: "Prompt: allow this command once",
+        sequence: "Alt+Y",
+        keys: &KEYS_ALT_Y,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_deny",
+        action_id: ActionId::PromptDeny,
+        label: "Prompt: deny",
+        sequence: "Alt+N",
+        keys: &KEYS_ALT_N,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
+    ShortcutAction {
+        id: "chat.prompt_focus",
+        action_id: ActionId::PromptFocus,
+        label: "Prompt: move focus into the prompt",
+        sequence: "Tab",
+        keys: &KEYS_TAB,
+        scopes: &SCOPE_CHAT_PROMPT,
+    },
     // Q6 session switcher keys (Switcher scope: the popup is open).
     ShortcutAction {
         id: "switcher.move_up",
@@ -988,6 +1065,13 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::ChatEscape => "chat.escape",
         ActionId::ChatInterrupt => "chat.interrupt",
         ActionId::ChatToggleProcesses => "chat.toggle_processes",
+        ActionId::PromptChoice1 => "chat.prompt_choice_1",
+        ActionId::PromptChoice2 => "chat.prompt_choice_2",
+        ActionId::PromptChoice3 => "chat.prompt_choice_3",
+        ActionId::PromptChoice4 => "chat.prompt_choice_4",
+        ActionId::PromptAllowOnce => "chat.prompt_allow_once",
+        ActionId::PromptDeny => "chat.prompt_deny",
+        ActionId::PromptFocus => "chat.prompt_focus",
         _ => return None,
     })
 }
@@ -1047,6 +1131,8 @@ pub struct MatchCtx<'a> {
     pub palette_open: bool,
     /// Q6: the session switcher popup is open (modal, like the palette).
     pub switcher_open: bool,
+    /// Q10: an inline approval or clarify prompt is waiting for an answer.
+    pub prompt_pending: bool,
     pub current_screen: &'a str,
 }
 
@@ -1085,6 +1171,12 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
         Scope::Screen(id) => !ctx.palette_open && !ctx.switcher_open && ctx.current_screen == id,
         Scope::Palette => ctx.palette_open,
         Scope::Switcher => ctx.switcher_open,
+        Scope::ChatPrompt => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.prompt_pending
+                && ctx.current_screen == SCREENS[0].id
+        }
     })
 }
 
@@ -1106,6 +1198,7 @@ pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
     let ctx = MatchCtx {
         palette_open: false,
         switcher_open: false,
+        prompt_pending: false,
         current_screen,
     };
     registry()
@@ -1187,6 +1280,7 @@ mod tests {
         MatchCtx {
             palette_open: false,
             switcher_open: false,
+            prompt_pending: false,
             current_screen: screen,
         }
     }
@@ -1195,6 +1289,7 @@ mod tests {
         MatchCtx {
             palette_open: true,
             switcher_open: false,
+            prompt_pending: false,
             current_screen: screen,
         }
     }
@@ -1245,6 +1340,57 @@ mod tests {
         assert!(dispatch(&ctx("chat"), &ev(qt::KEY_QUESTION, qt::MOD_ALT, "?")).is_none());
         // other printable characters never match
         assert!(dispatch(&ctx("chat"), &ev(qt::key_ascii(b'7'), shift, "&")).is_none());
+    }
+
+    fn ctx_prompt(screen: &str, pending: bool) -> MatchCtx<'_> {
+        MatchCtx {
+            palette_open: false,
+            switcher_open: false,
+            prompt_pending: pending,
+            current_screen: screen,
+        }
+    }
+
+    /// Q10: the prompt keys are live only on the chat screen while a prompt
+    /// waits, and never over a popup.
+    #[test]
+    fn prompt_keys_need_a_pending_prompt_on_the_chat_screen() {
+        let alt_y = ev(qt::key_ascii(b'Y'), qt::MOD_ALT, "y");
+        let alt_2 = ev(qt::key_ascii(b'2'), qt::MOD_ALT, "2");
+        let tab = ev(qt::KEY_TAB, 0, "");
+        let id = |c: MatchCtx, e: &KeyEvent| dispatch(&c, e).map(|a| a.id);
+        assert_eq!(
+            id(ctx_prompt("chat", true), &alt_y),
+            Some("chat.prompt_allow_once")
+        );
+        assert_eq!(
+            id(ctx_prompt("chat", true), &alt_2),
+            Some("chat.prompt_choice_2")
+        );
+        assert_eq!(
+            id(ctx_prompt("chat", true), &tab),
+            Some("chat.prompt_focus")
+        );
+        assert_eq!(id(ctx_prompt("chat", false), &alt_y), None);
+        assert_eq!(id(ctx_prompt("kanban", true), &alt_y), None);
+        assert_eq!(id(ctx_open("chat"), &alt_y), None, "palette is modal");
+        let open_palette = MatchCtx {
+            prompt_pending: true,
+            ..ctx_open("chat")
+        };
+        assert_eq!(id(open_palette, &tab), None);
+        // Alt+N is deny; Ctrl+Enter is deliberately NOT an approve key.
+        let alt_n = ev(qt::key_ascii(b'N'), qt::MOD_ALT, "n");
+        assert_eq!(
+            id(ctx_prompt("chat", true), &alt_n),
+            Some("chat.prompt_deny")
+        );
+        let ctrl_enter = ev(qt::KEY_RETURN, qt::MOD_CTRL, "");
+        assert_eq!(id(ctx_prompt("chat", true), &ctrl_enter), None);
+        assert_eq!(
+            chat_command_name(ActionId::PromptAllowOnce),
+            Some("chat.prompt_allow_once")
+        );
     }
 
     #[test]
