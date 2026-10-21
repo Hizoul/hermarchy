@@ -37,3 +37,9 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 | Q10b | clarify: multi-question + multi-select (owner: "one of my most used features") | added 2026-10-21 |
 | Q11 | slash commands | |
 | Q12 | integration pass: full smoke + screenshots + docs | |
+
+## Manual test checklist (open points)
+
+- [ ] verify clarify reply against a live gateway: desktop sends a single-question server-request clarify as `{"answer": "<text>"}` (mobile shape); the contract's `ClarifyResult` documents `{"answers": {...}}`. Confirm the gateway accepts `{answer}` before relying on it (docs/protocol-notes.md, Approvals + clarify, and Q10 section).
+- [ ] Q8 leftovers still open after Q10: window urgency hint on a background approval, click-to-raise from the notification.
+- [ ] Interactive check of the inline prompt keys (Alt+Y, Alt+N, Alt+1..4, Tab) in the real window with a live approval (computer_use, AGENTS.md 6b): not run in Q10; the offscreen smoke covers the registry match and the QML command path only.
