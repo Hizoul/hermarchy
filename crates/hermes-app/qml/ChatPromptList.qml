@@ -11,6 +11,8 @@ ColumnLayout {
 
     // The Chat bridge.
     required property var chat
+    // The registry shell (card Q10b: text boxes forward their keys to it).
+    required property var shell
 
     spacing: Theme.spaceSm
     visible: chat.promptIds.length > 0
@@ -21,6 +23,7 @@ ColumnLayout {
 
         ChatPromptBlock {
             chat: list.chat
+            shell: list.shell
             Layout.fillWidth: true
         }
     }
@@ -54,9 +57,21 @@ ColumnLayout {
         case "chat.prompt_choice_4": return head.choose(3)
         case "chat.prompt_allow_once": return head.chooseValue("once")
         case "chat.prompt_deny": return head.chooseValue("deny")
+        case "chat.prompt_choice_5": return head.choose(4)
+        case "chat.prompt_choice_6": return head.choose(5)
+        case "chat.prompt_choice_7": return head.choose(6)
+        case "chat.prompt_choice_8": return head.choose(7)
+        case "chat.prompt_choice_9": return head.choose(8)
+        // Card Q10b batch keys: Tab / Shift+Tab step between questions, Ctrl+Enter
+        // submits all (only when complete), Esc leaves an answer box.
         case "chat.prompt_focus":
-            head.focusPrimary()
-            return true
+            return head.focusPrimary() !== false
+        case "chat.prompt_focus_prev":
+            return head.isBatch && head.moveSection(-1)
+        case "chat.prompt_submit":
+            return head.submitAll()
+        case "chat.prompt_escape":
+            return head.leaveField()
         default:
             return false
         }

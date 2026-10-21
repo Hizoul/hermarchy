@@ -1,9 +1,11 @@
-// Card Q10 inline prompt block: one pending approval or clarify question,
+// Card Q10 inline prompt block: one pending approval or clarify request,
 // rendered above the composer. Flat style: a 1px border in colorWarning for
 // an approval and colorAccent for a clarify. The Chat bridge owns every
 // value (QML is dumb): this block reads the parallel prompt rows at `index`
-// and forwards the user's choice or text. Colors, fonts and spacing come
-// only from the Theme singleton tokens.
+// and forwards the user's choice or text. Card Q10b: a multi-question
+// clarify (promptQuestions non-empty) lays out one numbered section per
+// question; the engine owns the drafts, so every edit is forwarded at once.
+// Colors, fonts and spacing come only from the Theme singleton tokens.
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
@@ -17,12 +19,18 @@ Rectangle {
     required property int index
     // The Chat bridge (ChatPromptList passes it down).
     required property var chat
+    // The registry shell: keys a field does not take go back to it.
+    required property var shell
 
     readonly property bool isApproval: chat.promptKinds[index] === "approval"
     readonly property string promptId: chat.promptIds[index] || ""
-    readonly property var choices: splitRow(chat.promptChoices[index])
+    // Card Q10b: the batch payload, or null for an approval / single clarify.
+    readonly property var batch: parseBatch(chat.promptQuestions[index])
+    readonly property bool isBatch: batch !== null
+    readonly property int batchCount: isBatch ? batch.questions.length : 0
+    readonly property var choices: isBatch ? [] : splitRow(chat.promptChoices[index])
     readonly property var labels: splitRow(chat.promptLabels[index])
-    readonly property bool freeText: (chat.promptFlags[index] || "").indexOf("f") !== -1
+    readonly property bool freeText: !isBatch && (chat.promptFlags[index] || "").indexOf("f") !== -1
     readonly property string hint: chat.promptHints[index] || ""
     readonly property string command: chat.promptDetails[index] || ""
 
@@ -32,8 +40,54 @@ Rectangle {
         return joined && joined.length > 0 ? joined.split("\u001f") : []
     }
 
-    // Answer by choice position. False when there is no such choice.
+    function parseBatch(json) {
+        return json && json.length > 0 ? JSON.parse(json) : null
+    }
+
+    // Card Q10b: the section at `position` (a question index), or null.
+    function sectionAt(position) {
+        for (let i = 0; i < sections.children.length; ++i) {
+            const child = sections.children[i]
+            if (child.qid !== undefined && child.position === position)
+                return child
+        }
+        return null
+    }
+
+    // Card Q10b: the section that holds keyboard focus, or null.
+    function focusedSection() {
+        for (let i = 0; i < sections.children.length; ++i) {
+            const child = sections.children[i]
+            if (child.qid !== undefined && child.activeFocus)
+                return child
+        }
+        return null
+    }
+
+    // Card Q10b: move focus to the next (step +1) or previous (step -1)
+    // question section, wrapping. From outside the sections, +1 lands on the
+    // first and -1 on the last. True when there is a section to focus.
+    function moveSection(step) {
+        const count = block.batchCount
+        if (count === 0)
+            return false
+        const current = focusedSection()
+        const from = current ? current.position : (step > 0 ? -1 : count)
+        const next = ((from + step) % count + count) % count
+        sectionAt(next).focusFirst()
+        return true
+    }
+
+    // Answer by choice position. False when there is no such choice. A batch
+    // answers the focused question (the first open one when none holds focus).
     function choose(position) {
+        if (isBatch) {
+            const section = focusedSection() || firstOpenSection()
+            if (!section || section.locked || position < 0 || position >= section.choiceCount)
+                return false
+            chat.toggleClarifyChoice(promptId, section.qid, section.choiceText(position))
+            return true
+        }
         if (position < 0 || position >= choices.length)
             return false
         if (isApproval)
@@ -48,7 +102,17 @@ Rectangle {
         return choose(choices.indexOf(value))
     }
 
-    // Free-text answer (clarify only): trimmed, empty input is ignored.
+    // The first question still open, or null when every question is locked.
+    function firstOpenSection() {
+        for (let i = 0; i < block.batchCount; ++i) {
+            const section = sectionAt(i)
+            if (section && !section.locked)
+                return section
+        }
+        return null
+    }
+
+    // Free-text answer (single clarify only): trimmed, empty input is ignored.
     property alias answerField: field
     function submitFreeText() {
         const text = field.text.trim()
@@ -58,13 +122,47 @@ Rectangle {
         field.clear()
     }
 
+    // Card Q10b: Ctrl+Enter / the button. Refused until every question is answered.
+    function submitAll() {
+        if (!isBatch || !batch.complete)
+            return false
+        chat.submitClarify(promptId)
+        return true
+    }
+
     // Tab lands on the first control: the first choice, or the answer field
-    // when a clarify has no choices.
+    // when a clarify has no choices. A batch lands on its first section.
     function focusPrimary() {
+        if (isBatch)
+            return moveSection(1)
         if (buttons.count > 0)
             buttons.itemAt(0).forceActiveFocus()
         else if (block.freeText)
             field.forceActiveFocus()
+    }
+
+    // Esc in an answer box: focus returns to the block. False when no box
+    // holds focus, so the key falls through to the chat escape.
+    function leaveField() {
+        if (!isBatch || focusedSection() === null)
+            return false
+        block.forceActiveFocus()
+        return true
+    }
+
+    // Keys a text box does not handle itself go to the registry: Tab (and
+    // Shift+Tab, which Qt reports as Backtab), Esc, Ctrl+Enter, and Alt chords.
+    function forwardKey(event) {
+        const k = event.key
+        const alt = (event.modifiers & Qt.AltModifier) !== 0
+        const ctrlEnter = (k === Qt.Key_Return || k === Qt.Key_Enter)
+                && (event.modifiers & Qt.ControlModifier) !== 0
+        if (k !== Qt.Key_Tab && k !== Qt.Key_Backtab && k !== Qt.Key_Escape && !alt && !ctrlEnter)
+            return
+        const key = k === Qt.Key_Backtab ? Qt.Key_Tab : k
+        const mods = k === Qt.Key_Backtab ? (event.modifiers | Qt.ShiftModifier) : event.modifiers
+        if (shell.handleKey(key, mods, event.text))
+            event.accepted = true
     }
 
     color: Theme.colorSurface
@@ -82,11 +180,30 @@ Rectangle {
         // ── title: the approval heading, or the clarify question ──
         Label {
             Layout.fillWidth: true
+            visible: !block.isBatch
             text: block.isApproval ? qsTr("Approval needed") : chat.promptTitles[block.index]
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fontDefault
             font.bold: true
             color: block.isApproval ? Theme.colorWarning : Theme.colorText
+        }
+
+        // ── batch: the count title and progress line ──
+        Label {
+            Layout.fillWidth: true
+            visible: block.isBatch
+            text: qsTr("Hermes has %1 questions").arg(block.batchCount)
+            font.pixelSize: Theme.fontDefault
+            font.bold: true
+            color: Theme.colorText
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: block.isBatch
+            text: qsTr("%1 of %2 answered").arg(block.isBatch ? block.batch.answered : 0)
+                .arg(block.batchCount)
+            font.pixelSize: Theme.fontSmall
+            color: Theme.colorTextDim
         }
 
         // ── approval: the description, then the command in a mono block ──
@@ -115,7 +232,7 @@ Rectangle {
                 height: contentHeight
                 readOnly: true
                 selectByMouse: true
-                activeFocusOnPress: true
+                activeFocusOnTab: true
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAnywhere
                 text: block.command
@@ -140,6 +257,7 @@ Rectangle {
         // ── choices: one button per offered answer, in the gateway's order ──
         Flow {
             Layout.fillWidth: true
+            visible: !block.isBatch
             spacing: Theme.spaceSm
 
             Repeater {
@@ -155,8 +273,143 @@ Rectangle {
             }
         }
 
-        // ── clarify free text: Enter submits (mobile parity: every clarify
-        // accepts a typed answer) ──
+        // ── card Q10b: one section per question, numbered "1/3 …". The
+        // Repeater's count is stable; every section reads its question
+        // through a binding, so a bridge update never rebuilds a box that
+        // holds focus. ──
+        ColumnLayout {
+            id: sections
+            Layout.fillWidth: true
+            visible: block.isBatch
+            spacing: Theme.spaceSm
+
+            Repeater {
+                model: block.batchCount
+
+                delegate: FocusScope {
+                    id: section
+                    required property int index
+
+                    readonly property int position: index
+                    readonly property var question: block.isBatch ? block.batch.questions[index] : ({})
+                    readonly property string qid: question.qid || ""
+                    readonly property bool locked: question.lock !== "open"
+                    readonly property int choiceCount: (question.choices || []).length
+                    readonly property bool multi: question.multiSelect === true
+
+                    function choiceText(position) {
+                        return (question.choices || [])[position]
+                    }
+
+                    function focusFirst() {
+                        if (chips.count > 0 && !section.locked)
+                            chips.itemAt(0).forceActiveFocus()
+                        else if (!section.locked)
+                            answerBox.forceActiveFocus()
+                        else
+                            section.forceActiveFocus()
+                    }
+
+                    Layout.fillWidth: true
+                    implicitHeight: sectionCol.implicitHeight
+
+                    ColumnLayout {
+                        id: sectionCol
+                        anchors.fill: parent
+                        spacing: Theme.spaceSm
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: (section.position + 1) + "/" + block.batchCount + "  " + section.question.question
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontDefault
+                            font.bold: true
+                            color: section.locked ? Theme.colorTextDim : Theme.colorText
+                        }
+
+                        // A locked question: read-only, dimmed, with its answer.
+                        Label {
+                            Layout.fillWidth: true
+                            visible: section.locked
+                            text: section.question.lock === "answered"
+                                  ? qsTr("Answered: %1").arg(section.question.locked)
+                                  : qsTr("Skipped")
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontSmall
+                            color: Theme.colorTextDim
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            visible: !section.locked && section.multi
+                            text: qsTr("Select all that apply")
+                            font.pixelSize: Theme.fontSmall
+                            color: Theme.colorTextDim
+                        }
+
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: !section.locked
+                            spacing: Theme.spaceSm
+
+                            Repeater {
+                                id: chips
+                                model: section.choiceCount
+                                delegate: HButton {
+                                    required property int index
+                                    readonly property bool picked:
+                                        (section.question.selected || []).indexOf(section.choiceText(index)) !== -1
+                                    text: section.choiceText(index)
+                                    primary: picked
+                                    activeFocusOnTab: false
+                                    onClicked: chat.toggleClarifyChoice(block.promptId, section.qid, section.choiceText(index))
+                                }
+                            }
+                        }
+
+                        HTextField {
+                            id: answerBox
+                            Layout.fillWidth: true
+                            visible: !section.locked
+                            text: section.question.text || ""
+                            placeholderText: section.choiceCount === 0
+                                             ? qsTr("Type an answer")
+                                             : qsTr("Other (optional)")
+                            activeFocusOnTab: false
+                            onTextEdited: chat.setClarifyText(block.promptId, section.qid, text)
+                            // Enter leaves the box for the next question; Tab and
+                            // the other registry keys reach the shell.
+                            onAccepted: block.moveSection(1)
+                            Keys.onPressed: (event) => block.forwardKey(event)
+                        }
+                    }
+                }
+            }
+        }
+
+        // ── batch: submit all (enabled when complete) and dismiss ──
+        RowLayout {
+            Layout.fillWidth: true
+            visible: block.isBatch
+            spacing: Theme.spaceSm
+
+            HButton {
+                text: qsTr("Submit all")
+                primary: true
+                enabled: block.isBatch && block.batch.complete
+                activeFocusOnTab: true
+                onClicked: block.submitAll()
+            }
+            HButton {
+                text: qsTr("Dismiss")
+                activeFocusOnTab: true
+                onClicked: chat.dismissClarify(block.promptId)
+            }
+            Item { Layout.fillWidth: true }
+        }
+
+        // ── clarify free text (single): Enter submits (mobile parity: every
+        // clarify accepts a typed answer) ──
         HTextField {
             id: field
             Layout.fillWidth: true
@@ -171,7 +424,9 @@ Rectangle {
             Layout.fillWidth: true
             text: block.isApproval
                   ? qsTr("Alt+Y allow once · Alt+N deny · Alt+1–4 choose · Tab moves focus here")
-                  : qsTr("Alt+1–4 choose · Tab moves focus here")
+                  : block.isBatch
+                    ? qsTr("Tab / Shift+Tab move between questions · Alt+1–9 choose · Ctrl+Enter submits all · Esc leaves an answer box")
+                    : qsTr("Alt+1–4 choose · Tab moves focus here")
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fontSmall
             color: Theme.colorTextDim

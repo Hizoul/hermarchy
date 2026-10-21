@@ -142,21 +142,35 @@ Window {
     readonly property string promptsWanted: argAfter("--prompts", 1)
     property int promptStage: 0
 
-    // Q10 capture stages: 0 = not sent, 1 = both prompts pending (answer the
-    // other one), 2 = the wanted prompt alone. Returns true when it is alone.
+    // Q10 capture stages: 0 = not sent, 1 = all three fixture prompts pending
+    // (answer the other two), 2 = the wanted prompt alone. Returns true when
+    // it is alone. Card Q10b: `--prompts batch` keeps the batch clarify.
+    function answerBatchForCapture() {
+        chat.toggleClarifyChoice("fx-batch-1", "q1", "lint")
+        chat.setClarifyText("fx-batch-1", "q2", "fix: x")
+        chat.submitClarify("fx-batch-1")
+    }
+
     function pumpPrompts() {
-        const wantedId = promptsWanted === "approval" ? "fx-approval-1" : "fx-clarify-1"
+        const wantedId = promptsWanted === "approval" ? "fx-approval-1"
+            : promptsWanted === "batch" ? "fx-batch-1" : "fx-clarify-1"
         if (promptStage === 0) {
             promptStage = 1
             chat.startFixturePrompts()
         }
         if (promptStage === 1) {
-            if (chat.promptIds.length !== 2)
+            if (chat.promptIds.length !== 3)
                 return false
-            if (promptsWanted === "approval")
+            if (promptsWanted === "approval") {
                 chat.answerClarify("fx-clarify-1", "main")
-            else
+                answerBatchForCapture()
+            } else if (promptsWanted === "batch") {
                 chat.answerApproval("fx-approval-1", "deny")
+                chat.answerClarify("fx-clarify-1", "main")
+            } else {
+                chat.answerApproval("fx-approval-1", "deny")
+                answerBatchForCapture()
+            }
             promptStage = 2
         }
         lastState = "prompts pending=" + chat.promptIds.length

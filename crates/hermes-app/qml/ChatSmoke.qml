@@ -47,9 +47,16 @@ ApplicationWindow {
     }
 
     // Card Q10: the inline prompt blocks under test (the list ChatScreen hosts).
+    // The smoke has no shell: a stub that declines every key stands in for
+    // the registry sink the blocks forward to (text fields only).
+    QtObject {
+        id: smokeShell
+        function handleKey(key, mods, text) { return false }
+    }
     ChatPromptList {
         id: promptList
         chat: chat
+        shell: smokeShell
         x: 0
         y: 230
         width: 640
@@ -366,7 +373,7 @@ ApplicationWindow {
         // and the registry keys (the smoke has no shell: matchChatKey runs the
         // same dispatch the shell does, scoped by the pending flag).
         case 10: {
-            if (chat.promptIds.length < 2 || promptList.blockAt(0) === null)
+            if (chat.promptIds.length < 3 || promptList.blockAt(0) === null)
                 return
             check(chat.promptIds[0] === "fx-approval-1" && chat.promptKinds[0] === "approval",
                   "Q10: the fixture approval is the first pending prompt", chat.promptIds[0])
@@ -381,8 +388,9 @@ ApplicationWindow {
                   "Q10: Tab maps to prompt focus while a prompt waits")
             check(chat.matchChatKey(Qt.Key_2, Qt.AltModifier, "2") === "chat.prompt_choice_2",
                   "Q10: Alt+2 maps to the 2nd choice")
-            check(chat.matchChatKey(Qt.Key_Return, Qt.ControlModifier, "") === "",
-                  "Q10: Ctrl+Enter never approves")
+            check(chat.matchChatKey(Qt.Key_Return, Qt.ControlModifier, "") === "chat.prompt_submit"
+                  && promptList.command("chat.prompt_submit") === false,
+                  "Q10b: Ctrl+Enter submits a batch and never approves (no-op on an approval)")
             // Alt+Y allows once: the registry command runs on the block.
             const allowOnce = chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y")
             check(allowOnce === "chat.prompt_allow_once" && promptList.command(allowOnce),
@@ -391,7 +399,7 @@ ApplicationWindow {
             return
         }
         case 11: {
-            if (chat.promptIds.length !== 1 || chat.promptIds[0] !== "fx-clarify-1")
+            if (chat.promptIds.length !== 2 || chat.promptIds[0] !== "fx-clarify-1")
                 return
             check(opsLog().indexOf('server.respond {"id":"fx-approval-1","result":{"all":false,"choice":"once"}}') !== -1,
                   "Q10: the engine sent the once reply for the approval", opsLog())
@@ -411,13 +419,35 @@ ApplicationWindow {
             return
         }
         case 12: {
-            if (chat.promptIds.length !== 0)
+            if (chat.promptIds.length !== 1 || chat.promptIds[0] !== "fx-batch-1")
                 return
             check(opsLog().indexOf('server.respond {"id":"fx-clarify-1","result":{"answer":"dev"}}') !== -1,
                   "Q10: free text answers the clarify with the trimmed text", opsLog())
             check(root.findRow(function(kind, text, status) {
                 return kind === "system" && text === "Answered \u201cWhich branch should the fixture use?\u201d: dev"
             }) !== -1, "Q10: the answered clarify leaves a record row")
+            // Card Q10b: the batch keeps its server-locked question read-only
+            // and waits for the two open ones.
+            const batch = JSON.parse(chat.promptQuestions[0])
+            check(batch.total === 3 && batch.open === 2 && batch.complete === false
+                  && batch.questions[0].lock === "answered" && batch.questions[0].locked === "main",
+                  "Q10b: the batch shows its locked question and two open ones", chat.promptQuestions[0])
+            chat.submitClarify("fx-batch-1")
+            check(opsLog().indexOf('"fx-batch-1"') === -1,
+                  "Q10b: an incomplete batch cannot submit", opsLog())
+            // Multi-select picks join in pick order (docs first), then the typed text.
+            chat.toggleClarifyChoice("fx-batch-1", "q1", "docs")
+            chat.toggleClarifyChoice("fx-batch-1", "q1", "lint")
+            chat.setClarifyText("fx-batch-1", "q2", "fix: x")
+            chat.submitClarify("fx-batch-1")
+            root.step = 13
+            return
+        }
+        case 13: {
+            if (chat.promptIds.length !== 0)
+                return
+            check(opsLog().indexOf('server.respond {"id":"fx-batch-1","result":{"answers":{"q0":"main","q1":"docs, lint","q2":"fix: x"}}}') !== -1,
+                  "Q10b: the batch sends one reply with locked and new answers", opsLog())
             check(chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y") === "",
                   "Q10: no pending prompt, no prompt key")
             root.finish()

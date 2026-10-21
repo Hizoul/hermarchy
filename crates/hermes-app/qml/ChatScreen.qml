@@ -218,6 +218,7 @@ Item {
         // ── inline approval / clarify blocks (card Q10), above the composer ──
         ChatPromptList {
             id: prompts
+            shell: shell
             chat: root.bridge
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceSm
@@ -272,9 +273,12 @@ Item {
                     // and every Alt chord (Alt+Y/N, Alt+1..4) reach the
                     // registry even from the composer.
                     if (chat.promptIds.length > 0
-                            && (k === Qt.Key_Tab || (event.modifiers & Qt.AltModifier)))
+                            && (k === Qt.Key_Tab || k === Qt.Key_Backtab || (event.modifiers & Qt.AltModifier)))
                         forward = true
-                    if (forward && shell.handleKey(k, event.modifiers, event.text))
+                    // Shift+Tab arrives as Backtab; the registry knows Tab+Shift.
+                    if (forward && shell.handleKey(k === Qt.Key_Backtab ? Qt.Key_Tab : k,
+                                                   k === Qt.Key_Backtab ? (event.modifiers | Qt.ShiftModifier) : event.modifiers,
+                                                   event.text))
                         event.accepted = true
                 }
             }
@@ -331,6 +335,16 @@ Item {
             case "chat.interrupt":
                 if (chat.turning)
                     chat.interrupt()
+                break
+            case "chat.prompt_escape":
+                // Card Q10b: Esc leaves a batch answer box; with no box
+                // focused it is the chat escape (interrupt, else transcript).
+                if (!prompts.command(command)) {
+                    if (chat.turning)
+                        chat.interrupt()
+                    else
+                        transcript.flick.forceActiveFocus()
+                }
                 break
             case "chat.toggle_processes":
                 root.processesOpen = !root.processesOpen
