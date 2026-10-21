@@ -16,10 +16,12 @@
 >    paths in your summary and in `artifacts` of kanban_complete (that copies them to the card).
 > 6b. `computer_use` (desktop driver) is available to workers. Use it for INTERACTIVE checks the offscreen
 >    screenshots cannot prove: mouse text selection, scrolling, keyboard shortcuts, popups, focus rings.
->    Run the app on that desktop (the release binary from `container/run.sh release` ->
->    `target/release-dist/hermes-app`, or the Arch package). If the binary will not start there, spend at most
->    ~15 min on it, then fall back to offscreen screenshots and say so in the summary. Never use it to change
->    anything outside the app under test.
+>    Launch recipe: README "Dev loop" (release build -> `scripts/sandbox-bundle.sh` -> `run.sh --demo`).
+>    Take DISPLAY/XAUTHORITY from `/tmp/hermes-bot-desktop/default/env` — never hard-code `:20`. That file only
+>    exists while the bot screen runs; the screen auto-starts on the first `computer_use` call, so if the file
+>    is missing, do one `computer_use` action='capture' first, then re-check. If it still is missing after that,
+>    fall back to offscreen screenshots and say so in the summary (do not spend more than ~15 min on setup).
+>    Close the app window when done. Never use computer_use to change anything outside the app under test.
 > 7. Gate before completing: `container/run.sh smoke` green (fmt + clippy + tests + color-literal guard + smokes).
 >    If a smoke you did not touch was already red before your change, say so in the summary — do not "fix" it silently.
 

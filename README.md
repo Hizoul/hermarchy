@@ -43,10 +43,13 @@ creates it when missing).
   ```bash
   container/run.sh release                          # target/release-dist/hermes-app
   container/run.sh bash scripts/sandbox-bundle.sh   # target/sandbox-bundle/ (~215 MB)
+  # the bot screen publishes DISPLAY/XAUTHORITY here only while it runs
+  envf=/tmp/hermes-bot-desktop/default/env
+  [ -f "$envf" ] || echo "bot screen not running: call computer_use capture once (auto_start), then retry"
+  eval "$(grep -E '^(DISPLAY|XAUTHORITY)=' "$envf" | sed 's/^/export /')"
   T=$(mktemp -d)
   HOME=$T XDG_CONFIG_HOME=$T/c XDG_STATE_HOME=$T/s \
-    DISPLAY=:20 XAUTHORITY=/tmp/hermes-bot-desktop/default/Xauthority \
-    nohup target/sandbox-bundle/run.sh > /tmp/hermes-app-ui.log 2>&1 &
+    nohup target/sandbox-bundle/run.sh --demo --theme-fixture light > /tmp/hermes-app-ui.log 2>&1 &
   ```
 
   Then drive it with `computer_use` (capture app='screen' first). The temp
