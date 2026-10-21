@@ -15,6 +15,17 @@ Item {
 
     visible: shell.paletteOpen
 
+    // Q12: the list scrolls when the window is short (800 px overflowed) and
+    // keeps the selected row in view. Rows share one height, so the selected
+    // row's span is index * rowHeight.
+    readonly property int rowHeight: Theme.spaceLg * 2
+    readonly property int rowCount: shell.paletteIds.length
+    readonly property int headerHeight: Theme.spaceLg * 2
+    readonly property int listMaxHeight: Math.max(
+        rowHeight,
+        palette.height - 2 * Theme.spaceLg - 2 * Theme.spaceSm
+            - headerHeight - 1 - 2 * Theme.spaceXs)
+
     // Scrim: dims the UI and swallows clicks while the modal palette is
     // open; closing is keyboard-only in T6 (Esc, via the registry).
     Rectangle {
@@ -75,15 +86,28 @@ Item {
                 color: Theme.colorBorder
             }
 
-            Repeater {
-                model: shell.paletteIds.length
+            ListView {
+                id: list
+                width: parent.width
+                height: Math.min(palette.rowCount * palette.rowHeight, palette.listMaxHeight)
+                visible: palette.rowCount > 0
+                clip: true
+                interactive: true
+                boundsBehavior: Flickable.StopAtBounds
+                model: palette.rowCount
+                // Row height read from the view itself: the delegate scope
+                // does not resolve the root `palette` id reliably.
+                readonly property int itemHeight: Theme.spaceLg * 2
+                // The shell owns the selection; the view follows it.
+                currentIndex: shell.paletteIndex
+                onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
 
                 delegate: Rectangle {
                     id: row
                     required property int index
 
-                    width: parent.width
-                    height: Theme.spaceLg * 2
+                    width: list.width
+                    height: list.itemHeight
                     radius: Theme.radiusSm
                     // Selected row is the raised tier; unselected blends
                     // into the panel (both via tokens, no literals).
@@ -113,7 +137,7 @@ Item {
             }
 
             Text {
-                visible: shell.paletteIds.length === 0
+                visible: palette.rowCount === 0
                 text: qsTr("No matching commands")
                 color: Theme.colorTextDim
                 font.pixelSize: Theme.fontSmall
