@@ -178,7 +178,11 @@ Window {
         if (promptStage === 1) {
             if (chat.promptIds.length !== 3)
                 return false
-            if (promptsWanted === "approval") {
+            // Card t_517f88be: --demo keeps all three fixtures pending for the
+            // keyboard run-through; only the capture pre-answers the others.
+            if (root.demo) {
+                // nothing to answer
+            } else if (promptsWanted === "approval") {
                 chat.answerClarify("fx-clarify-1", "main")
                 answerBatchForCapture()
             } else if (promptsWanted === "batch") {
