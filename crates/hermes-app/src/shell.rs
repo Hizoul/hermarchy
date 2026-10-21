@@ -281,6 +281,14 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setPromptPending"]
         fn set_prompt_pending(self: Pin<&mut Self>, pending: bool);
+
+        /// Card t_517f88be: the QML page calls this while a chat command is
+        /// being routed (synchronously, inside the `chatCommandRequested`
+        /// emit) when nothing took it. `handleKey` then reports the key as
+        /// not handled, so it is not swallowed. Ignored outside a key event.
+        #[qinvokable]
+        #[cxx_name = "declineKey"]
+        fn decline_key(self: Pin<&mut Self>);
     }
 }
 
@@ -300,6 +308,8 @@ pub struct ShellRust {
     switcher_open: bool,
     /// Q10: an inline approval or clarify prompt waits (reported by the chat page).
     prompt_pending: bool,
+    /// Card t_517f88be: the page declined the chat command being routed.
+    key_declined: bool,
     switcher_query: QString,
     switcher_index: i32,
     switcher_labels: QStringList,
@@ -357,6 +367,7 @@ impl Default for ShellRust {
             palette_sequences: QStringList::default(),
             switcher_open: false,
             prompt_pending: false,
+            key_declined: false,
             switcher_query: QString::default(),
             switcher_index: 0,
             switcher_labels: QStringList::default(),
@@ -875,8 +886,12 @@ impl qobject::Shell {
             Step::Do(id) => {
                 let effects = shell.execute_action(id);
                 self.as_mut().state_changed();
-                self.emit_effects(effects);
-                true
+                // Card t_517f88be: a page that declines the routed command
+                // answers synchronously (declineKey inside the emit), so the
+                // key is reported unhandled and reaches the focused item.
+                self.as_mut().rust_mut().get_mut().key_declined = false;
+                self.as_mut().emit_effects(effects);
+                !std::mem::take(&mut self.as_mut().rust_mut().get_mut().key_declined)
             }
         }
     }
@@ -937,6 +952,12 @@ impl qobject::Shell {
     /// Q10: the chat page reports the pending-prompt flag (drives the scope).
     pub fn set_prompt_pending(mut self: Pin<&mut Self>, pending: bool) {
         self.as_mut().rust_mut().get_mut().prompt_pending = pending;
+    }
+
+    /// Card t_517f88be: the page declined the chat command being routed
+    /// (only meaningful during the emit inside `handleKey`).
+    pub fn decline_key(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_mut().get_mut().key_declined = true;
     }
 
     /// Q8: the app-local "Desktop notifications" switch (Settings → Desktop

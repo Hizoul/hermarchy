@@ -138,12 +138,12 @@ Item {
     // signal here). Names are shortcuts::chat_command_name. ──
     function command(name) {
         switch (name) {
-        case "chat.page_up": pageBy(-1); break
-        case "chat.page_down": pageBy(1); break
-        case "chat.scroll_top": scrollTop(); break
-        case "chat.scroll_bottom": jumpToLatest(); break
-        case "chat.copy_last_agent": copyLastAgent(); break
-        default: break
+        case "chat.page_up": pageBy(-1); return true
+        case "chat.page_down": pageBy(1); return true
+        case "chat.scroll_top": scrollTop(); return true
+        case "chat.scroll_bottom": jumpToLatest(); return true
+        case "chat.copy_last_agent": copyLastAgent(); return true
+        default: return false  // card t_517f88be: declined, the key goes on
         }
     }
 

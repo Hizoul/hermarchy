@@ -357,9 +357,11 @@ Item {
                 break
             default:
                 // Q10 prompt commands run on the inline blocks first; any
-                // other chat command is the transcript's.
-                if (!prompts.command(command))
-                    transcript.command(command)
+                // other chat command is the transcript's. A command neither
+                // takes is declined, so the shell reports the key unhandled
+                // (card t_517f88be).
+                if (!prompts.command(command) && !transcript.command(command))
+                    shell.declineKey()
                 break
             }
         }
