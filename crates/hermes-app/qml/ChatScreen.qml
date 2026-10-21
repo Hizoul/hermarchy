@@ -174,6 +174,10 @@ Item {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceSm
             Layout.rightMargin: Theme.spaceSm
+            // Card t_517f88be: the strip claims exactly its own rows. A Flow
+            // reports no height until its delegates lay out, so the transcript
+            // slot below it used to paint over the "Est. cost" line.
+            Layout.preferredHeight: visible ? childrenRect.height : 0
             spacing: Theme.spaceSm
 
             Repeater {
@@ -197,6 +201,8 @@ Item {
         // copy, menu and registry commands live in ChatTranscript.qml ──
         ChatTranscript {
             id: transcript
+            // Card t_517f88be: the transcript never paints outside its slot.
+            clip: true
             // `chat` here would resolve to this object's own (required)
             // property, not the page's bridge — hence the named alias.
             chat: root.bridge
