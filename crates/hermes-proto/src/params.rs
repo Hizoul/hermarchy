@@ -1518,7 +1518,7 @@ impl ClarifyAnswer {
 #[cfg(test)]
 mod approval_clarify_tests {
     use super::*;
-    use crate::methods::{APPROVAL_PENDING, APPROVAL_RESPOND, ContractParams};
+    use crate::methods::{APPROVAL_PENDING, APPROVAL_RESPOND};
     use serde_json::json;
 
     #[test]
