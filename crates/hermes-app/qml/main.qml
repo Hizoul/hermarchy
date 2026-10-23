@@ -453,6 +453,12 @@ ApplicationWindow {
         // resumes a stored session on the chat bridge.
         function onNewChatRequested() { chat.newSession() }
         function onOpenSessionRequested(sessionId) { chat.openSession(sessionId) }
+        // Q8c: a notification click opens the kanban task (the shell already
+        // switched to the kanban screen).
+        function onKanbanTaskRequested(board, taskId) {
+            kanban.selectBoard(board)
+            kanban.openTask(taskId)
+        }
     }
 
     // Q6: the switcher's rows come from the chat registry. Pushed on every

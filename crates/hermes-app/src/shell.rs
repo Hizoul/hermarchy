@@ -190,6 +190,13 @@ pub mod qobject {
         #[cxx_name = "openSessionRequested"]
         fn open_session_requested(self: Pin<&mut Self>, session_id: &QString);
 
+        /// Card Q8c: a notification's click picked a kanban task. The shell has
+        /// already switched to the kanban screen; QML selects the board and
+        /// opens the task's detail.
+        #[qsignal]
+        #[cxx_name = "kanbanTaskRequested"]
+        fn kanban_task_requested(self: Pin<&mut Self>, board: &QString, task_id: &QString);
+
         /// `app.quit` executed — QML forwards this to `Qt.quit()` (cxx has no
         /// static C++ member bindings; see the file comment for the trace).
         #[qsignal]
@@ -971,8 +978,37 @@ impl qobject::Shell {
     }
 
     /// Q8b: GUI-thread pump for the window urgency hint (see window_alert.rs).
-    pub fn pump_alerts(self: Pin<&mut Self>) {
+    /// Q8c: also routes notification clicks (see notify::take_activations).
+    pub fn pump_alerts(mut self: Pin<&mut Self>) {
         crate::window_alert::pump();
+        let targets = crate::notify::take_activations();
+        if targets.is_empty() {
+            return;
+        }
+        crate::window_alert::raise();
+        for target in &targets {
+            self.as_mut().route_notice(target);
+        }
+    }
+
+    /// Card Q8c: open what a notification's click points at. The window is
+    /// raised by the caller; `Window` has nothing more to open.
+    fn route_notice(mut self: Pin<&mut Self>, target: &notify::Target) {
+        match target {
+            notify::Target::Window => {}
+            notify::Target::Chat { session_key } => {
+                self.as_mut().nav_to(screen_index("chat"));
+                self.as_mut()
+                    .open_session_requested(&QString::from(session_key.as_str()));
+            }
+            notify::Target::Kanban { board, task_id } => {
+                self.as_mut().nav_to(screen_index("kanban"));
+                self.as_mut().kanban_task_requested(
+                    &QString::from(board.as_str()),
+                    &QString::from(task_id.as_str()),
+                );
+            }
+        }
     }
 
     /// Q10: the chat page reports the pending-prompt flag (drives the scope).
@@ -1070,6 +1106,14 @@ impl qobject::Shell {
             }
         }
     }
+}
+
+/// Index of a screen on the nav rail (`nav_to` takes it); 0 when unknown.
+fn screen_index(id: &str) -> i32 {
+    shortcuts::SCREENS
+        .iter()
+        .position(|screen| screen.id == id)
+        .map_or(0, |index| index as i32)
 }
 
 #[cfg(test)]

@@ -21,6 +21,10 @@ mod window_alert_ffi {
         /// `QWindow::alert(0)` on every visible, inactive top-level window.
         /// Must run on the GUI thread.
         fn hermes_window_alert();
+
+        /// Card Q8c: raise the main window and ask for focus (un-minimizes
+        /// it first). Must run on the GUI thread.
+        fn hermes_request_activate();
     }
 }
 
@@ -78,6 +82,13 @@ pub fn pump() {
         // GUI thread only: the shim calls QWindow APIs (see the module docs).
         window_alert_ffi::hermes_window_alert();
     }
+}
+
+/// Card Q8c, GUI thread only: a notification was clicked, so raise the window
+/// and ask the compositor for focus. Focus-stealing prevention may refuse the
+/// focus; the urgency hint (see [`pump`]) is still set then.
+pub fn raise() {
+    window_alert_ffi::hermes_request_activate();
 }
 
 #[cfg(test)]

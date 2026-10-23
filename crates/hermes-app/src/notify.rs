@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -44,8 +45,13 @@ pub enum Notice {
         title: String,
         message: String,
     },
-    /// A kanban task on the selected board needs input.
-    KanbanBlocked { board: String, title: String },
+    /// A kanban task on the selected board needs input. `task_id` is the
+    /// card a click opens (Q8c); empty when the event carried none.
+    KanbanBlocked {
+        board: String,
+        title: String,
+        task_id: String,
+    },
     /// Q10: a dangerous command waits for an approval (the window is not
     /// active). `command` is the redacted command, empty when omitted.
     ApprovalNeeded {
@@ -57,6 +63,26 @@ pub enum Notice {
 }
 
 impl Notice {
+    /// Card Q8c: where a click on this notice leads.
+    pub fn target(&self) -> Target {
+        match self {
+            Notice::TurnDone { session_key, .. }
+            | Notice::TurnError { session_key, .. }
+            | Notice::ApprovalNeeded { session_key, .. }
+            | Notice::ClarifyNeeded { session_key, .. } => chat_target(session_key),
+            Notice::KanbanBlocked { board, task_id, .. } => {
+                if task_id.is_empty() {
+                    Target::Window
+                } else {
+                    Target::Kanban {
+                        board: board.clone(),
+                        task_id: task_id.clone(),
+                    }
+                }
+            }
+        }
+    }
+
     /// The rate-limit key: one notification per session (chat) or board
     /// (kanban) per [`RATE_WINDOW`].
     pub fn rate_key(&self) -> String {
@@ -76,6 +102,88 @@ impl Notice {
 pub struct Message {
     pub summary: String,
     pub body: String,
+}
+
+/// Card Q8c: where a click on a notification goes. The shell raises the
+/// window for every target; the target decides what else opens.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Target {
+    /// No routable id (for example a chat that has no stored session yet):
+    /// the click only raises the window.
+    Window,
+    /// Open this stored chat session.
+    Chat { session_key: String },
+    /// Select this kanban board and open this task's detail.
+    Kanban { board: String, task_id: String },
+}
+
+fn chat_target(session_key: &str) -> Target {
+    if session_key.is_empty() {
+        Target::Window
+    } else {
+        Target::Chat {
+            session_key: session_key.to_owned(),
+        }
+    }
+}
+
+/// The freedesktop action a click on the notification body reports.
+pub const DEFAULT_ACTION: &str = "default";
+
+/// Pure routing: the target a notification action leads to. Only the
+/// default (body) action routes; any other action id routes nowhere.
+pub fn action_target(action: &str, target: &Target) -> Option<Target> {
+    (action == DEFAULT_ACTION).then(|| target.clone())
+}
+
+/// One mpsc pair from the notifier threads to the GUI-thread pump. Same
+/// shape as `window_alert::Channel`.
+#[derive(Debug)]
+pub struct Activations {
+    tx: Mutex<Sender<Target>>,
+    rx: Mutex<Receiver<Target>>,
+}
+
+impl Activations {
+    pub fn new() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            tx: Mutex::new(tx),
+            rx: Mutex::new(rx),
+        }
+    }
+
+    pub fn request(&self, target: Target) {
+        if let Ok(tx) = self.tx.lock() {
+            // Only fails after shutdown, when the receiver is gone.
+            let _ = tx.send(target);
+        }
+    }
+
+    /// Queued targets in arrival order; they are consumed.
+    pub fn take(&self) -> Vec<Target> {
+        let Ok(rx) = self.rx.lock() else {
+            return Vec::new();
+        };
+        rx.try_iter().collect()
+    }
+}
+
+impl Default for Activations {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn activations() -> &'static Activations {
+    static ACTIVATIONS: OnceLock<Activations> = OnceLock::new();
+    ACTIVATIONS.get_or_init(Activations::new)
+}
+
+/// GUI thread only: the activated targets since the last call (the shell
+/// pump routes them).
+pub fn take_activations() -> Vec<Target> {
+    activations().take()
 }
 
 /// Fixed-window per-key rate limiter. Suppressed notices are dropped, not
@@ -252,13 +360,23 @@ pub fn gate() -> &'static Gate {
 
 /// Decide for `notice` against the process gate and, when it passes, show it
 /// on a detached thread. Never blocks the caller.
+///
+/// Card Q8c: the detached thread also waits for the notification's default
+/// action (a click). A click queues the notice's [`Target`] for the shell
+/// pump; the wait never touches the GUI thread.
 pub fn notify(notice: &Notice) {
     if let Some(message) = gate().check(notice, Instant::now()) {
         // Card Q8b: the notice fired while the window is inactive, so flag
         // the window too (drained on the GUI thread by the shell pump).
         crate::window_alert::request();
-        std::thread::spawn(move || {
-            if let Err(err) = send_blocking(&message) {
+        let target = notice.target();
+        std::thread::spawn(move || match show(&message) {
+            Ok(handle) => handle.wait_for_action(|action| {
+                if let Some(target) = action_target(action, &target) {
+                    activations().request(target);
+                }
+            }),
+            Err(err) => {
                 // No session bus (container, headless) is expected: debug only.
                 if std::env::var_os("HERMES_DESKTOP_DEBUG").is_some() {
                     eprintln!("desktop notification not shown: {err}");
@@ -268,16 +386,17 @@ pub fn notify(notice: &Notice) {
     }
 }
 
-/// Show one notification over the session bus (blocking; call off the GUI
-/// thread). Errors are returned, never panicked on.
-pub fn send_blocking(message: &Message) -> Result<(), String> {
+/// Show one notification over the session bus with its default action
+/// (blocking; call off the GUI thread). The handle lets the caller wait for
+/// a click. Errors are returned, never panicked on.
+pub fn show(message: &Message) -> Result<notify_rust::NotificationHandle, String> {
     notify_rust::Notification::new()
         .appname(APP_NAME)
         .icon(APP_ICON)
         .summary(&message.summary)
         .body(&message.body)
+        .action(DEFAULT_ACTION, "Open")
         .show()
-        .map(|_| ())
         .map_err(|err| err.to_string())
 }
 
@@ -382,6 +501,7 @@ mod tests {
         let n = Notice::KanbanBlocked {
             board: "rusty-hermes".into(),
             title: "Pick a toggle".into(),
+            task_id: "t_1".into(),
         };
         let msg = decide(&n, false, true, &mut limiter, Instant::now()).unwrap();
         assert_eq!(msg.summary, "Kanban: Pick a toggle needs input");
@@ -441,7 +561,8 @@ mod tests {
             gate.check(
                 &Notice::KanbanBlocked {
                     board: "b".into(),
-                    title: "t".into()
+                    title: "t".into(),
+                    task_id: "t_1".into(),
                 },
                 t0
             )
@@ -458,7 +579,109 @@ mod tests {
             summary: "Hermes — test".into(),
             body: "body".into(),
         };
-        let _ = send_blocking(&msg);
+        let _ = show(&msg);
+    }
+
+    /// Card Q8c: each notice routes to its own session or task; a missing
+    /// id falls back to raising the window only.
+    #[test]
+    fn notices_route_to_their_session_or_task() {
+        assert_eq!(
+            done("Chat", "x").target(),
+            Target::Chat {
+                session_key: "s1".into()
+            }
+        );
+        let approval = Notice::ApprovalNeeded {
+            session_key: "s9".into(),
+            command: "ls".into(),
+        };
+        assert_eq!(
+            approval.target(),
+            Target::Chat {
+                session_key: "s9".into()
+            }
+        );
+        let clarify = Notice::ClarifyNeeded {
+            session_key: "s2".into(),
+            count: 2,
+        };
+        assert_eq!(
+            clarify.target(),
+            Target::Chat {
+                session_key: "s2".into()
+            }
+        );
+        let kanban = Notice::KanbanBlocked {
+            board: "rusty-hermes".into(),
+            title: "Pick a toggle".into(),
+            task_id: "t_42".into(),
+        };
+        assert_eq!(
+            kanban.target(),
+            Target::Kanban {
+                board: "rusty-hermes".into(),
+                task_id: "t_42".into(),
+            }
+        );
+    }
+
+    #[test]
+    fn missing_ids_fall_back_to_the_window() {
+        let no_session = Notice::TurnDone {
+            session_key: String::new(),
+            title: "New".into(),
+            text: "x".into(),
+        };
+        assert_eq!(no_session.target(), Target::Window);
+        let no_task = Notice::KanbanBlocked {
+            board: "b".into(),
+            title: "t".into(),
+            task_id: String::new(),
+        };
+        assert_eq!(no_task.target(), Target::Window);
+    }
+
+    /// Card Q8c: only the freedesktop default (body click) action routes.
+    #[test]
+    fn only_the_default_action_routes() {
+        let target = Target::Chat {
+            session_key: "s1".into(),
+        };
+        assert_eq!(action_target("default", &target), Some(target.clone()));
+        assert_eq!(action_target("dismiss", &target), None);
+        assert_eq!(action_target("", &target), None);
+    }
+
+    /// Card Q8c: clicks queue on the mpsc channel and drain once, in order.
+    #[test]
+    fn activations_drain_once_in_arrival_order() {
+        let queue = Activations::new();
+        assert!(queue.take().is_empty(), "starts empty");
+        queue.request(Target::Window);
+        queue.request(Target::Chat {
+            session_key: "s1".into(),
+        });
+        assert_eq!(
+            queue.take(),
+            vec![
+                Target::Window,
+                Target::Chat {
+                    session_key: "s1".into()
+                }
+            ]
+        );
+        assert!(queue.take().is_empty(), "drained targets are consumed");
+    }
+
+    #[test]
+    fn activation_from_another_thread_reaches_the_drain() {
+        let queue = std::sync::Arc::new(Activations::new());
+        let sender = std::sync::Arc::clone(&queue);
+        std::thread::spawn(move || sender.request(Target::Window))
+            .join()
+            .expect("thread");
+        assert_eq!(queue.take(), vec![Target::Window]);
     }
 
     fn blocked_event(payload_kind: &str, created_at: i64) -> hermes_proto::KanbanEvent {
@@ -494,6 +717,7 @@ mod tests {
             Some(Notice::KanbanBlocked {
                 board: "rusty-hermes".into(),
                 title: "Pick a toggle".into(),
+                task_id: "t_1".into(),
             })
         );
     }
@@ -532,6 +756,7 @@ mod tests {
             Some(Notice::KanbanBlocked {
                 board: "b".into(),
                 title: "t_1".into(),
+                task_id: "t_1".into(),
             })
         );
         let other: hermes_proto::KanbanEvent = serde_json::from_value(serde_json::json!({

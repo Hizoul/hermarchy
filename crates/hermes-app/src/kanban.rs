@@ -160,6 +160,7 @@ pub fn blocked_notice(
     Some(crate::notify::Notice::KanbanBlocked {
         board: board.to_owned(),
         title,
+        task_id: task_id.to_owned(),
     })
 }
 

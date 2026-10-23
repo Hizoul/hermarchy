@@ -52,12 +52,21 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 - Covers every notice that fires: TurnDone, TurnError, KanbanBlocked, ApprovalNeeded, ClarifyNeeded. The card listed four kinds and did not mention TurnError; the shared gate path was used so TurnError is included too.
 - Gate: `container/run.sh smoke` green (492 unit tests, including the two new `window_alert` tests), `container/run.sh clippy` green.
 - Not verified: the live flag on the bot screen. The sandbox display is X `:20`, and checking the flag there means running the app and triggering a background event. The bot screen's `xprop _NET_WM_STATE` would show `_NET_WM_STATE_DEMANDS_ATTENTION` if it works. Still open for an interactive run.
-- Click-to-raise: NOT started. Remaining work: (1) notify-rust `Notification::action("default", ...)` plus `wait_for_action` on the detached notify thread (the zbus backend; the action path must not block the GUI); (2) an mpsc channel from that thread back to the shell pump; (3) the pump calls `requestActivate` on the window and then `chat.open_session` (`open_session_requested`) or the kanban task view, depending on the notice (session key or board/task id). The notice must carry the target id. The container has no session bus, so this part needs a live bus and an owner-approved click.
+- Click-to-raise: shipped in Q8c (see the Q8c notes below). The live click is still open.
 
 ### Q8/Q10 leftovers (status after Q8b)
 
 - Window urgency hint: done in Q8b (see the Q8b notes above).
-- Click-to-raise from the notification: open (see Q8b notes).
+- Click-to-raise from the notification: shipped in Q8c (see the Q8c notes).
+
+### Q8c notes (click-to-raise, code shipped, live click open)
+
+- Notice target: every `Notice` maps to a `notify::Target` (`Chat { session_key }`, `Kanban { board, task_id }`, or `Window` when the id is empty). `KanbanBlocked` now carries `task_id`, taken from the blocked event.
+- Action path: `notify()` still hands the message to a detached thread. That thread calls `show()`, which adds the freedesktop `default` action, then `NotificationHandle::wait_for_action`. A click on the body (`action == "default"`, pure `action_target`) queues the target on an mpsc channel (`notify::Activations`). The GUI thread never waits.
+- Pump: `Shell::pumpAlerts` drains the channel, calls `window_alert::raise()` (C++ `hermes_request_activate`: un-minimize, raise, `requestActivate` on the first visible top-level window), then routes. Chat goes to `nav_to(chat)` and `openSessionRequested`. Kanban goes to `nav_to(kanban)` and `kanbanTaskRequested(board, task_id)`, which main.qml turns into `kanban.selectBoard` and `kanban.openTask`.
+- Gate: `container/run.sh smoke` EXIT=0 (497 unit tests, 5 new: routing per notice kind, missing-id fallback, default-action-only, activation queue drain order, cross-thread request). `container/run.sh clippy` EXIT=0.
+- Not verified (needs a session bus and an owner-approved click, gated card): the click on the live notification, whether the compositor honours `requestActivate` (focus-stealing prevention may refuse it; the urgency hint is still set), and the kanban open path on the live window. Each notice's `wait_for_action` thread lasts until the notification closes, so a notice nobody dismisses keeps one parked thread; the rate limit caps this.
+- Not done: the kanban open path selects the board from the notice, so it relies on the board still being present on the server. If the board was removed, `selectBoard` shows its existing "no longer available" error.
 
 ## Needs owner / orchestrator run
 
@@ -70,7 +79,7 @@ Interactive checks that need a real keyboard and mouse. The computer_use driver 
 - [ ] Palette `?` at 800 px: scroll with wheel, Up/Down keep the selection in view (offscreen capture verified; live keys not run).
 - [ ] Alt+Y / Alt+N / Alt+1..9 in an inline approval or batch clarify; Space in the composer while a prompt is pending.
 - [ ] Slash popup on the live window (Q11) and the composer's Tab/Enter completion.
-- [ ] Window urgency hint on the live window (Q8b; smoke-tested only) and click-to-raise from the notification (open, not started).
+- [ ] Window urgency hint on the live window (Q8b; smoke-tested only) and click-to-raise from the notification (Q8c; code shipped, live click not run).
 
 ## Owner manual test checklist (Omarchy)
 
