@@ -14,6 +14,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtTest
 
 import com.m57.rustyhermes 1.0
 
@@ -21,7 +22,9 @@ ApplicationWindow {
     id: root
     width: 960
     height: 640
-    visible: false
+    // Card t_3db2cca7: shown (offscreen) so the composer probe can take
+    // keyboard focus for the real key events the Space checks send.
+    visible: true
     color: Theme.colorBackground
 
     Chat {
@@ -99,6 +102,67 @@ ApplicationWindow {
             if (!promptList.command(command) && !transcript.command(command))
                 shell.declineKey()
         }
+    }
+
+    // Card t_3db2cca7: the composer under test (ChatComposer, as ChatScreen
+    // hosts it). Two probes, each a real key event (TestCase.keyClick) to the
+    // focused field: `composerDeclined` routes to the real shell sink, which
+    // declines a Space with no multi-select chip focused; `composerConsumed`
+    // routes to a stub sink that consumes every Space, as a focused chip does.
+    QtObject {
+        id: consumingShell
+        property int spaces: 0
+        function handleKey(key, mods, text) {
+            if (key === Qt.Key_Space)
+                spaces += 1
+            return key === Qt.Key_Space
+        }
+    }
+    ChatComposer {
+        id: composerDeclined
+        chat: chat
+        shell: shell
+        draftKey: "smoke-composer-declined"
+        x: 0
+        y: 560
+        width: 640
+    }
+    ChatComposer {
+        id: composerConsumed
+        chat: chat
+        shell: consumingShell
+        draftKey: "smoke-composer-consumed"
+        x: 0
+        y: 600
+        width: 640
+    }
+    TestCase {
+        id: keys
+        name: "composerKeys"
+        when: false
+    }
+
+    // Card t_3db2cca7: the two real-key checks, run once. A Space the sink
+    // declines (no chip focused) is typed; a Space the prompt consumes is not.
+    property bool composerKeysRan: false
+    function checkComposerKeys() {
+        if (composerKeysRan)
+            return
+        composerKeysRan = true
+        // keyClick pumps the event loop: keep the step driver quiet meanwhile.
+        driver.running = false
+        composerDeclined.forceActiveFocus()
+        keys.keyClick(Qt.Key_Space, 0)
+        const declined = composerDeclined.text
+        composerConsumed.forceActiveFocus()
+        keys.keyClick(Qt.Key_Space, 0)
+        driver.running = true
+        check(declined === " ",
+              "t_3db2cca7: a Space the prompt declines is typed in the composer",
+              "text=[" + declined + "]")
+        check(composerConsumed.text === "" && consumingShell.spaces === 1,
+              "t_3db2cca7: a Space the prompt consumes is not typed in the composer",
+              "text=[" + composerConsumed.text + "] spaces=" + consumingShell.spaces)
     }
 
     // Clipboard probe: paste() reads what the transcript copied.
@@ -494,6 +558,10 @@ ApplicationWindow {
             // Card t_1f7cf180: Space toggles the focused multi-select chip and
             // declines on a single-select one. Pressed twice on "lint", so the
             // answer below is unchanged.
+            // Card t_3db2cca7: real key events on the composer while the batch
+            // prompt waits, before the batch's focus moves (once: keyClick pumps
+            // events, which re-enters the step timer).
+            root.checkComposerKeys()
             const batchBlock = promptList.blockAt(0)
             if (!batchBlock)
                 return

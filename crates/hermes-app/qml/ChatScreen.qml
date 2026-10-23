@@ -259,60 +259,23 @@ Item {
             Layout.margins: Theme.spaceSm
             spacing: Theme.spaceSm
 
-            HTextArea {
+            ChatComposer {
                 id: composer
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(root.composerMaxHeight,
                                                  Math.max(root.composerMinHeight,
                                                           contentHeight + root.composerPad))
                 Layout.maximumHeight: root.composerMaxHeight
-                wrapMode: TextArea.Wrap
-                activeFocusOnTab: true
+                chat: root.bridge
+                shell: shell
+                slashOpen: slashPopup.open
+                draftKey: root.draftKey
+                restoringDraft: root.restoringDraft
                 placeholderText: chat.turning
                                  ? qsTr("Steer the running turn… (Enter steer, Esc interrupts)")
                                  : chat.canSubmit
                                    ? qsTr("Message the agent… (Enter send, Shift+Enter newline)")
                                    : qsTr("Connect a dashboard to chat")
-                onTextChanged: {
-                    if (!root.restoringDraft)
-                        chat.setDraft(root.draftKey, composer.text)
-                }
-                Keys.onPressed: (event) => {
-                    const k = event.key
-                    const shift = (event.modifiers & Qt.ShiftModifier) !== 0
-                    let forward = false
-                    if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !shift) {
-                        // Send, or steer a running turn (registry chat.send).
-                        forward = true
-                    } else if (k === Qt.Key_Up || k === Qt.Key_Down) {
-                        // Recall from an empty composer, or keep walking a
-                        // recalled message; typed text keeps the caret keys.
-                        forward = chat.composerRecalled || composer.text.length === 0
-                    } else if (k === Qt.Key_PageUp || k === Qt.Key_PageDown) {
-                        // Q5: PgUp/PgDn scroll the transcript from an EMPTY
-                        // composer (a typed draft keeps them for the caret).
-                        forward = composer.text.length === 0
-                    }
-                    // Q10: while a prompt waits, Tab (focus into the prompt)
-                    // and every Alt chord (Alt+Y/N, Alt+1..4) reach the
-                    // registry even from the composer.
-                    if (chat.promptIds.length > 0
-                            && (k === Qt.Key_Tab || k === Qt.Key_Backtab || (event.modifiers & Qt.AltModifier)))
-                        forward = true
-                    // Q11: an open slash popup takes its keys from the
-                    // composer (Up/Down select, Tab/Enter complete, Esc
-                    // closes). Shift+Enter stays a newline.
-                    if (slashPopup.open
-                            && (k === Qt.Key_Up || k === Qt.Key_Down || k === Qt.Key_Tab
-                                || k === Qt.Key_Backtab || k === Qt.Key_Escape
-                                || ((k === Qt.Key_Return || k === Qt.Key_Enter) && !shift)))
-                        forward = true
-                    // Shift+Tab arrives as Backtab; the registry knows Tab+Shift.
-                    if (forward && shell.handleKey(k === Qt.Key_Backtab ? Qt.Key_Tab : k,
-                                                   k === Qt.Key_Backtab ? (event.modifiers | Qt.ShiftModifier) : event.modifiers,
-                                                   event.text))
-                        event.accepted = true
-                }
             }
             HButton {
                 visible: chat.turning
