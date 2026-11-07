@@ -751,6 +751,10 @@ pub struct EngineState {
     pub usage_unavailable: bool,
     /// Pending approvals / clarify questions, in arrival order (card Q9).
     pub prompts: Vec<PendingPrompt>,
+    /// Card #1779: request ids of clarify prompts already answered, cancelled
+    /// or expired. A replayed `clarify.request` for one of these is dropped,
+    /// so an answered card never comes back (bounded, oldest first).
+    pub settled_clarify_ids: Vec<String>,
 }
 
 impl EngineState {
