@@ -312,6 +312,47 @@ Item {
                     }
                 }
 
+                // ── Daybreak (profile-wide; shown only when the catalog lists it) ──
+                Rectangle {
+                    visible: modelSettings.daybreakListed
+                    Layout.fillWidth: true
+                    implicitHeight: daybreakRow.implicitHeight + 2 * Theme.spaceSm
+                    radius: Theme.radiusSm
+                    color: Theme.colorSurface
+                    border.width: 1
+                    border.color: Theme.colorBorder
+
+                    RowLayout {
+                        id: daybreakRow
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceSm
+                        spacing: Theme.spaceSm
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            Label {
+                                text: qsTr("Daybreak")
+                                color: Theme.colorText
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Profile-wide; applies on the models that support it")
+                                color: Theme.colorTextDim
+                                font.pixelSize: Theme.fontSmall
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        HSwitch {
+                            checked: modelSettings.daybreakEnabled
+                            activeFocusOnTab: true
+                            onToggled: modelSettings.setDaybreak(checked)
+                        }
+                    }
+                }
+
                 // ── MoA editor (draft; only Save touches the wire) ──
                 Rectangle {
                     visible: root.moaOpen && modelSettings.moaPresent
@@ -635,6 +676,18 @@ Item {
                                               + (modelSettings.pickerRowCues[catalogRow.index] !== ""
                                                  ? "  ·  " + modelSettings.pickerRowCues[catalogRow.index] : "")
                                         color: Theme.colorTextDim
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    // Provider usage chip (mobile ProviderUsageChip): a limit or
+                                    // a low quota; empty and hidden while the provider is healthy.
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: modelSettings.pickerRowUsageTexts[catalogRow.index] !== ""
+                                        text: modelSettings.pickerRowUsageTexts[catalogRow.index]
+                                        color: modelSettings.pickerRowUsageLevels[catalogRow.index] === "warn"
+                                               ? Theme.colorWarning : Theme.colorTextDim
                                         font.pixelSize: Theme.fontSmall
                                         wrapMode: Text.Wrap
                                     }
