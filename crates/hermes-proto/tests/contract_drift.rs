@@ -556,18 +556,30 @@ fn plugins_manage_is_profile_injected_with_no_typed_profile_field() {
 
 #[test]
 fn no_skills_or_plugins_change_push_notifications_exist() {
-    // NO change-push events exist for skills/plugins (fixture
-    // `x-notifications` traced; the screens refresh manually + re-list after
-    // each action). If upstream ADDS one, the manual-refresh decision gets
-    // re-evaluated BEFORE it is consumed — never silently.
+    // NO change-push events exist for plugins (fixture `x-notifications`
+    // traced; the screens refresh manually + re-list after each action). If
+    // upstream ADDS one, the manual-refresh decision gets re-evaluated BEFORE
+    // it is consumed — never silently. `skills.changed` is pinned separately
+    // below (v0.22.7 added it; still unconsumed on mobile).
     let idx = contract();
-    for invented in ["skills.changed", "plugins.changed"] {
-        assert!(
-            !idx.notifications().any(|n| n == invented),
-            "the contract grew a '{invented}' notification — protocol-notes \
-             recorded none; re-evaluate the manual-refresh re-list decision"
-        );
-    }
+    assert!(
+        !idx.notifications().any(|n| n == "plugins.changed"),
+        "the contract grew a 'plugins.changed' notification — protocol-notes recorded none; re-evaluate the manual-refresh re-list decision"
+    );
+}
+
+#[test]
+fn skills_changed_is_a_contract_notification_with_no_consumer() {
+    // Contract v0.22.7 added `skills.changed` ("a skill root moved; refetch
+    // commands.catalog"). Mobile origin/main never consumes it (grep:
+    // app/src has no `skills.changed` literal), so the desktop keeps the
+    // manual-refresh decision and must NOT wire a consumer here. Re-evaluate
+    // before adding one (protocol-notes § Contract snapshot refresh).
+    let idx = contract();
+    assert!(
+        idx.notifications().any(|n| n == "skills.changed"),
+        "contract lost the skills.changed notification"
+    );
 }
 
 // ── E3.1: config-surface pins ───────────────────────────────────────────────
@@ -658,7 +670,6 @@ fn config_surface_has_no_change_notifications() {
     for name in [
         "config.changed",
         "env.changed",
-        "skills.changed",
         "plugins.changed",
         "toolsets.changed",
     ] {
@@ -911,6 +922,23 @@ fn session_usage_result_covers_every_fixture_property() {
     let props = schema["properties"].as_object().expect("properties");
     let mut sample = serde_json::Map::new();
     for (key, spec) in props {
+        // `$ref` members (e.g. PlanGauge) resolve to a minimal valid object
+        // built from the component's required keys.
+        if let Some(reference) = spec["anyOf"]
+            .as_array()
+            .and_then(|a| a.iter().find_map(|v| v["$ref"].as_str()))
+            .or_else(|| spec["$ref"].as_str())
+        {
+            let component = reference.rsplit('/').next().expect("component name");
+            let value = match component {
+                "PlanGauge" => {
+                    serde_json::json!({"id": "example", "label": "example", "used_bp": 1})
+                }
+                other => panic!("unhandled $ref in SessionUsageResult: {other}"),
+            };
+            sample.insert(key.clone(), value);
+            continue;
+        }
         let ty = spec["anyOf"]
             .as_array()
             .and_then(|a| a.iter().find(|v| v["type"] != "null"))
@@ -943,29 +971,31 @@ fn session_usage_result_covers_every_fixture_property() {
 }
 
 #[test]
-fn session_usage_push_payload_requires_usage_and_mirrors_the_usage_shape() {
+fn session_usage_push_payload_usage_is_optional_and_mirrors_the_usage_shape() {
+    // v0.22.7 relaxed the push payload: `usage` is no longer required (the
+    // fixture carries no `required` array), so `{}` decodes with usage None.
     let payload = fixture_schema("SessionUsagePayload");
     let required: Vec<&str> = payload["required"]
         .as_array()
-        .expect("SessionUsagePayload.required")
-        .iter()
-        .filter_map(|v| v.as_str())
-        .collect();
-    assert_eq!(required, ["usage"]);
+        .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+        .unwrap_or_default();
     assert!(
-        serde_json::from_value::<hermes_proto::params::SessionUsagePayload>(serde_json::json!({}))
-            .is_err(),
-        "payload without `usage` must not decode"
+        required.is_empty(),
+        "SessionUsagePayload grew required keys: {required:?} — update the typed Option<usage>"
     );
+    let empty: hermes_proto::params::SessionUsagePayload =
+        serde_json::from_value(serde_json::json!({})).expect("empty payload decodes");
+    assert!(empty.usage.is_none());
     let ok: hermes_proto::params::SessionUsagePayload = serde_json::from_value(
         serde_json::json!({"usage": {"model": "example-model", "input": 10, "cost_usd": 0.5}}),
     )
     .expect("nested usage decodes");
-    assert_eq!(ok.usage.input, Some(10));
-    assert_eq!(ok.usage.cost_usd, Some(0.5));
-    assert_eq!(ok.usage.output, None, "omitted key stays None, not zero");
+    let usage = ok.usage.expect("usage present");
+    assert_eq!(usage.input, Some(10));
+    assert_eq!(usage.cost_usd, Some(0.5));
+    assert_eq!(usage.output, None, "omitted key stays None, not zero");
     // The push `Usage` shape is the result shape minus the result-only
-    // `credits_lines` member.
+    // `credits_lines` and `credits_usage_window` members.
     let usage_keys: std::collections::BTreeSet<String> = fixture_schema("Usage")["properties"]
         .as_object()
         .expect("Usage properties")
@@ -977,7 +1007,7 @@ fn session_usage_push_payload_requires_usage_and_mirrors_the_usage_shape() {
             .as_object()
             .expect("result properties")
             .keys()
-            .filter(|k| k.as_str() != "credits_lines")
+            .filter(|k| !matches!(k.as_str(), "credits_lines" | "credits_usage_window"))
             .cloned()
             .collect();
     assert_eq!(

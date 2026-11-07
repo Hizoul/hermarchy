@@ -68,6 +68,8 @@ impl UsageSnapshot {
             cost_usd: new.cost_usd.or(prev.cost_usd),
             cost_status: new.cost_status.or_else(|| prev.cost_status.clone()),
             credits_lines: new.credits_lines.or_else(|| prev.credits_lines.clone()),
+            credits_usage_window: new.credits_usage_window.or(prev.credits_usage_window),
+            plan_gauge: new.plan_gauge.or_else(|| prev.plan_gauge.clone()),
         })
     }
 }

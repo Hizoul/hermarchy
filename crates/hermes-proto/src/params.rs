@@ -893,6 +893,15 @@ pub struct PluginsManageParams {
     /// only; arbitrary JSON values (mobile `JsonObject`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub values: Option<serde_json::Map<String, Value>>,
+    /// Contract v0.22.7 (`inspected_sha`): the SHA a reviewed install must
+    /// match. Not sent by mobile (mobile's install path is REST-only); typed
+    /// so the fixture-exact params gate stays green.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inspected_sha: Option<String>,
+    /// Contract v0.22.7 (`names`): multi-name remove/toggle. Not sent by
+    /// mobile; typed for the same fixture-exact gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
 }
 
 impl ContractParams for PluginsManageParams {
@@ -911,6 +920,8 @@ impl ContractParams for PluginsManageParams {
             reference: Some(String::new()),
             accept_capabilities: Some(false),
             values: Some(values),
+            inspected_sha: Some(String::new()),
+            names: Some(vec![String::new()]),
         }
     }
 
@@ -927,6 +938,8 @@ impl ContractParams for PluginsManageParams {
             ("ref", false),
             ("accept_capabilities", false),
             ("values", false),
+            ("inspected_sha", false),
+            ("names", false),
         ]
     }
 }
@@ -1290,14 +1303,38 @@ pub struct SessionUsageResult {
     pub cost_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits_lines: Option<Vec<String>>,
+    /// Contract v0.22.7, result-only (absent from the push `Usage` shape).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits_usage_window: Option<bool>,
+    /// Contract v0.22.7: window plan allowance for the status bar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_gauge: Option<PlanGauge>,
 }
 
-/// `session.usage` push payload (fixture `SessionUsagePayload`, `required:
-/// [usage]`, `additionalProperties: false`). Mid-turn tick; `message.complete`
-/// carries the authoritative final usage.
+/// Fixture `PlanGauge` (`gateway/session_usage.py::plan_gauge`): a window
+/// plan's allowance. `id`/`label`/`used_bp` are required upstream; read as
+/// `Option` like every other usage member (mobile merges partial frames).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PlanGauge {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Used allowance in basis points (1/100 of a percent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_bp: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at_ms: Option<i64>,
+}
+
+/// `session.usage` push payload (fixture `SessionUsagePayload`). Upstream
+/// relaxed `usage` to OPTIONAL (no `required` array; `additionalProperties:
+/// false` at the top level, the deprecated flat counters are not modelled).
+/// Mid-turn tick; `message.complete` carries the authoritative final usage.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct SessionUsagePayload {
-    pub usage: SessionUsageResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<SessionUsageResult>,
 }
 
 // ── Approvals + clarify (card Q9; docs/protocol-notes.md § Approvals + clarify)

@@ -5507,3 +5507,53 @@ or **N/A** (the surface does not exist on desktop; reason given).
   auth" section; `browser_supported` is recorded but unused). The Android
   `LoginKeepAliveService` (foreground service) and `GatewayBrowserLogin` have no
   desktop counterpart until that flow lands. Revisit with the flow itself.
+
+## Contract snapshot refresh — hermes-agent v0.22.7 (2026-11-07)
+
+Traced mobile source (read-only, `../mobile` origin/main a63a830d): the vendored
+fixture provenance `app/src/test/resources/gateway-contract/SOURCE`
+(repo `NousResearch/hermes-agent`, ref `v0.22.7`, sha `b200f5bc…`, 2026-11-03,
+path `apps/shared/src/gateway-contract.openrpc.json`) and the contract
+`openrpc.json` on that branch. The desktop `fixtures/SOURCE` now carries the
+same provenance. Supersedes the 2026-10-12 snapshot bullet above (`7cc3fb8c…`,
+258 methods) for every fact below.
+
+- Snapshot now: 259 methods, info title "Hermes TUI/Desktop gateway" (the
+  `1.3.2` title suffix is gone), 16 `x-server-requests` (adds `setup_beat`,
+  `theme.apply`, `theme.pick`), 78 `x-notifications` (adds `skills.changed`).
+- Methods ADDED (no typed descriptor; none is consumed by mobile yet, grep of
+  `app/src` on origin/main): `billing.keep_going_on_credits`,
+  `groups.attachment.download|upload`, `groups.context`, `groups.discard`,
+  `machine.facts`, `onboarding.set_run|skip|start`, `plugins.catalog.lookup`,
+  `subagent.roster`. Pin-only: contract-present, no desktop caller.
+- Methods REMOVED upstream: `browser.controller.detach|heartbeat|register|result`,
+  `onboarding.ensure_setup_profile|ensure_setup_session|mark_seen|record_failed_start|reset_setup_profile`,
+  `session.start_chat` (present in the 2026-10-12 fixture, never consumed by the
+  desktop; see the T3 name correction above). Mobile origin/main has zero references to any of them
+  (`git grep` on `app/src`). The desktop has NO typed params or descriptors for
+  them (`grep` of `crates/`: none), so there was nothing to remove or mark
+  legacy. The only remaining mentions are historical notes in this file and
+  `docs/PLAN.md`.
+- `skills.changed` push (v0.22.7): "a skill root moved; refetch
+  `commands.catalog`". Mobile origin/main does not consume it (no `skills.changed`
+  literal in `app/src`). Desktop keeps the manual-refresh decision; the
+  drift test pins it as contract-present with no consumer
+  (`skills_changed_is_a_contract_notification_with_no_consumer`). Re-evaluate
+  before wiring a consumer.
+- `plugins.manage` gained two optional params, `inspected_sha` (string) and
+  `names` (string array). Typed as `Option` on `PluginsManageParams` so the
+  fixture-exact params gate stays green. Mobile never sends them (the install
+  path is REST-only), so the desktop does not send them either.
+- `SessionUsageResult` gained `credits_usage_window` (bool, result-only; the push
+  `Usage` shape does not have it) and `plan_gauge` (`PlanGauge`: `id`, `label`,
+  `used_bp` required upstream, `resets_at_ms` optional). Typed as `Option` members
+  with a new `PlanGauge` struct. Source: fixture `SessionUsageResult`/`PlanGauge`.
+- `SessionUsagePayload` relaxed: `usage` is no longer required upstream (no
+  `required` array). The Rust type is now `Option<SessionUsageResult>`. The
+  deprecated flat top-level counters (`input_tokens`, `plan_gauge`, ...) are not
+  modelled (fixture marks them deprecated; the `usage` member is the read path,
+  see the fixture description). The drift test pins the relaxed shape.
+- `hermes-app` `UsageSnapshot::merge_with` (`crates/hermes-app/src/usage.rs`)
+  merges the two new `SessionUsageResult` members (`credits_usage_window`,
+  `plan_gauge`) like every other member: an omitted key keeps the previous
+  value. Required for the struct literal to compile.
