@@ -5443,3 +5443,67 @@ Trace source: `../mobile` (read-only). Paths are relative to
 - Not ported (mobile parity gaps): usage-ranked menu order, the Bot Chat
   special case for `/new`, and the local echo of the typed command as a user
   bubble (desktop shows only the result notice).
+
+## Connection and login hardening (mobile v3.0.1 security + auth — card t_df662fca, 2026-11-07)
+
+Each mobile commit checked against `../mobile` (origin/main) and the desktop code.
+Status: **ported**, **covered** (desktop already behaves as mobile after the fix),
+or **N/A** (the surface does not exist on desktop; reason given).
+
+- **d147b3e2 — cookie sent to non-server hosts — ported (guard + tests).** Mobile
+  `data/remote/CookieManager.kt`, `PersistentCookieJar.kt`. Desktop has no shared
+  cookie jar; the session lives in `RestClient.session_cookies` for one endpoint.
+  Hardening now in `rest/mod.rs`: `RestClient::is_dashboard_origin` (scheme+host+port
+  of the configured endpoint). `execute_url` stamps Bearer/Cookie and captures
+  `Set-Cookie` only for that origin. Tests: `dashboard_origin_is_scheme_host_and_port`,
+  `off_origin_request_gets_no_session_and_cannot_set_one`.
+- **961d1daa — external hosts gaining wildcard session trust — ported with the same
+  change.** Mobile `PersistentCookieJar.kt` (GHSA-2h88-cr8p-qm6g / jwpq). Desktop
+  equivalent: a foreign host can neither receive the session nor feed it via
+  `Set-Cookie`; a stored cookie from a host does not make it trusted (origin
+  equality only). Covered by the same tests.
+- **a96f326e — loopback session token login — covered.** Mobile
+  `AuthLoginViewModel.kt` (#1687): gate-down with no embedded SPA token must offer
+  manual token entry (TOKEN_ONLY), not a dead end. Desktop `connect.rs` `probe_url`
+  already maps gate-down without an SPA token to mode `"all"`, which shows the token
+  field AND the basic fields (QML `probeTokenMode` / `probeBasicMode`), so the manual
+  token login works. No change made; the fallback is intentionally superset-shaped.
+- **34a588d7 — read providers when a proxy gates /api/status with 401 — ported.**
+  Mobile `ui/authlogin/GatewayAuth.kt` `probeGatewayAuth`. Desktop `RestClient::probe`:
+  a 401 on `api/status` whose `api/auth/providers` lists providers returns a
+  `Gate::Gated` result (`auth_required: true`, `browser_supported: false`). A 401 with
+  no providers stays `AuthExpired`. Tests: `probe_proxy_gated_status_401_still_reads_providers`,
+  `probe_status_401_without_providers_stays_auth_expired` (`tests/rest_auth.rs`).
+- **ae028175 — offer sign-in providers in the re-login dialog — covered.** Mobile
+  moved re-login into `ChatReloginController` with a dialog. Desktop has no re-login
+  dialog: a typed `AuthExpired` (`UiError.auth_stale`, `chrome`/`connect.rs`) routes the
+  user to the Connect screen, which re-probes and lists the gateway's providers
+  (password form for password providers; browser ones are not supported, see below).
+  The app-wide notice (80c7d295) points there.
+- **4ea0f7c6 — Tailscale MagicDNS as local for the LAN gate — N/A.** Mobile
+  `data/remote/LocalNetwork.kt` exists only for the Android 17 `ACCESS_LOCAL_NETWORK`
+  runtime permission. Desktop has no such permission gate and no LAN check to
+  adjust.
+- **80c7d295 — app-wide connection-lost banner — ported (QML).** Mobile
+  `ui/common/OfflineBanner.kt` + `HermesScaffold.kt`. Desktop `main.qml` shows a
+  slim strip over the screen stack when a profile is connected
+  (`app.connectedName !== ""`) and `chat.gatewayLabel` is `disconnected`,
+  `reconnecting`, or `auth_expired`. It appears after 1 500 ms (mobile
+  `OFFLINE_BANNER_DELAY_MS`) and stays hidden while `connecting`. Desktop has no
+  per-chat banner, so the strip is shown on every screen, chat included (mobile
+  opts chat out). Colors: `Theme.colorWarningContainer` / `colorOnWarning`.
+- **6ef0b15b — retry a booting gateway on a short ceiling — ported.** Mobile
+  `data/ws/ReconnectPolicy.kt` (`SERVER_NOT_READY_CEILING_MS = 3000`) and
+  `WsTransport.kt`. Desktop: ticket mint 5xx now maps to
+  `CredentialError::ServerNotReady` (408/429 stay `Transient`; the handshake's
+  5xx and transport errors are unchanged). `ws/client.rs` routes it through
+  `AttemptFailure::ServerNotReady` and calls `ReconnectPolicy::advance_server_not_ready()`,
+  which pins the ceiling at 3 000 ms instead of doubling. `kanban_events.rs` treats
+  it like `Transient` (the tail reconnects). Tests: `server_errors_are_server_not_ready`
+  (`ws/credentials.rs`), `server_not_ready_pins_short_ceiling_instead_of_doubling`
+  (`ws/reconnect.rs`).
+- **4d7f680c — keep the UI responsive during browser sign-in — N/A.** The browser
+  (native PKCE) sign-in flow is not ported to desktop (see the "Gateway REST API +
+  auth" section; `browser_supported` is recorded but unused). The Android
+  `LoginKeepAliveService` (foreground service) and `GatewayBrowserLogin` have no
+  desktop counterpart until that flow lands. Revisit with the flow itself.
