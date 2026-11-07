@@ -5557,3 +5557,50 @@ same provenance. Supersedes the 2026-10-12 snapshot bullet above (`7cc3fb8c…`,
   merges the two new `SessionUsageResult` members (`credits_usage_window`,
   `plan_gauge`) like every other member: an omitted key keeps the previous
   value. Required for the struct literal to compile.
+
+## Sessions history parity with mobile v3.0.1 (QoL card t_165a337e — decisions, 2026-11-07)
+
+Scope check against `mobile` origin/main. Each upstream item is either recorded
+as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
+`session.active_list` snapshot, flat list, search filter, read-only rows.
+
+- **ecc05152 (#1642) status kinds — partial.** Mobile source:
+  `app/src/main/java/com/m57/hermescontrol/data/model/SessionLiveStatus.kt`
+  (WORKING, WAITING, WAITING_APPROVAL, WAITING_CLARIFY, DONE, FAILED) and
+  `ui/sessions/SessionLiveStatusReducer.kt`. Desktop keeps Running / Needs input
+  (`LiveStatus` in `sessions.rs`). Reason the approval/clarify split is not ported:
+  the `session.active_list` wire only says `working`/`waiting`
+  (`data/ws/SessionLiveStatusSource.kt`), and the approval/clarify events that
+  refine it arrive on the owning chat transport, which the sessions engine's
+  second connection never receives (see the sessions-engine notes above). DONE
+  and FAILED derive from the shared-DB fields listed under 7166fa75, which desktop
+  does not read. Revisit with a REST or event-fed source.
+- **7166fa75 (#1732) shared unread and activity badges — deferred, not
+  implemented.** Mobile source: `data/session/SessionSharedStatus.kt`,
+  `data/session/SessionReadMarker.kt`, `data/model/SessionListResponse.kt`
+  (`last_activity_at`, `last_activity_description`, `last_read_at`, `unread`).
+  Those fields exist only on the REST `GET api/sessions` row. The desktop
+  sessions engine has no REST list fetch and the typed WS row
+  (`hermes-proto` `SessionListRow`) carries none of them. Needs an owner
+  decision on a REST list path and on the read-marker write (`PATCH`), which
+  is a new write surface.
+- **daab19e9 (#1647) reset sessions as independent conversations — N/A.**
+  Mobile source: `data/model/SessionBranchTree.kt`, `SessionListResponse.kt`
+  (`_reset_from`, `_branched_from`). Desktop builds no branch tree: every WS row
+  is its own list entry, so a `/new` reset (same `parent_session_id`) already
+  shows as a separate chat. Mobile's change fixes the tree grouping that desktop
+  does not have. Re-check if a tree view is added.
+- **0d690045 (#1654) stale rename snapshots, 0d3ac495 (#1663) fenced pin/archive/
+  rename writes — N/A on the current screen.** Mobile sources:
+  `ui/sessions/SessionEditSnapshot.kt`, `SessionsViewModel.kt`. The desktop
+  Sessions screen has no rename, pin, or archive action, so there is no write to
+  fence and no edit to snapshot. The gateway methods exist in the contract
+  (`session.title`, `session.archive`, `session.set_hidden`) if an action surface
+  is added later.
+- **306aaff8 (#1633) scoped Undo for pin/archive, 7249078e prune archived chats,
+  85fe38eb archive toggle placement — deferred, not implemented.** Mobile sources:
+  `ui/sessions/SessionHistoryUndo.kt`, `HistoryActionSnackbarHost.kt`,
+  `SessionsScreen.kt`, `ui/sessions/components/SessionActionMenu.kt`. These are
+  features of a history-action menu desktop does not have yet. Port them together
+  with the item above, as one card, once the owner picks the action scope.
+
