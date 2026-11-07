@@ -46,6 +46,10 @@ pub mod qobject {
         )]
         #[qproperty(QString, toast, READ, NOTIFY = plugins_changed)]
         #[qproperty(QString, busy_row, cxx_name = "busyRow", READ, NOTIFY = plugins_changed)]
+        #[qproperty(bool, update_all_busy, cxx_name = "updateAllBusy", READ, NOTIFY = plugins_changed)]
+        #[qproperty(bool, auto_update_busy, cxx_name = "autoUpdateBusy", READ, NOTIFY = plugins_changed)]
+        #[qproperty(bool, auto_apply, cxx_name = "autoApply", READ, NOTIFY = plugins_changed)]
+        #[qproperty(i32, check_hours, cxx_name = "checkHours", READ, NOTIFY = plugins_changed)]
         #[qproperty(bool, install_busy, cxx_name = "installBusy", READ, NOTIFY = plugins_changed)]
         #[qproperty(i32, install_done_seq, cxx_name = "installDoneSeq", READ, NOTIFY = plugins_changed)]
         #[qproperty(bool, providers_busy, cxx_name = "providersBusy", READ, NOTIFY = plugins_changed)]
@@ -90,6 +94,16 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "rescan"]
         fn rescan(self: Pin<&mut Self>);
+
+        /// Card #1783: unattended update of every plugin the backend plan moves.
+        #[qinvokable]
+        #[cxx_name = "updateAll"]
+        fn update_all(self: Pin<&mut Self>);
+
+        /// Card #1783: the profile's auto-update switch (`plugins.auto_apply`).
+        #[qinvokable]
+        #[cxx_name = "setAutoUpdate"]
+        fn set_auto_update(self: Pin<&mut Self>, enable: bool);
 
         #[qinvokable]
         #[cxx_name = "setTab"]
@@ -197,6 +211,10 @@ pub struct PluginsRust {
     error_auth_stale: bool,
     toast: QString,
     busy_row: QString,
+    update_all_busy: bool,
+    auto_update_busy: bool,
+    auto_apply: bool,
+    check_hours: i32,
     install_busy: bool,
     install_done_seq: i32,
     providers_busy: bool,
@@ -233,6 +251,10 @@ impl Default for PluginsRust {
             error_auth_stale: false,
             toast: QString::default(),
             busy_row: QString::default(),
+            update_all_busy: false,
+            auto_update_busy: false,
+            auto_apply: false,
+            check_hours: 24,
             install_busy: false,
             install_done_seq: 0,
             providers_busy: false,
@@ -279,6 +301,10 @@ impl qobject::Plugins {
             rust.error_auth_stale = snapshot.error_auth_stale;
             rust.toast = QString::from(snapshot.toast.as_str());
             rust.busy_row = QString::from(snapshot.busy_row.as_str());
+            rust.update_all_busy = snapshot.update_all_busy;
+            rust.auto_update_busy = snapshot.auto_update_busy;
+            rust.auto_apply = snapshot.auto_apply;
+            rust.check_hours = i32::try_from(snapshot.check_hours).unwrap_or(24);
             rust.install_busy = snapshot.install_busy;
             rust.install_done_seq = i32::try_from(snapshot.install_done_seq).unwrap_or(i32::MAX);
             rust.providers_busy = snapshot.providers_busy;
@@ -310,6 +336,14 @@ impl qobject::Plugins {
 
     pub fn rescan(self: Pin<&mut Self>) {
         self.as_ref().rust().engine.rescan();
+    }
+
+    pub fn update_all(self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.update_all();
+    }
+
+    pub fn set_auto_update(self: Pin<&mut Self>, enable: bool) {
+        self.as_ref().rust().engine.set_auto_update(enable);
     }
 
     pub fn set_tab(self: Pin<&mut Self>, tab: &QString) {

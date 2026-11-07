@@ -124,6 +124,27 @@ Item {
 
             Item { Layout.fillWidth: true }
 
+            // Card #1783: the profile's auto-update switch (backend-owned).
+            Label {
+                text: qsTr("Auto-update")
+                color: Theme.colorTextDim
+                font.pixelSize: Theme.fontSmall
+            }
+
+            HSwitch {
+                checked: plugins.autoApply
+                enabled: !plugins.autoUpdateBusy
+                activeFocusOnTab: true
+                onToggled: plugins.setAutoUpdate(checked)
+            }
+
+            HButton {
+                text: plugins.updateAllBusy ? qsTr("Updating…") : qsTr("Update all")
+                enabled: !plugins.updateAllBusy && !plugins.rescanBusy
+                activeFocusOnTab: true
+                onClicked: plugins.updateAll()
+            }
+
             HButton {
                 text: plugins.rescanBusy ? qsTr("Rescanning…") : qsTr("Rescan")
                 enabled: !plugins.rescanBusy
