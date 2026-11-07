@@ -435,10 +435,21 @@ impl RestClient {
         }
     }
 
+    /// Whether `url` is on the configured dashboard's origin (scheme, host,
+    /// port). Session credentials and `Set-Cookie` capture are trusted ONLY
+    /// for this origin (mobile GHSA-2h88-cr8p-qm6g / GHSA-jwpq-cqr7-4xf2: a
+    /// third-party host must never receive or feed the dashboard session).
+    fn is_dashboard_origin(&self, url: &url::Url) -> bool {
+        url.origin() == self.endpoint.base_url().origin()
+    }
+
     /// Stamp credentials per the active mode (mobile `restAuthInterceptor`):
     /// Bearer in token mode (blank token ⇒ nothing), session cookie in Basic
-    /// mode, never both.
-    fn stamp_auth(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    /// mode, never both. Off-origin URLs get no credentials at all.
+    fn stamp_auth(&self, req: reqwest::RequestBuilder, url: &url::Url) -> reqwest::RequestBuilder {
+        if !self.is_dashboard_origin(url) {
+            return req;
+        }
         match &self.mode {
             AuthMode::Token { token } => {
                 if token.is_empty() {
@@ -481,8 +492,9 @@ impl RestClient {
         url: url::Url,
         body: Option<serde_json::Value>,
     ) -> Result<reqwest::Response, RestError> {
-        let req = client.request(method, url);
-        let req = self.stamp_auth(req);
+        let trusted = self.is_dashboard_origin(&url);
+        let req = client.request(method, url.clone());
+        let req = self.stamp_auth(req, &url);
         let req = match body {
             Some(b) => req.json(&b),
             None => req,
@@ -490,7 +502,9 @@ impl RestClient {
         let response = req.send().await.map_err(|e| RestError::Connection {
             message: e.to_string(),
         })?;
-        self.capture_session_cookies(response.headers());
+        if trusted {
+            self.capture_session_cookies(response.headers());
+        }
         Ok(response)
     }
 
@@ -611,7 +625,24 @@ impl RestClient {
             .execute(&self.short, reqwest::Method::GET, "api/status", None)
             .await?;
         if !response.status().is_success() {
-            return Err(classify_response(response).await);
+            let err = classify_response(response).await;
+            // Mobile 34a588d7: a reverse proxy may gate `api/status` itself
+            // with 401. The sign-in options are still readable, so a gate
+            // answer with published providers is a gated dashboard.
+            if matches!(err, RestError::AuthExpired { .. }) {
+                if let Some(providers) = self.fetch_auth_providers().await.filter(|p| !p.is_empty())
+                {
+                    return Ok(ProbeResult {
+                        status: StatusInfo {
+                            auth_required: true,
+                            ..StatusInfo::default()
+                        },
+                        gate: Gate::Gated { providers },
+                        browser_supported: false,
+                    });
+                }
+            }
+            return Err(err);
         }
         let text = read_body(response).await?;
         let status: StatusInfo = serde_json::from_str(&text).map_err(|e| RestError::Decode {
@@ -912,5 +943,78 @@ mod tests {
         assert!(providers[0].supports_password);
         assert_eq!(providers[1].name, "oidc");
         assert!(!providers[1].supports_password);
+    }
+
+    #[test]
+    fn dashboard_origin_is_scheme_host_and_port() {
+        let client = RestClient::builder(ServerEndpoint::parse("http://127.0.0.1:9119").unwrap())
+            .build()
+            .unwrap();
+        let on = |raw: &str| client.is_dashboard_origin(&url::Url::parse(raw).unwrap());
+        assert!(on("http://127.0.0.1:9119/api/status"));
+        assert!(on("http://127.0.0.1:9119/other/path?q=1"));
+        // Foreign host, other port, other scheme: never trusted.
+        assert!(!on("http://evil.example:9119/api/status"));
+        assert!(!on("http://127.0.0.1:9120/api/status"));
+        assert!(!on("https://127.0.0.1:9119/api/status"));
+        // Same host name with a different suffix is a different origin.
+        assert!(!on("http://127.0.0.1.evil.example:9119/"));
+    }
+
+    #[tokio::test]
+    async fn off_origin_request_gets_no_session_and_cannot_set_one() {
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let dashboard = MockServer::start().await;
+        let foreign = MockServer::start().await;
+        // The foreign host answers with a session-named cookie; it must not
+        // be captured (GHSA-2h88-cr8p-qm6g: a third party feeding the jar).
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .append_header("set-cookie", "hermes_session_at=attacker; Path=/"),
+            )
+            .mount(&foreign)
+            .await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&dashboard)
+            .await;
+
+        let client = RestClient::builder(ServerEndpoint::parse(&dashboard.uri()).unwrap())
+            .auth_mode(AuthMode::Basic {
+                username: "u".to_owned(),
+                password: "p".to_owned(),
+            })
+            .build()
+            .unwrap();
+        client.set_session_cookie(Some("genuine"));
+
+        let foreign_url = url::Url::parse(&format!("{}/asset.png", foreign.uri())).unwrap();
+        let response = client
+            .execute_url(&client.http, reqwest::Method::GET, foreign_url, None)
+            .await
+            .unwrap();
+        assert!(response.status().is_success());
+
+        // The foreign request carried no Cookie (checked by the recorded request).
+        let seen = foreign.received_requests().await.unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(!seen[0].headers.contains_key("cookie"));
+        // And its Set-Cookie did not replace the genuine dashboard session.
+        assert_eq!(client.session_cookie().as_deref(), Some("genuine"));
+
+        // Same-origin traffic still carries and captures the session.
+        let own_url = client.endpoint().resolve("api/x").unwrap();
+        let _ = client
+            .execute_url(&client.http, reqwest::Method::GET, own_url, None)
+            .await;
+        let own = dashboard.received_requests().await.unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(
+            own[0].headers.get("cookie").map(|v| v.to_str().unwrap()),
+            Some("hermes_session_at=genuine")
+        );
     }
 }

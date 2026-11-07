@@ -2302,3 +2302,69 @@ async fn plugins_calls_401_in_cookie_mode_is_typed_auth_expired_never_retried() 
     assert!(matches!(err, RestError::AuthExpired { .. }));
     server.verify().await;
 }
+
+#[tokio::test]
+async fn probe_proxy_gated_status_401_still_reads_providers() {
+    // Mobile 34a588d7: a reverse proxy answers /api/status with 401 but the
+    // dashboard publishes its sign-in options — the gate is engaged, not stale.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("proxy login"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/auth/providers"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "providers": [
+                {"name": "basic", "display_name": "Password", "supports_password": true}
+            ]
+        })))
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: String::new(),
+        },
+    );
+    let result = client
+        .probe()
+        .await
+        .expect("probe succeeds behind proxy gate");
+    match result.gate {
+        Gate::Gated { providers } => {
+            assert_eq!(providers.len(), 1);
+            assert_eq!(providers[0].name, "basic");
+            assert!(providers[0].supports_password);
+        }
+        other => panic!("expected gated, got {other:?}"),
+    }
+    assert!(result.status.auth_required);
+    assert!(!result.browser_supported);
+}
+
+#[tokio::test]
+async fn probe_status_401_without_providers_stays_auth_expired() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/status"))
+        .respond_with(ResponseTemplate::new(401).set_body_string("nope"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/auth/providers"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"providers": []})))
+        .mount(&server)
+        .await;
+
+    let client = client_at(
+        &server.uri(),
+        AuthMode::Token {
+            token: String::new(),
+        },
+    );
+    let err = client.probe().await.expect_err("no providers, no gate");
+    assert!(matches!(err, RestError::AuthExpired { .. }), "{err:?}");
+}
