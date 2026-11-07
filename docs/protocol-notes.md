@@ -5604,3 +5604,62 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
   features of a history-action menu desktop does not have yet. Port them together
   with the item above, as one card, once the owner picks the action scope.
 
+
+## Profile PIN lock and device-local profile state (mobile v3.0.1 — card t_2082caf7, 2026-11-07)
+
+Mobile sources (commit ids, all in `../mobile`): `4c271e2e` (#1652) PIN profile
+lock, `profilelock/ProfileLock.kt` + `ProfileLockStore.kt`; `3e841c72` (#1765)
+device-local active profile, `data/session/ActiveProfileSource.kt`;
+`4434ebbc` (#1747/#1749) device-local agent display name,
+`data/local/AgentDisplayName.kt`.
+
+### Profile lock — ported (store + read path)
+
+- Storage (owner decision, option B): `profile_lock.toml` (0600) in the config
+  dir, sibling of `profiles.toml`. Stores only the PBKDF2-HMAC-SHA256 hash and
+  the 16-byte salt, hex-encoded. The PIN is never written.
+- Parameters match mobile: 120 000 iterations, 256-bit output, 4-8 digit PIN,
+  5 failed attempts then a 30 s cooldown (`ProfileLock.MAX_ATTEMPTS`,
+  `LOCKOUT_MS`). The compare is constant-time (mobile `MessageDigest.isEqual`).
+- Fail closed (mobile `ProfileLockStore.read`): a present-but-malformed or
+  incomplete policy file reads as enabled with no target. No PIN unlocks it.
+  Recovery is deleting the file by hand. Too-new versions are refused.
+- Gates exposed by `ProfileLock`: `allows_active_profile`, `allows_connection`
+  (mobile `allowsActiveProfile` / `allowsConnection`).
+- Crates added to `hermes-store`: `pbkdf2 0.12`, `sha2 0.10`, `getrandom 0.3`
+  (all RustCrypto or already in the lock file).
+- Not yet wired: the lock dialog, the navigation/route gate and the RPC gates
+  (mobile `allows`, `allowsRpc`, `allowsSlashCommand`). Those need desktop UI
+  work and a card of their own.
+
+### System-auth app lock (mobile `58e5cd23`, #1622) — NOT ported
+
+Owner decision: the Android system-auth app lock (`applock/AppLockStore`, the
+biometric/device-credential prompt) is Android-only and is not ported. The
+desktop profile PIN lock above is the only app-lock surface.
+
+### Device-local active profile (mobile `3e841c72`, #1764/#1765) — read path ported
+
+- Storage: `device.toml` (0600), `active_profile` keyed by connection profile
+  id, and `agent_names` (see next bullet). Device-local, never sent to the
+  server.
+- Read path: `hermes-app` `model.rs` `fetch_active_profile` prefers the
+  device-local pick for the wired connection. It falls back to the server's
+  sticky active profile only when the device has no pick. Mobile's
+  `ProfileSwitchCoordinator` no longer calls `POST api/profiles/active`. The
+  desktop has no profile-switch writer yet, so nothing sets the device pick
+  today. The write side (a profile picker that calls
+  `DevicePrefs::set_active_profile`) needs a UI card.
+- Desktop delta: no server `set_active_profile` call exists to remove, so
+  nothing is deleted. The server's sticky profile is only read as fallback.
+
+### Device-local agent display name (mobile `4434ebbc`, #1747) — store ported
+
+- `DevicePrefs::resolved_agent_name` mirrors mobile `AgentDisplayName.resolve`:
+  custom name, then profile name, then `Hermes` for the default or blank profile.
+- Custom names are stored per connection + profile, using mobile's
+  length-prefixed key (`agent_key`). They are trimmed and capped at 40 chars.
+  A blank name clears the custom name. `rename_agent_name` moves a custom name
+  when the server profile is renamed. The custom name never renames the server
+  profile.
+- Not yet wired: the agent-name dialog and the chat header label.
