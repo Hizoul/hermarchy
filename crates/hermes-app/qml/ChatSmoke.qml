@@ -675,12 +675,66 @@ ApplicationWindow {
                 return
             check(chat.rowTexts[help].indexOf("/usage — Show token usage") !== -1,
                   "Q11: /help lists the commands as a system notice")
+            root.step = 133
+            return
+        }
+        case 133: {
+            // Card t_184026a8: the agent row's hover Copy button reserves its
+            // slot. Showing it on hover (a real mouse move) must leave the
+            // message geometry identical to the hidden state.
+            var agent = findRow(function(kind, text) {
+                return kind === "agent" && text.indexOf("final") !== -1
+            })
+            if (agent === -1)
+                return
+            var arow = transcript.rowAt(agent)
+            var copyBtn = arow ? arow.copyButton() : null
+            check(copyBtn !== null, "t_184026a8: the agent row exposes its Copy button")
+            if (copyBtn === null) {
+                root.finish()
+                return
+            }
+            // Scroll the row into the transcript viewport so a real pointer
+            // position lands on it (rows above the viewport sit off-window).
+            var rowTop = arow.mapToItem(transcript.flick.contentItem, 0, 0).y
+            transcript.flick.contentY = Math.max(0, Math.min(transcript.maxY(), rowTop))
+            transcript.settle()
+            var vp = transcript.mapToItem(root.contentItem, 0, 0)
+            var at = arow.mapToItem(root.contentItem, 0, 0).y
+            var visTop = Math.max(at, vp.y)
+            var visBot = Math.min(at + arow.height, vp.y + transcript.height)
+            check(visBot > visTop, "t_184026a8: the agent row is in the viewport",
+                  visTop + " .. " + visBot)
+            var hiddenGeom = root.copyGeometry(arow, copyBtn)
+            check(copyBtn.opacity === 0 && !copyBtn.enabled,
+                  "t_184026a8: the Copy button is hidden at rest")
+            var p = { x: vp.x + transcript.width / 2, y: (visTop + visBot) / 2 }
+            keys.mouseMove(root.contentItem, p.x, p.y)
+            transcript.settle()
+            var shownGeom = root.copyGeometry(arow, copyBtn)
+            check(copyBtn.opacity === 1 && copyBtn.enabled,
+                  "t_184026a8: the Copy button shows on hover")
+            check(JSON.stringify(hiddenGeom) === JSON.stringify(shownGeom),
+                  "t_184026a8: hover does not change the message geometry",
+                  JSON.stringify(hiddenGeom) + " vs " + JSON.stringify(shownGeom))
+            keys.mouseMove(root.contentItem, -1, -1)
             root.finish()
             return
         }
         default:
             return
         }
+    }
+
+    // Card t_184026a8: the layout geometry of an agent row and its Copy
+    // slot, in window coordinates (rowY) and row coordinates (the rest).
+    function copyGeometry(r, c) {
+        var o = r.mapToItem(root.contentItem, 0, 0)
+        var cp = c.mapToItem(r, 0, 0)
+        var be = r.bodyEdit()
+        var bp = be.mapToItem(r, 0, 0)
+        return { rowY: o.y, rowH: r.height, bodyY: bp.y, bodyH: be.height,
+                 copyX: cp.x, copyY: cp.y, copyW: c.width, copyH: c.height }
     }
 
     // The names the slash popup currently offers, in row order.
