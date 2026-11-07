@@ -116,6 +116,7 @@ pub mod qobject {
         #[qproperty(i32, zoom_percent, cxx_name = "zoomPercent", READ, NOTIFY = state_changed)]
         #[qproperty(bool, rail_collapsed, cxx_name = "railCollapsed", READ, NOTIFY = state_changed)]
         #[qproperty(bool, desktop_notifications, cxx_name = "desktopNotifications", READ, NOTIFY = state_changed)]
+        #[qproperty(bool, kanban_alerts, cxx_name = "kanbanAlerts", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, screen_hints, cxx_name = "screenHints", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, screen_short_labels, cxx_name = "screenShortLabels", READ, NOTIFY = state_changed)]
         #[qproperty(QString, current_label, cxx_name = "currentLabel", READ, NOTIFY = state_changed)]
@@ -289,6 +290,12 @@ pub mod qobject {
         #[cxx_name = "setDesktopNotifications"]
         fn set_desktop_notifications(self: Pin<&mut Self>, enabled: bool);
 
+        /// Card #1657: the app-local "Kanban alerts" switch. Persists to
+        /// window.json at once (selftest never writes).
+        #[qinvokable]
+        #[cxx_name = "setKanbanAlerts"]
+        fn set_kanban_alerts(self: Pin<&mut Self>, enabled: bool);
+
         /// Q10: the chat page reports whether an inline prompt waits, so the
         /// prompt keys (Alt+Y, Alt+1..4, Tab) are live only then.
         #[qinvokable]
@@ -353,6 +360,7 @@ pub struct ShellRust {
     zoom_percent: i32,
     rail_collapsed: bool,
     desktop_notifications: bool,
+    kanban_alerts: bool,
     screen_hints: QStringList,
     screen_short_labels: QStringList,
     current_label: QString,
@@ -375,6 +383,9 @@ impl Default for ShellRust {
         // Q8: the saved switch seeds the notification gate before any engine runs.
         let desktop_notifications = saved.as_ref().is_none_or(|s| s.desktop_notifications);
         notify::gate().set_enabled(desktop_notifications);
+        // Card #1657: the saved Kanban alerts switch seeds the gate the same way.
+        let kanban_alerts = saved.as_ref().is_none_or(|s| s.kanban_alerts);
+        notify::gate().set_kanban_enabled(kanban_alerts);
         Self {
             // First registry screen is the landing screen (unless restored).
             current_screen: QString::from(landing.id),
@@ -411,6 +422,7 @@ impl Default for ShellRust {
                 .map_or(chrome::ZOOM_DEFAULT, |s| s.zoom_percent),
             rail_collapsed: saved.as_ref().is_some_and(|s| s.rail_collapsed),
             desktop_notifications,
+            kanban_alerts,
             screen_hints: qsl_owned(SCREENS.iter().map(|s| chrome::rail_hint(s.id))),
             screen_short_labels: qsl(SCREENS.iter().map(|s| chrome::screen_short_label(s.id))),
             current_label: QString::from(landing.label),
@@ -475,6 +487,7 @@ impl ShellRust {
             rail_collapsed: self.rail_collapsed,
             screen: self.current_screen.to_string(),
             desktop_notifications: self.desktop_notifications,
+            kanban_alerts: self.kanban_alerts,
             ..geometry
         }
     }
@@ -1036,6 +1049,18 @@ impl qobject::Shell {
         }
         shell.desktop_notifications = enabled;
         notify::gate().set_enabled(enabled);
+        shell.save_state();
+        self.as_mut().state_changed();
+    }
+
+    /// Card #1657: the app-local "Kanban alerts" switch (Settings → Desktop).
+    pub fn set_kanban_alerts(mut self: Pin<&mut Self>, enabled: bool) {
+        let shell = self.as_mut().rust_mut().get_mut();
+        if shell.kanban_alerts == enabled {
+            return;
+        }
+        shell.kanban_alerts = enabled;
+        notify::gate().set_kanban_enabled(enabled);
         shell.save_state();
         self.as_mut().state_changed();
     }

@@ -164,6 +164,35 @@ pub fn blocked_notice(
     })
 }
 
+/// Card #1598: the desktop notice for a `completed` transition on the
+/// selected board, or `None`. Same freshness rule as [`blocked_notice`]: a
+/// replayed completion older than [`BLOCKED_FRESH_SECS`] is history.
+pub fn completed_notice(
+    event: &hermes_proto::KanbanEvent,
+    board: &str,
+    columns: &[KanbanColumn],
+    now_unix: i64,
+) -> Option<crate::notify::Notice> {
+    if event.kind != "completed" {
+        return None;
+    }
+    let created = event.created_at?;
+    if now_unix.saturating_sub(created) > BLOCKED_FRESH_SECS {
+        return None;
+    }
+    let task_id = event.task_id.as_deref()?;
+    let title = columns
+        .iter()
+        .flat_map(|c| c.tasks.iter())
+        .find(|t| t.id == task_id)
+        .map_or_else(|| task_id.to_owned(), |t| t.title.clone());
+    Some(crate::notify::Notice::KanbanCompleted {
+        board: board.to_owned(),
+        title,
+        task_id: task_id.to_owned(),
+    })
+}
+
 /// Current Unix time in seconds (0 when the clock is before the epoch).
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now()
@@ -1962,10 +1991,14 @@ impl EngineTask {
     fn handle_tail_events(&mut self, envelope: KanbanEventsEnvelope) {
         self.fixture_events_seen += 1;
         // Q8: a task on the selected board just went to needs_input.
+        // #1598: or just finished. Both gated by the Kanban alerts switch.
         if let Some(board) = self.selected_board.clone() {
             let now = unix_now();
             for event in &envelope.events {
                 if let Some(notice) = blocked_notice(event, &board, &self.columns, now) {
+                    crate::notify::notify(&notice);
+                }
+                if let Some(notice) = completed_notice(event, &board, &self.columns, now) {
                     crate::notify::notify(&notice);
                 }
             }
@@ -3096,6 +3129,30 @@ fn append_unblocked_event(base: &mut serde_json::Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Card #1598: a fresh `completed` event notifies; a replayed one and
+    /// other kinds do not.
+    #[test]
+    fn completed_notice_is_fresh_only_and_kind_exact() {
+        let now = 10_000;
+        let event = |kind: &str, created_at: i64| -> hermes_proto::KanbanEvent {
+            serde_json::from_value(json!({
+                "id": 1,
+                "kind": kind,
+                "task_id": "t_1",
+                "created_at": created_at,
+            }))
+            .unwrap()
+        };
+        let notice = completed_notice(&event("completed", now), "b", &[], now)
+            .expect("a fresh completion notifies");
+        assert!(matches!(
+            notice,
+            crate::notify::Notice::KanbanCompleted { ref task_id, .. } if task_id == "t_1"
+        ));
+        assert!(completed_notice(&event("completed", now - 600), "b", &[], now).is_none());
+        assert!(completed_notice(&event("blocked", now), "b", &[], now).is_none());
+    }
 
     // ── cursor math ─────────────────────────────────────────────────────
     // The client owns cursor advancement (mobile: the batch arrives AFTER

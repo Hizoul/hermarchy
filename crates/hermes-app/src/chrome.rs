@@ -48,6 +48,9 @@ pub struct SavedWindow {
     pub screen: String,
     /// Q8: background desktop notifications (app-local, not gateway config).
     pub desktop_notifications: bool,
+    /// Card #1657: the Kanban alerts switch (completion + needs-input
+    /// notices). App-local like the chat switch.
+    pub kanban_alerts: bool,
 }
 
 impl Default for SavedWindow {
@@ -62,6 +65,7 @@ impl Default for SavedWindow {
             rail_collapsed: false,
             screen: String::new(),
             desktop_notifications: true,
+            kanban_alerts: true,
         }
     }
 }
@@ -190,6 +194,10 @@ pub fn parse(text: &str) -> SavedWindow {
         .get("desktopNotifications")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
+    out.kanban_alerts = value
+        .get("kanbanAlerts")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(true);
     out
 }
 
@@ -206,6 +214,7 @@ pub fn to_json(state: &SavedWindow) -> String {
         "railCollapsed": state.rail_collapsed,
         "screen": state.screen,
         "desktopNotifications": state.desktop_notifications,
+        "kanbanAlerts": state.kanban_alerts,
     })
     .to_string()
 }
@@ -359,6 +368,7 @@ mod tests {
             rail_collapsed: true,
             screen: "kanban".into(),
             desktop_notifications: false,
+            kanban_alerts: false,
         };
         assert_eq!(parse(&to_json(&state)), state);
         let no_pos = SavedWindow {
