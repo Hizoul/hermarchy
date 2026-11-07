@@ -624,10 +624,11 @@ ApplicationWindow {
         }
         case 130: {
             // Q11: typing "/" opens the palette-look popup with the menu:
-            // the four locals plus the gateway's /usage (the fixture catalog).
+            // the four locals, the /model reset row (registry, #386), plus the
+            // gateway's /usage (the fixture catalog).
             root.slashText = "/"
             var names = slashNames()
-            check(slashSmoke.open && names.join(" ") === "/help /interrupt /new /stop /usage",
+            check(slashSmoke.open && names.join(" ") === "/help /interrupt /model /new /stop /usage",
                   "Q11: typing / opens the popup with the menu", names.join(" "))
             check(shell.handleKey(Qt.Key_Down, 0, "") === true && slashSmoke.index === 1,
                   "Q11: Down selects the next row", String(slashSmoke.index))

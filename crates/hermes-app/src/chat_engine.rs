@@ -32,13 +32,15 @@ use std::time::Duration;
 use crate::slash::{self, Local, Route};
 use hermes_proto::jsonrpc2::EventEnvelope;
 use hermes_proto::methods::{
-    APPROVAL_PENDING, APPROVAL_RESPOND, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, SESSION_USAGE,
+    APPROVAL_PENDING, APPROVAL_RESPOND, CONFIG_SET, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP,
+    SESSION_USAGE,
 };
 use hermes_proto::params::{
     ApprovalAnswer, ApprovalPendingParams, ApprovalRespondParams, ClarifyAnswer, ClarifyQuestion,
-    DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams, ProcessKillResult, ProcessListParams,
-    ProcessListResult, ProcessStopResult, SessionCorrectionParams, SessionCreateParams,
-    SessionInterruptParams, SessionResumeParams, SessionUsageParams, SessionUsageResult,
+    ConfigSetParams, DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams, ProcessKillResult,
+    ProcessListParams, ProcessListResult, ProcessStopResult, SessionCorrectionParams,
+    SessionCreateParams, SessionInterruptParams, SessionResumeParams, SessionUsageParams,
+    SessionUsageResult,
 };
 use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
@@ -721,7 +723,11 @@ impl EngineTask {
             processes: self.processes.clone(),
             proc_running_count: core::running_process_count(&self.processes),
             prompts: self.state.prompts.clone(),
-            usage: crate::usage::meter(self.state.usage.as_ref(), self.state.usage_unavailable),
+            usage: crate::usage::meter_for_session(
+                self.state.usage.as_ref(),
+                self.state.usage_unavailable,
+                self.state.session_model.as_deref(),
+            ),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -1692,10 +1698,80 @@ impl EngineTask {
                 self.slash_notice(help);
             }
             Route::Unsupported { name } => self.slash_notice(slash::unsupported_notice(&name)),
+            Route::ModelReset => self.op_model_reset().await,
             Route::Deferred { name } => self.slash_notice(slash::deferred_notice(&name)),
             Route::Unknown { name } => self.slash_notice(slash::unknown_notice(&name)),
             Route::Gateway { name, command } => self.op_slash_gateway(&name, command).await,
         }
+    }
+
+    /// `/model reset` (mobile `ChatModelSwitchDelegate.resetSessionModel`):
+    /// `config.set` key `model` = `reset` on the bound session, which drops the
+    /// session pin. Success refreshes the usage meter so the session model
+    /// follows the gateway's answer; the echoed value is used when it names a
+    /// model (older gateways echo the command, never a label).
+    async fn op_model_reset(&mut self) {
+        const NAME: &str = "/model reset";
+        if self.fixture {
+            record_fixture_call(
+                CONFIG_SET.name,
+                &json!({ "key": "model", "value": "reset" }),
+            );
+            self.state.session_model = None;
+            self.slash_notice("Session model reset to the configured default.".into());
+            return;
+        }
+        let Some(runtime) = self.active_runtime() else {
+            self.slash_notice(format!(
+                "No active session yet. Send a message first, then run {NAME}."
+            ));
+            return;
+        };
+        let Some(ws) = self.ws().cloned() else {
+            self.slash_notice(format!("Could not run {NAME}: not connected."));
+            return;
+        };
+        let params = serde_json::to_value(ConfigSetParams {
+            key: "model".into(),
+            value: "reset".into(),
+            session_id: Some(runtime.clone()),
+            scope: None,
+            confirm_expensive_model: None,
+        })
+        .unwrap_or(Value::Null);
+        let result = ws
+            .call_with_options(CONFIG_SET.name, params, SLASH_EXEC_TIMEOUT, true)
+            .await;
+        if runtime != self.state.runtime_id {
+            // The session changed while the call was in flight: its answer is stale.
+            return;
+        }
+        match result {
+            Ok(value)
+                if value
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .is_some_and(|k| k != "model") =>
+            {
+                self.slash_notice(format!(
+                    "Could not run {NAME}: unexpected config.set answer."
+                ));
+            }
+            Ok(value) => {
+                let echoed = value
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && !v.eq_ignore_ascii_case("reset"));
+                if let Some(model) = echoed {
+                    self.state.session_model = Some(model.to_owned());
+                }
+                self.slash_notice("Session model reset to the configured default.".into());
+                self.request_usage();
+            }
+            Err(e) => self.slash_notice(format!("Could not run {NAME}: {e}")),
+        }
+        self.mark_dirty();
     }
 
     async fn op_slash_gateway(&mut self, name: &str, command: String) {
@@ -3700,6 +3776,37 @@ mod tests {
     }
 
     #[test]
+    fn model_reset_sends_config_set_and_never_a_prompt() {
+        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.send("/model reset", false);
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                s.rows.iter().any(|r| {
+                    r.kind == "system" && r.text == "Session model reset to the configured default."
+                })
+            },
+            5_000,
+        );
+        assert_eq!(done.error, "");
+        assert!(
+            fixture_ops_contains(r#"config.set {"key":"model","value":"reset"}"#),
+            "the reset is one config.set on key model"
+        );
+        assert!(
+            !fixture_ops_snapshot()
+                .iter()
+                .any(|op| op.starts_with("prompt.submit") || op.starts_with("session.create")),
+            "a slash line never reaches the model"
+        );
+    }
+
+    #[test]
     fn fixture_clarify_refuses_an_empty_answer() {
         let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
         fixture_ops_reset();
@@ -3954,8 +4061,14 @@ mod tests {
             help_text.contains("/usage — Show token usage"),
             "{help_text}"
         );
+        // `/model reset` is the one /model row the desktop runs; the rest of
+        // the deferred set (here /reasoning) stays out of the menu.
         assert!(
-            !help_text.contains("/model"),
+            help_text.contains("/model reset — "),
+            "the reset row is listed: {help_text}"
+        );
+        assert!(
+            !help_text.contains("/reasoning"),
             "deferred names stay out of the menu"
         );
 
