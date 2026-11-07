@@ -16,9 +16,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
 use hermes_proto::rest::{
-    AuthMode, HubSkill, RestClient, RestError, SaveSkillContentRequest, ServerEndpoint, Skill,
-    SkillHubInstallRequest, SkillHubInstalledEntry, SkillHubSource, SkillHubUninstallRequest,
-    SkillScanResponse, ToggleSkillRequest,
+    AuthMode, HubSkill, LockSkillRequest, RestClient, RestError, SaveSkillContentRequest,
+    ServerEndpoint, Skill, SkillHubInstallRequest, SkillHubInstalledEntry, SkillHubSource,
+    SkillHubUninstallRequest, SkillScanResponse, ToggleSkillRequest,
 };
 use hermes_store::{ProfileAuthMode, ProfileStore};
 use tokio::runtime::Runtime;
@@ -406,6 +406,16 @@ pub fn toggle_body(name: &str, enabled: bool) -> String {
     .unwrap_or_default()
 }
 
+/// `PUT api/skills/lock` body, exactly as it goes on the wire.
+pub fn lock_body(name: &str, locked: bool) -> String {
+    serde_json::to_string(&LockSkillRequest {
+        name: name.to_owned(),
+        locked,
+        profile: None,
+    })
+    .unwrap_or_default()
+}
+
 pub fn save_content_body(name: &str, content: &str) -> String {
     serde_json::to_string(&SaveSkillContentRequest {
         name: name.to_owned(),
@@ -449,6 +459,8 @@ pub struct SkillRow {
     pub source_tone: String,
     /// True when the uninstall action is offered (hub source).
     pub uninstallable: bool,
+    /// Lock against agent edits (mobile `SkillDetailDialog`, #385).
+    pub locked: bool,
 }
 
 /// One source chip on the hub landing.
@@ -489,6 +501,8 @@ pub struct SkillsSnapshot {
     pub uninstalling: String,
     pub updating: bool,
     pub toggling: String,
+    /// The skill whose lock write is in flight (empty = none).
+    pub locking: String,
     // ── content editor ──
     pub editor_open: bool,
     pub editor_name: String,
@@ -556,6 +570,11 @@ pub enum SkillsOp {
     Toggle {
         name: String,
         enabled: bool,
+    },
+    /// Card #385: lock or unlock a skill against agent edits.
+    SetLocked {
+        name: String,
+        locked: bool,
     },
     OpenEditor {
         name: String,
@@ -673,6 +692,13 @@ impl SkillsEngine {
         self.send(SkillsOp::Toggle {
             name: name.to_owned(),
             enabled,
+        });
+    }
+
+    pub fn set_locked(&self, name: &str, locked: bool) {
+        self.send(SkillsOp::SetLocked {
+            name: name.to_owned(),
+            locked,
         });
     }
 
@@ -797,6 +823,7 @@ struct EngineTask {
     uninstalling: String,
     updating: bool,
     toggling: String,
+    locking: String,
     loading: bool,
     error: String,
     error_auth_stale: bool,
@@ -836,6 +863,7 @@ impl EngineTask {
             uninstalling: String::new(),
             updating: false,
             toggling: String::new(),
+            locking: String::new(),
             loading: false,
             error: String::new(),
             error_auth_stale: false,
@@ -883,6 +911,7 @@ impl EngineTask {
                         .map(|c| c.1.id().to_owned())
                         .unwrap_or_else(|| Tone::Neutral.id().to_owned()),
                     uninstallable: s.source.as_deref() == Some("hub"),
+                    locked: s.locked == Some(true),
                 }
             })
             .collect();
@@ -909,6 +938,7 @@ impl EngineTask {
             uninstalling: self.uninstalling.clone(),
             updating: self.updating,
             toggling: self.toggling.clone(),
+            locking: self.locking.clone(),
             editor_open: self.editor.is_some(),
             editor_name: editor.name.clone(),
             editor_text: editor.text.clone(),
@@ -961,6 +991,7 @@ impl EngineTask {
                 self.mark_dirty();
             }
             SkillsOp::Toggle { name, enabled } => self.op_toggle(name, enabled).await,
+            SkillsOp::SetLocked { name, locked } => self.op_set_locked(name, locked).await,
             SkillsOp::OpenEditor { name } => self.op_open_editor(name).await,
             SkillsOp::EditorSetText { text } => {
                 if let Some(editor) = self.editor.as_mut() {
@@ -1220,6 +1251,51 @@ impl EngineTask {
             Ok(()) => self.op_refresh().await,
             Err(RestError::AuthExpired { .. }) => self.note_auth_expired(),
             Err(err) => self.toast = format!("Failed to toggle skill: {err}"),
+        }
+        self.mark_dirty();
+    }
+
+    /// `PUT api/skills/lock` (mobile `SkillsViewModel.lockSkill`): one write
+    /// at a time; the reply must echo the name and carry `ok`, else the
+    /// lock state is left as the server last reported it.
+    async fn op_set_locked(&mut self, name: String, locked: bool) {
+        if !self.connected() || !self.locking.is_empty() {
+            return;
+        }
+        self.locking = name.clone();
+        self.mark_dirty();
+        self.last_write_call = "PUT api/skills/lock".to_owned();
+        self.last_write_body = lock_body(&name, locked);
+        let result = if self.fixture {
+            if let Some(skill) = self.installed.iter_mut().find(|s| s.name == name) {
+                skill.locked = Some(locked);
+            }
+            Ok(())
+        } else {
+            let request = LockSkillRequest {
+                name: name.clone(),
+                locked,
+                profile: None,
+            };
+            match self
+                .rest
+                .as_ref()
+                .expect("checked by connected()")
+                .lock_skill(request)
+                .await
+            {
+                Ok(resp) if resp.ok && resp.name == name => Ok(()),
+                Ok(_) => Err(RestError::Decode {
+                    message: "invalid server response".to_owned(),
+                }),
+                Err(err) => Err(err),
+            }
+        };
+        self.locking.clear();
+        match result {
+            Ok(()) => self.op_refresh().await,
+            Err(RestError::AuthExpired { .. }) => self.note_auth_expired(),
+            Err(err) => self.toast = format!("Failed to change lock: {err}"),
         }
         self.mark_dirty();
     }
@@ -1645,6 +1721,7 @@ impl EngineTask {
             source: Some("hub".to_owned()),
             pinned: None,
             linked_files: None,
+            locked: None,
         });
     }
 }
@@ -1661,6 +1738,7 @@ fn fixture_installed() -> Vec<Skill> {
         source: Some(source.to_owned()),
         pinned: None,
         linked_files: None,
+        locked: None,
     };
     vec![
         skill(
@@ -1842,6 +1920,7 @@ mod tests {
             source: src.map(Into::into),
             pinned: None,
             linked_files: None,
+            locked: None,
         }
     }
 

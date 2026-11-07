@@ -60,6 +60,8 @@ pub mod qobject {
         #[qproperty(QString, uninstalling, READ, NOTIFY = skills_changed)]
         #[qproperty(bool, updating, READ, NOTIFY = skills_changed)]
         #[qproperty(QString, toggling, READ, NOTIFY = skills_changed)]
+        #[qproperty(QStringList, skill_locked, cxx_name = "skillLocked", READ, NOTIFY = skills_changed)]
+        #[qproperty(QString, locking, READ, NOTIFY = skills_changed)]
         // ── content editor ──
         #[qproperty(bool, editor_open, cxx_name = "editorOpen", READ, NOTIFY = skills_changed)]
         #[qproperty(QString, editor_name, cxx_name = "editorName", READ, NOTIFY = skills_changed)]
@@ -163,6 +165,11 @@ pub mod qobject {
         #[cxx_name = "toggle"]
         fn toggle(self: Pin<&mut Self>, name: &QString, enabled: bool);
 
+        /// Lock/unlock one skill against agent edits (PUT, then re-list).
+        #[qinvokable]
+        #[cxx_name = "setLocked"]
+        fn set_locked(self: Pin<&mut Self>, name: &QString, locked: bool);
+
         /// Open the content editor on one skill (GET content).
         #[qinvokable]
         #[cxx_name = "openEditor"]
@@ -264,6 +271,8 @@ pub struct SkillsRust {
     uninstalling: QString,
     updating: bool,
     toggling: QString,
+    skill_locked: QStringList,
+    locking: QString,
     editor_open: bool,
     editor_name: QString,
     editor_text: QString,
@@ -345,6 +354,8 @@ impl Default for SkillsRust {
             uninstalling: QString::default(),
             updating: false,
             toggling: QString::default(),
+            skill_locked: QStringList::default(),
+            locking: QString::default(),
             editor_open: false,
             editor_name: QString::default(),
             editor_text: QString::default(),
@@ -452,6 +463,8 @@ impl qobject::Skills {
             rust.uninstalling = QString::from(snap.uninstalling.as_str());
             rust.updating = snap.updating;
             rust.toggling = QString::from(snap.toggling.as_str());
+            rust.skill_locked = qsl_snap(snap.rows.iter().map(|r| bool_text(r.locked)));
+            rust.locking = QString::from(snap.locking.as_str());
             rust.editor_open = snap.editor_open;
             rust.editor_name = QString::from(snap.editor_name.as_str());
             rust.editor_text = QString::from(snap.editor_text.as_str());
@@ -577,6 +590,14 @@ impl qobject::Skills {
             .rust()
             .engine
             .toggle(&name.to_string(), enabled);
+        self.as_mut().skills_changed();
+    }
+
+    pub fn set_locked(mut self: Pin<&mut Self>, name: &QString, locked: bool) {
+        self.as_ref()
+            .rust()
+            .engine
+            .set_locked(&name.to_string(), locked);
         self.as_mut().skills_changed();
     }
 

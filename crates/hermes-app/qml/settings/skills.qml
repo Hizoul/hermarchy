@@ -295,6 +295,15 @@ Item {
                                 }
 
                                 HButton {
+                                    text: skills.skillLocked[skillCard.index] === "true"
+                                          ? qsTr("Unlock") : qsTr("Lock")
+                                    enabled: skills.locking === ""
+                                    activeFocusOnTab: true
+                                    onClicked: skills.setLocked(skills.skillNames[skillCard.index],
+                                                                skills.skillLocked[skillCard.index] !== "true")
+                                }
+
+                                HButton {
                                     text: qsTr("Edit")
                                     activeFocusOnTab: true
                                     onClicked: skills.openEditor(skills.skillNames[skillCard.index])
