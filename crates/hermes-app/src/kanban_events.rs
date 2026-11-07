@@ -521,7 +521,7 @@ async fn attempt_task(
             }
             credential
         }
-        Err(CredentialError::Transient(err)) => {
+        Err(CredentialError::Transient(err) | CredentialError::ServerNotReady(err)) => {
             if dbg_on {
                 eprintln!("[tail] gen {generation} acquire transient: {err}");
             }

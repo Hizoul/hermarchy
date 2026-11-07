@@ -13,6 +13,10 @@ use crate::ws::config::ReconnectConfig;
 
 type RandomSource = Box<dyn FnMut() -> f64 + Send>;
 
+/// Short ceiling while the server is up but not ready (ticket endpoint 5xx),
+/// mobile `ReconnectPolicy.SERVER_NOT_READY_CEILING_MS`.
+pub const SERVER_NOT_READY_CEILING_MS: u64 = 3_000;
+
 /// Random source contract: returns values in `0.0..=1.0`.
 pub type RandomSourceBox = RandomSource;
 
@@ -74,6 +78,14 @@ impl ReconnectPolicy {
             .current_ceiling
             .mul_f64(self.cfg.multiplier)
             .min(Duration::from_millis(self.cfg.max_ms));
+    }
+
+    /// Booting-gateway retry (mobile 6ef0b15b): the ticket endpoint answered
+    /// 5xx, so the server is reachable but not ready. Pin the ceiling to
+    /// [`SERVER_NOT_READY_CEILING_MS`] instead of doubling, so retries stay a
+    /// few seconds apart until the server answers (a successful open resets).
+    pub fn advance_server_not_ready(&mut self) {
+        self.current_ceiling = Duration::from_millis(SERVER_NOT_READY_CEILING_MS);
     }
 
     /// Restore the initial ceiling (mobile `reset`).
@@ -153,6 +165,20 @@ mod tests {
         let mut p = policy_with(vec![], 1_000);
         p.advance();
         p.advance();
+        p.reset();
+        assert_eq!(p.current_ceiling_ms(), 1_000);
+    }
+
+    #[test]
+    fn server_not_ready_pins_short_ceiling_instead_of_doubling() {
+        let mut p = policy_with(vec![], 1_000);
+        for _ in 0..5 {
+            p.advance_server_not_ready();
+            assert_eq!(p.current_ceiling_ms(), SERVER_NOT_READY_CEILING_MS);
+        }
+        // A later transport failure resumes the doubling from the pinned value.
+        p.advance();
+        assert_eq!(p.current_ceiling_ms(), 6_000);
         p.reset();
         assert_eq!(p.current_ceiling_ms(), 1_000);
     }

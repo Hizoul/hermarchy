@@ -67,7 +67,9 @@ mod tests {
         let source: Box<dyn CredentialSource> = Box::new(StaticTokenSource::new("t"));
         assert!(!matches!(
             CredentialError::Rejected("x".into()),
-            CredentialError::AuthExpired(_) | CredentialError::Transient(_)
+            CredentialError::AuthExpired(_)
+                | CredentialError::Transient(_)
+                | CredentialError::ServerNotReady(_)
         ));
         let _ = CONNECTION_LOST_MESSAGE;
         let _ = source;

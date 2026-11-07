@@ -12,8 +12,9 @@
 //!   contain characters a naive regex cannot extract). Result model
 //!   `{ticket, ttl_seconds?}` (`WsTicketResponse`).
 //! * Failure classification (mobile `ticketResult` mapping):
-//!   401/403 → terminal auth expiry; 408/429/5xx and transport errors →
-//!   transient (reconnecting); anything else non-2xx, or an unparseable
+//!   401/403 → terminal auth expiry; 408/429 and transport errors →
+//!   transient (reconnecting); 5xx → server-not-ready (reconnecting on the
+//!   short ceiling, mobile 6ef0b15b); anything else non-2xx, or an unparseable
 //!   body → rejected (stop, no auto-retry loop). The automatic-retry loop is
 //!   deliberately forbidden in `AuthExpired`/`Rejected` states.
 
@@ -58,6 +59,10 @@ pub enum CredentialError {
     AuthExpired(String),
     /// Transient (transport error, 408/429/5xx): auto reconnect w/ backoff.
     Transient(String),
+    /// Transient, and the server answered 5xx: reachable but not ready (a
+    /// restarting gateway answers 502/503 until it is up). The client retries
+    /// on the short not-ready ceiling instead of doubling (mobile 6ef0b15b).
+    ServerNotReady(String),
     /// Not retryable automatically (other 4xx, unparseable reply): the client
     /// sits in `Disconnected` until an explicit `connect()`.
     Rejected(String),
@@ -68,6 +73,7 @@ impl fmt::Display for CredentialError {
         match self {
             Self::AuthExpired(m) => write!(f, "ws credentials expired: {m}"),
             Self::Transient(m) => write!(f, "ws credentials transient failure: {m}"),
+            Self::ServerNotReady(m) => write!(f, "ws credentials server not ready: {m}"),
             Self::Rejected(m) => write!(f, "ws credentials rejected: {m}"),
         }
     }
@@ -187,7 +193,7 @@ impl TicketSource {
                 401 | 403 => CredentialError::AuthExpired(format!("ws ticket mint HTTP {status}")),
                 408 | 429 => CredentialError::Transient(format!("ws ticket mint HTTP {status}")),
                 s if s >= 500 => {
-                    CredentialError::Transient(format!("ws ticket mint HTTP {status}"))
+                    CredentialError::ServerNotReady(format!("ws ticket mint HTTP {s}"))
                 }
                 s => CredentialError::Rejected(format!("ws ticket mint HTTP {s}")),
             });
@@ -288,12 +294,24 @@ mod tests {
 
     #[tokio::test]
     async fn retryable_status_codes_are_transient() {
-        for status in [408u16, 429, 500, 503] {
+        for status in [408u16, 429] {
             let server = server_with(status, "{}").await;
             let error = source(&server.uri()).mint().await.unwrap_err();
             assert!(
                 matches!(error, CredentialError::Transient(_)),
                 "HTTP {status} must be Transient, got {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn server_errors_are_server_not_ready() {
+        for status in [500u16, 502, 503] {
+            let server = server_with(status, "{}").await;
+            let error = source(&server.uri()).mint().await.unwrap_err();
+            assert!(
+                matches!(error, CredentialError::ServerNotReady(_)),
+                "HTTP {status} must be ServerNotReady, got {error:?}"
             );
         }
     }

@@ -108,6 +108,9 @@ enum Command {
 enum AttemptFailure {
     AuthExpired,
     Transient,
+    /// Transient, and the ticket endpoint answered 5xx (booting gateway):
+    /// same status as `Transient`, short reconnect ceiling (mobile 6ef0b15b).
+    ServerNotReady,
     Rejected,
 }
 
@@ -639,7 +642,11 @@ fn on_attempt_failed(inner: &Arc<Inner>, generation: u64, outcome: AttemptFailur
         }
         AttemptFailure::Transient => {
             set_status(inner, ConnectionStatus::Reconnecting);
-            schedule_reconnect(inner);
+            schedule_reconnect(inner, false);
+        }
+        AttemptFailure::ServerNotReady => {
+            set_status(inner, ConnectionStatus::Reconnecting);
+            schedule_reconnect(inner, true);
         }
         AttemptFailure::Rejected => {
             // Mobile: DISCONNECTED, nothing scheduled — explicit connect only.
@@ -674,7 +681,7 @@ fn on_connection_lost(
         return; // STOP — never an auth retry loop
     }
     set_status(inner, ConnectionStatus::Reconnecting);
-    schedule_reconnect(inner);
+    schedule_reconnect(inner, false);
 }
 
 fn on_reconnect_due(inner: &Arc<Inner>, conn: &mut Option<(u64, ClientStream)>, generation: u64) {
@@ -722,6 +729,9 @@ async fn open_attempt_task(inner: Arc<Inner>, generation: u64) {
                 Some((AttemptFailure::AuthExpired, message))
             }
             Err(CredentialError::Transient(message)) => Some((AttemptFailure::Transient, message)),
+            Err(CredentialError::ServerNotReady(message)) => {
+                Some((AttemptFailure::ServerNotReady, message))
+            }
             Err(CredentialError::Rejected(message)) => Some((AttemptFailure::Rejected, message)),
             Ok(credential) => match build_ws_url(
                 &inner.cfg.base_url,
@@ -779,7 +789,7 @@ fn describe_ws_error(error: &WsError) -> String {
     }
 }
 
-fn schedule_reconnect(inner: &Arc<Inner>) {
+fn schedule_reconnect(inner: &Arc<Inner>, server_not_ready: bool) {
     if inner.intentional_close.load(Ordering::SeqCst)
         || current_status(inner) == ConnectionStatus::AuthExpired
     {
@@ -789,7 +799,11 @@ fn schedule_reconnect(inner: &Arc<Inner>) {
     let delay = {
         let mut policy = inner.policy.lock().unwrap_or_else(|e| e.into_inner());
         let delay = policy.next_delay();
-        policy.advance();
+        if server_not_ready {
+            policy.advance_server_not_ready();
+        } else {
+            policy.advance();
+        }
         delay
     };
     let commands = inner.commands.clone();
