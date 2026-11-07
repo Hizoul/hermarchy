@@ -66,11 +66,11 @@ pub use model::{
     ModelAssignmentResponse, ModelCapabilities, ModelInfoResponse, ModelOptionsResponse,
     ModelProvider, OAuthCancelResponse, OAuthPollResponse, OAuthProvider, OAuthProviderStatus,
     OAuthProvidersResponse, OAuthStartResponse, OAuthSubmitRequest, OAuthSubmitResponse,
-    ProfileInfo, ProfilesResponse, SetActiveProfileRequest, Toolset, ToolsetConfigResponse,
-    ToolsetEnvUpdateRequest, ToolsetEnvUpdateResponse, ToolsetEnvVar, ToolsetPostSetupRequest,
-    ToolsetPostSetupResponse, ToolsetProvider, ToolsetProviderSelectRequest,
-    ToolsetProviderSelectResponse, ToolsetToggleRequest, UpdateProfileModelRequest,
-    with_model_info_capabilities,
+    ProfileInfo, ProfilesResponse, ProviderLimit, ProviderUsage, SetActiveProfileRequest, Toolset,
+    ToolsetConfigResponse, ToolsetEnvUpdateRequest, ToolsetEnvUpdateResponse, ToolsetEnvVar,
+    ToolsetPostSetupRequest, ToolsetPostSetupResponse, ToolsetProvider,
+    ToolsetProviderSelectRequest, ToolsetProviderSelectResponse, ToolsetToggleRequest,
+    UpdateProfileModelRequest, UsageWindow, with_model_info_capabilities,
 };
 pub use plugins::{
     AgentPluginInstallBody, DashboardPluginMeta, PluginCatalogCapabilities, PluginCatalogEntry,
