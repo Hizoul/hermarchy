@@ -1179,9 +1179,9 @@ payload `message`/`error`) and the contract fixture
 
 ### Turn mechanics (ports)
 
-- Enter (no modifiers) in the composer sends; Shift+Enter inserts a newline
-  (native TextArea default; the composer accepts plain Enter so it never
-  inserts one). While streaming, Enter steers (`session.steer`, result must
+- Shift+Enter in the composer sends; plain Enter inserts a newline (owner
+  rule, t_c127a985; native TextArea default, the composer does not forward
+  plain Enter). While streaming, Shift+Enter steers (`session.steer`, result must
   be `queued|steered`, mobile 1936-1937) and the steered text appends as a
   normal persisted user row; INTERRUPT is a dedicated composer-bar action.
   `session.redirect` (CORRECT) is NOT wired in T8 (the card names interrupt +
@@ -5256,8 +5256,8 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 
 ## Chat composer, drafts, recall and session switcher (QoL Q6 — as-built, 2026-10-20)
 
-- Registry rows (shortcuts.rs): Ctrl+N `app.new_chat` is Always-scoped (global); the composer keys are chat-scoped rows the palette lists: Enter `chat.send`, Up `chat.recall_prev`, Down `chat.recall_next`, Esc `chat.escape`, Ctrl+. `chat.interrupt`, Ctrl+Shift+P `chat.toggle_processes`, Alt+Up/Down `chat.switch_prev`/`chat.switch_next`, Ctrl+K `chat.open_switcher`. Shift+Enter is deliberately NOT a registry row (strict combo: the newline stays native).
-- Composer-local keys: the composer forwards only Enter (no Shift), Up/Down (empty or recalled composer) and PgUp/PgDn (empty composer) to `shell.handleKey`; everything else bubbles to the key sink. Esc is decided by the screen: `chat.escape` interrupts when `chat.turning`, otherwise focuses the transcript.
+- Registry rows (shortcuts.rs): Ctrl+N `app.new_chat` is Always-scoped (global); the composer keys are chat-scoped rows the palette lists: Shift+Enter `chat.send` (keypad Shift+Enter too), Up `chat.recall_prev`, Down `chat.recall_next`, Esc `chat.escape`, Ctrl+. `chat.interrupt`, Ctrl+Shift+P `chat.toggle_processes`, Alt+Up/Down `chat.switch_prev`/`chat.switch_next`, Ctrl+K `chat.open_switcher`. Plain Enter is deliberately NOT a registry row (strict combo: the newline stays native).
+- Composer-local keys: the composer forwards only Shift+Enter, Up/Down (empty or recalled composer) and PgUp/PgDn (empty composer) to `shell.handleKey`; everything else bubbles to the key sink. Esc is decided by the screen: `chat.escape` interrupts when `chat.turning`, otherwise focuses the transcript.
 - Switcher is a modal in shell.rs (`Scope::Switcher`, like the palette): it blocks Main/Screen scopes while open, takes its own query, and commits through `Effect::OpenSession` + `Effect::ComposerFocus`. Its rows are pushed from QML as JSON (`setSwitcherSessions`) from the chat registry; relative times and fuzzy filtering live in switcher.rs (pure, reuses shortcuts `fuzzy_match`). Sessions registry entries now carry `updated_at` (mobile parity: the session list is most-recent-first, as `list_sessions` orders it).
 - Recall walk: user rows of the bound session (oldest first) live in the chat bridge; Up steps older, Down steps newer and returns to an empty composer past the newest. Source: rows are the store rows, so the walk survives a restart once the session is resumed. Walk state resets on send, new chat and session switch.
 - Drafts: unsent composer text is keyed by session id (`""` = new chat), stored in `drafts.json` next to `chat.db` (0600, atomic rename, corrupt file = empty). Smoke/screenshot runs use an in-memory store. The composer swaps drafts when the bound session id changes; a send clears the draft.
