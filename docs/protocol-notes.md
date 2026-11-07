@@ -5507,3 +5507,17 @@ or **N/A** (the surface does not exist on desktop; reason given).
   auth" section; `browser_supported` is recorded but unused). The Android
   `LoginKeepAliveService` (foreground service) and `GatewayBrowserLogin` have no
   desktop counterpart until that flow lands. Revisit with the flow itself.
+- Tool command detail: `tool.start` carries `context` (one-line description,
+  e.g. the command) and `args` (`args.command` for bash). Desktop shows
+  `context`, else `args.command`, as the tool block's detail line
+  (`crates/hermes-proto/tests/fixtures/openrpc.json` ToolStartPayload;
+  `crates/hermes-app/src/chat.rs` `tool_detail`).
+- Live tool follow: `tool.progress` `{tool_id, name, preview}` arrives while a
+  tool runs. `preview` is a short string, not a stdout stream; mobile shows it
+  as a single line (`mobile/app/.../ui/chat/ToolBubble.kt`, `maxLines = 1`).
+  Desktop shows the latest non-empty line of each preview on the running tool
+  block (`chat.rs` `live_tail`). The preview is transient and never persisted;
+  `tool.complete` clears it. Preview content for a real shell command is not
+  verified here (no live gateway in the worker sandbox).
+- `tool.generating` `{name}` (ToolGeneratingPayload) is still not handled by
+  desktop; it only signals argument generation.

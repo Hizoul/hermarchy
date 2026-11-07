@@ -71,6 +71,41 @@ pub struct RowView {
     /// Q5: the row's reasoning trace (agent rows; "" otherwise) for the
     /// collapsed "Thinking…" expander.
     pub reasoning: String,
+    /// Tool rows: the command or context the tool was started with (the
+    /// payload's `context`, else `args.command`); "" otherwise. Stable for
+    /// the life of the call.
+    pub detail: String,
+    /// Tool rows while running: the latest non-empty line of the gateway's
+    /// `tool.progress` preview (live follow). Cleared on tool.complete.
+    pub preview: String,
+}
+
+/// Tool-row detail from a tool payload: `context` (gateway's one-line
+/// description, e.g. the command), else `args.command`. Empty when neither.
+pub(crate) fn tool_detail(payload: &Value) -> String {
+    payload
+        .get("context")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| {
+            payload
+                .get("args")
+                .and_then(|a| a.get("command"))
+                .and_then(Value::as_str)
+        })
+        .map(|s| s.trim().to_owned())
+        .unwrap_or_default()
+}
+
+/// Latest non-empty line of a progress preview, capped for one-line display.
+pub(crate) fn live_tail(preview: &str) -> String {
+    preview
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .map(|l| l.chars().take(200).collect())
+        .unwrap_or_default()
 }
 
 impl RowView {
@@ -94,6 +129,15 @@ impl RowView {
             _ => String::new(),
         };
         let (text, code_blocks) = render_row(message);
+        // Stored tool rows keep the payload JSON as their content, so the
+        // command survives a reload (the live preview does not persist).
+        let detail = if kind == KIND_TOOL {
+            serde_json::from_str::<Value>(&message.content)
+                .map(|v| tool_detail(&v))
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         RowView {
             id: message.id.clone(),
             kind,
@@ -108,6 +152,8 @@ impl RowView {
             } else {
                 String::new()
             },
+            detail,
+            preview: String::new(),
         }
     }
 }
@@ -286,6 +332,11 @@ pub enum GatewayEvent {
         tool_id: Option<String>,
         payload: Value,
     },
+    /// Live tool output preview (`tool.progress`; transient, never persisted).
+    ToolProgress {
+        tool_id: Option<String>,
+        preview: Option<String>,
+    },
     StatusUpdate {
         kind: Option<String>,
         text: Option<String>,
@@ -388,6 +439,10 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
             name: payload_str(payload, "name"),
             tool_id: payload_str(payload, "tool_id"),
             payload: payload.cloned().unwrap_or_else(|| json!({})),
+        }),
+        "tool.progress" => Some(GatewayEvent::ToolProgress {
+            tool_id: payload_str(payload, "tool_id"),
+            preview: payload_str(payload, "preview"),
         }),
         "status.update" => Some(GatewayEvent::StatusUpdate {
             kind: payload_str(payload, "kind").or_else(|| payload_str(payload, "status")),
@@ -786,6 +841,8 @@ impl EngineState {
         );
         message.provenance = Provenance::LocalPending;
         self.rows.push(RowView {
+            detail: String::new(),
+            preview: String::new(),
             id: id.clone(),
             kind: KIND_USER,
             text: escape_html(text),
@@ -816,6 +873,8 @@ impl EngineState {
         self.noticed_once.push(key.to_owned());
         let id = new_row_id();
         self.rows.push(RowView {
+            detail: String::new(),
+            preview: String::new(),
             id: id.clone(),
             kind: KIND_SYSTEM,
             text: escape_html(display),
@@ -915,6 +974,8 @@ impl EngineState {
                 }
             }
             None => self.rows.push(RowView {
+                detail: String::new(),
+                preview: String::new(),
                 id: stream.id.clone(),
                 kind: KIND_AGENT,
                 text: rendered.html,
@@ -1033,6 +1094,8 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 plain: String::new(),
             });
             state.rows.push(RowView {
+                detail: String::new(),
+                preview: String::new(),
                 id,
                 kind: KIND_AGENT,
                 text: String::new(),
@@ -1113,6 +1176,8 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 plain: String::new(),
             });
             state.rows.push(RowView {
+                detail: String::new(),
+                preview: String::new(),
                 id: fresh_id,
                 kind: KIND_AGENT,
                 text: String::new(),
@@ -1149,8 +1214,20 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 raw: serde_json::to_string_pretty(payload).unwrap_or_default(),
                 timestamp: now_ms(),
                 reasoning: String::new(),
+                detail: tool_detail(payload),
+                preview: String::new(),
             });
             writes.push(WriteAction::Persist(Box::new(message)));
+        }
+        GatewayEvent::ToolProgress { tool_id, preview } => {
+            // Live follow: the running row shows the preview's latest line.
+            // Transient: no write, so the store keeps only start/complete.
+            let running = state
+                .find_tool_row(tool_id, STATUS_RUNNING)
+                .filter(|&idx| state.rows[idx].status == STATUS_RUNNING);
+            if let Some(idx) = running {
+                state.rows[idx].preview = live_tail(preview.as_deref().unwrap_or(""));
+            }
         }
         GatewayEvent::ToolComplete {
             name,
@@ -1168,6 +1245,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             state.rows[idx].status = STATUS_COMPLETED;
             state.rows[idx].text = format!("{display} · {STATUS_COMPLETED}");
             state.rows[idx].raw = serde_json::to_string_pretty(payload).unwrap_or_default();
+            state.rows[idx].preview.clear();
             if let Some(tool_id) = tool_id {
                 state.rows[idx].key = tool_id.clone();
             }
@@ -1340,6 +1418,8 @@ fn reduce_complete(
                 }
             }
             None => state.rows.push(RowView {
+                detail: String::new(),
+                preview: String::new(),
                 id: row_id.clone(),
                 kind: KIND_AGENT,
                 text: rendered.html,
@@ -1713,6 +1793,83 @@ mod tests {
             state.streaming.is_some(),
             "the per-turn stream row stays open across tools"
         );
+    }
+
+    #[test]
+    fn tool_rows_keep_their_command_and_stream_the_live_tail() {
+        let mut state = EngineState::default();
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("t1".into()),
+                payload: json!({"context": "df -h /", "args": {"command": "df -h /"}}),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolProgress {
+                tool_id: Some("t1".into()),
+                preview: Some("header\n\n/dev/sda1  43%  \n".into()),
+            },
+        );
+        let tool = state.rows.iter().find(|r| r.kind == KIND_TOOL).unwrap();
+        assert_eq!(tool.detail, "df -h /");
+        assert_eq!(tool.preview, "/dev/sda1  43%");
+        assert_eq!(
+            tool.text, "bash · running",
+            "the header keeps name + status"
+        );
+
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolComplete {
+                name: Some("bash".into()),
+                tool_id: Some("t1".into()),
+                payload: json!({"exit": 0}),
+            },
+        );
+        let tool = state.rows.iter().find(|r| r.kind == KIND_TOOL).unwrap();
+        assert_eq!(tool.detail, "df -h /", "the command survives completion");
+        assert!(tool.preview.is_empty(), "the live tail ends with the call");
+    }
+
+    #[test]
+    fn progress_for_a_finished_tool_is_ignored() {
+        let mut state = EngineState::default();
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("t1".into()),
+                payload: json!({}),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolComplete {
+                name: Some("bash".into()),
+                tool_id: Some("t1".into()),
+                payload: json!({}),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolProgress {
+                tool_id: Some("t1".into()),
+                preview: Some("late line".into()),
+            },
+        );
+        let tool = state.rows.iter().find(|r| r.kind == KIND_TOOL).unwrap();
+        assert!(tool.preview.is_empty());
+    }
+
+    #[test]
+    fn tool_detail_prefers_context_then_args_command() {
+        assert_eq!(tool_detail(&json!({"context": " ls "})), "ls");
+        assert_eq!(tool_detail(&json!({"args": {"command": "pwd"}})), "pwd");
+        assert_eq!(tool_detail(&json!({"context": "  "})), "");
+        assert_eq!(live_tail("a\n\n  b  \n\n"), "b");
     }
 
     #[test]
