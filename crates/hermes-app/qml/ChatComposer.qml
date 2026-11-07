@@ -3,7 +3,7 @@
 // Rust registry takes before the text field does; every other key is typed.
 //
 // Keys forwarded to the shell sink (registry first, `accepted` when handled):
-// Enter/Shift+Enter rules, recall keys, PgUp/PgDn from an empty field, Tab /
+// Shift+Enter (send / steer), recall keys, PgUp/PgDn from an empty field, Tab /
 // Backtab and Alt chords while a prompt waits, and the slash popup's keys.
 // A Space while a prompt waits is forwarded too: when a prompt consumes it
 // (a focused multi-select chip toggles) the composer must not type it, and
@@ -42,8 +42,10 @@ HTextArea {
         const k = event.key
         const shift = (event.modifiers & Qt.ShiftModifier) !== 0
         let forward = false
-        if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !shift) {
-            // Send, or steer a running turn (registry chat.send).
+        if ((k === Qt.Key_Return || k === Qt.Key_Enter) && shift) {
+            // Shift+Enter sends, or steers a running turn (registry
+            // chat.send). A plain Enter is not forwarded: the TextArea types
+            // the newline natively.
             forward = true
         } else if (k === Qt.Key_Up || k === Qt.Key_Down) {
             // Recall from an empty composer, or keep walking a recalled
@@ -65,7 +67,7 @@ HTextArea {
                 && (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) === 0)
             forward = true
         // Q11: an open slash popup takes its keys from the composer (Up/Down
-        // select, Tab/Enter complete, Esc closes). Shift+Enter stays a newline.
+        // select, Tab/Enter complete, Esc closes). Shift+Enter still sends.
         if (slashOpen
                 && (k === Qt.Key_Up || k === Qt.Key_Down || k === Qt.Key_Tab
                     || k === Qt.Key_Backtab || k === Qt.Key_Escape

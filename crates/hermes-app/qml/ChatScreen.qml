@@ -1,13 +1,13 @@
 // Card T8 streaming chat screen: transcript (parallel Chat-bridge row
 // arrays, rendered by a Repeater — protocol-notes bridge decision), composer
-// (Enter sends / Shift+Enter newline — native TextArea for the newline),
+// (Shift+Enter sends / newline on plain Enter — native TextArea for the newline),
 // interrupt + steer, session registry picker. ALL state and logic live in
 // the Chat bridge (AGENTS.md: QML is dumb); this file only binds properties
 // and forwards commands. Colors/fonts/spacing come exclusively from the
 // Theme singleton tokens (no literals — mobile issue #622 parity).
 //
 // Card Q6: the composer grows with its text (1 line up to 8, then it scrolls
-// inside), keys go through the Rust registry (Enter, Up/Down recall, Esc,
+// inside), keys go through the Rust registry (Shift+Enter, Up/Down recall, Esc,
 // Ctrl+. and the processes drawer key are all registry commands the palette
 // lists), and unsent text is kept per session (chat bridge drafts).
 import QtQuick
@@ -64,7 +64,7 @@ Item {
     }
 
     // Composer submission. chat.send() picks steer-vs-submit from the LIVE
-    // turning mirror (Enter while a turn streams = session.steer).
+    // turning mirror (Shift+Enter while a turn streams = session.steer).
     function submit() {
         var text = composer.text.trim()
         if (text.length === 0)
@@ -232,8 +232,8 @@ Item {
             Layout.topMargin: Theme.spaceSm
         }
 
-        // ── composer (Q6): auto-grow field + Send/Stop. Enter sends (steers
-        // while a turn streams), Shift+Enter is a newline. Only the keys the
+        // ── composer (Q6): auto-grow field + Send/Stop. Shift+Enter sends (steers
+        // while a turn streams), plain Enter is a newline. Only the keys the
         // composer cannot leave to the registry are forwarded here (see
         // Keys.onPressed); everything else bubbles to the shell key sink. ──
         // Card Q11: the slash-command popup sits right above the composer.
@@ -272,9 +272,9 @@ Item {
                 draftKey: root.draftKey
                 restoringDraft: root.restoringDraft
                 placeholderText: chat.turning
-                                 ? qsTr("Steer the running turn… (Enter steer, Esc interrupts)")
+                                 ? qsTr("Steer the running turn… (Shift+Enter steer, Esc interrupts)")
                                  : chat.canSubmit
-                                   ? qsTr("Message the agent… (Enter send, Shift+Enter newline)")
+                                   ? qsTr("Message the agent… (Shift+Enter send, Enter newline)")
                                    : qsTr("Connect a dashboard to chat")
             }
             HButton {
