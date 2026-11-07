@@ -28,7 +28,7 @@ use hermes_proto::rest::{
     ModelProvider, ProfileInfo, ProfilesResponse, RestClient, RestError, ServerEndpoint,
     UpdateProfileModelRequest, with_model_info_capabilities,
 };
-use hermes_store::{ProfileAuthMode, ProfileStore};
+use hermes_store::{DevicePrefs, ProfileAuthMode, ProfileStore};
 use serde_json::Value;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc as tio_mpsc;
@@ -1364,11 +1364,31 @@ impl EngineTask {
         self.rest_ref()?.get_profiles().await
     }
 
+    /// The profile THIS device is scoped to (mobile #1764): a device-local
+    /// pick for the wired connection wins; the server's sticky active profile
+    /// is only the fallback for a device that never picked one.
     async fn fetch_active_profile(&self) -> Result<ActiveProfileResponse, RestError> {
         if self.fixture {
             return Ok(fixture_active_profile());
         }
+        if self.wired_profile_id.is_some()
+            && let Some(name) = self.device_active_profile()
+        {
+            return Ok(ActiveProfileResponse {
+                active: name,
+                current: None,
+            });
+        }
         self.rest_ref()?.get_active_profile().await
+    }
+
+    /// Device-local active profile for the wired connection, if the device set one.
+    fn device_active_profile(&self) -> Option<String> {
+        let opened = match &self.cfg.profiles_dir {
+            Some(dir) => DevicePrefs::open(dir),
+            None => DevicePrefs::open_default(),
+        };
+        opened.ok()?.active_profile(self.wired_profile_id.as_deref())
     }
 
     /// The main + aux + profile re-list every action ends with (mobile
