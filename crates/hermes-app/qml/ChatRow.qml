@@ -26,6 +26,8 @@ Item {
     readonly property string plainText: chat.rowTexts[index]
     readonly property string raw: chat.rowRaws[index]
     readonly property string reasoning: chat.rowReasonings[index]
+    // Tool rows: the command, or the live tail while the call runs.
+    readonly property string detail: chat.rowDetails[index]
     readonly property var codeBlocks: JSON.parse(chat.rowCodeBlocks[index] || "[]")
     readonly property string stamp: {
         var ms = parseInt(chat.rowTimes[index], 10)
@@ -271,98 +273,128 @@ Item {
         }
     }
 
-    // ── tool: compact mono one-liner, collapsed; click or Enter expands ──
+    // ── tool: one bordered block per call (header + detail), collapsed; click or
+    // Enter expands the raw payload. The header is the tool name and status;
+    // the detail line is the command, or the live tail while the call runs. ──
     Component {
         id: toolRow
-        Column {
+        Item {
             id: toolRoot
             property alias edit: detailEdit
             property bool open: false
             width: row.width
-            spacing: Theme.spaceXs
+            height: toolBlock.height + 2 * Theme.spaceXs
 
             function toggle() { toolRoot.open = !toolRoot.open }
 
-            Item {
-                id: toolLine
+            Rectangle {
+                id: toolBlock
+                y: Theme.spaceXs
                 width: parent.width
-                height: Math.max(glyph.height, toolText.height) + 2 * Theme.spaceXs
-                activeFocusOnTab: true
-                Keys.onReturnPressed: toolRoot.toggle()
-                Keys.onEnterPressed: toolRoot.toggle()
+                height: toolHead.height + toolDetail.height + detailEdit.height + Theme.spaceXs
+                color: Theme.colorSurface
+                border.width: Theme.borderWidth
+                border.color: Theme.colorBorder
 
-                Rectangle {
-                    anchors.fill: parent
-                    visible: toolLine.activeFocus
-                    color: Theme.colorSurfaceHover
-                    border.width: Theme.borderWidth
-                    border.color: Theme.colorControlFocusBorder
+                Item {
+                    id: toolHead
+                    x: 0
+                    y: 0
+                    width: parent.width
+                    height: Math.max(glyph.height, toolText.height) + 2 * Theme.spaceXs
+                    activeFocusOnTab: true
+                    Keys.onReturnPressed: toolRoot.toggle()
+                    Keys.onEnterPressed: toolRoot.toggle()
+
+                    Rectangle {
+                        anchors.fill: parent
+                        visible: toolHead.activeFocus
+                        color: Theme.colorSurfaceHover
+                        border.width: Theme.borderWidth
+                        border.color: Theme.colorControlFocusBorder
+                    }
+                    Text {
+                        id: glyph
+                        x: Theme.spaceXs
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.rowStatus === "failed" ? "✗"
+                            : row.rowStatus === "completed" ? "✓"
+                            : row.rowStatus === "running" || row.rowStatus === "streaming" ? "…"
+                            : "·"
+                        color: row.rowStatus === "failed" ? Theme.colorError
+                             : row.rowStatus === "completed" ? Theme.colorSuccess
+                             : Theme.colorTextDim
+                        font.family: Theme.fontMonoFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    Text {
+                        id: toolText
+                        anchors.left: glyph.right
+                        anchors.leftMargin: Theme.spaceSm
+                        anchors.right: toggleGlyph.left
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: row.plainText
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        color: Theme.colorText
+                        font.family: Theme.fontMonoFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    Text {
+                        id: toggleGlyph
+                        anchors.right: parent.right
+                        anchors.rightMargin: Theme.spaceXs
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: toolRoot.open ? "▾" : "▸"
+                        color: Theme.colorTextDim
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        acceptedButtons: Qt.LeftButton | Qt.RightButton
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: (mouse) => {
+                            if (mouse.button === Qt.RightButton)
+                                row.transcript.openMenu(detailEdit, row.raw, mouse.x, mouse.y)
+                            else
+                                toolRoot.toggle()
+                        }
+                    }
                 }
+                // Command / live tail: one mono line under the header.
                 Text {
-                    id: glyph
-                    x: Theme.spaceXs
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: row.rowStatus === "failed" ? "✗"
-                        : row.rowStatus === "completed" ? "✓"
-                        : row.rowStatus === "running" || row.rowStatus === "streaming" ? "…"
-                        : "·"
-                    color: row.rowStatus === "failed" ? Theme.colorError
-                         : row.rowStatus === "completed" ? Theme.colorSuccess
-                         : Theme.colorTextDim
-                    font.family: Theme.fontMonoFamily
-                    font.pixelSize: Theme.fontSmall
-                }
-                Text {
-                    id: toolText
-                    anchors.left: glyph.right
-                    anchors.leftMargin: Theme.spaceSm
-                    anchors.right: toggleGlyph.left
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: row.plainText
+                    id: toolDetail
+                    x: Theme.spaceMd
+                    y: toolHead.height
+                    width: parent.width - 2 * Theme.spaceMd
+                    height: visible ? implicitHeight : 0
+                    visible: row.detail.length > 0
+                    text: row.detail
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
                     color: Theme.colorTextDim
                     font.family: Theme.fontMonoFamily
                     font.pixelSize: Theme.fontSmall
                 }
-                Text {
-                    id: toggleGlyph
-                    anchors.right: parent.right
-                    anchors.rightMargin: Theme.spaceXs
-                    anchors.verticalCenter: parent.verticalCenter
-                    text: toolRoot.open ? "▾" : "▸"
-                    color: Theme.colorTextDim
+                TextEdit {
+                    id: detailEdit
+                    visible: toolRoot.open
+                    x: Theme.spaceMd
+                    y: toolDetail.y + toolDetail.height
+                    width: parent.width - 2 * Theme.spaceMd
+                    height: visible ? contentHeight : 0
+                    readOnly: true
+                    selectByMouse: true
+                    activeFocusOnPress: false
+                    textFormat: TextEdit.PlainText
+                    wrapMode: TextEdit.Wrap
+                    text: row.raw
+                    color: Theme.colorText
+                    selectionColor: Theme.colorSelection
+                    selectedTextColor: Theme.colorTextOnAccent
+                    font.family: Theme.fontMonoFamily
                     font.pixelSize: Theme.fontSmall
                 }
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    cursorShape: Qt.PointingHandCursor
-                    onClicked: (mouse) => {
-                        if (mouse.button === Qt.RightButton)
-                            row.transcript.openMenu(detailEdit, row.raw, mouse.x, mouse.y)
-                        else
-                            toolRoot.toggle()
-                    }
-                }
-            }
-            TextEdit {
-                id: detailEdit
-                visible: toolRoot.open
-                width: parent.width - Theme.spaceMd
-                x: Theme.spaceMd
-                height: contentHeight
-                readOnly: true
-                selectByMouse: true
-                activeFocusOnPress: false
-                textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.Wrap
-                text: row.raw
-                color: Theme.colorText
-                selectionColor: Theme.colorSelection
-                selectedTextColor: Theme.colorTextOnAccent
-                font.family: Theme.fontMonoFamily
-                font.pixelSize: Theme.fontSmall
             }
         }
     }
