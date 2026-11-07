@@ -330,6 +330,59 @@ ApplicationWindow {
             onConnectRequested: shell.navTo(root.connectIndex())
         }
 
+        // App-wide connection-lost notice (mobile 80c7d295 OfflineBanner):
+        // shown after a short delay while a connected profile is unhealthy.
+        // The connecting phase is not an outage and stays quiet.
+        property bool offlineNoticeShown: false
+        readonly property bool gatewayUnhealthy: app.connectedName !== ""
+            && chat.gatewayLabel !== "connected" && chat.gatewayLabel !== "connecting"
+        onGatewayUnhealthyChanged: {
+            if (gatewayUnhealthy) {
+                offlineDelay.restart()
+            } else {
+                offlineDelay.stop()
+                offlineNoticeShown = false
+            }
+        }
+        Timer {
+            id: offlineDelay
+            interval: 1500
+            repeat: false
+            onTriggered: keyRoot.offlineNoticeShown = keyRoot.gatewayUnhealthy
+        }
+        Rectangle {
+            id: offlineBanner
+            z: 2
+            visible: keyRoot.offlineNoticeShown && keyRoot.gatewayUnhealthy
+            anchors {
+                top: stack.top
+                left: stack.left
+                right: stack.right
+            }
+            height: visible ? offlineText.implicitHeight + Theme.spaceXs * 2 : 0
+            color: Theme.colorWarningContainer
+
+            Text {
+                id: offlineText
+                anchors {
+                    left: parent.left
+                    right: parent.right
+                    verticalCenter: parent.verticalCenter
+                    leftMargin: Theme.spaceMd
+                    rightMargin: Theme.spaceMd
+                }
+                elide: Text.ElideRight
+                text: chat.gatewayLabel === "auth_expired"
+                    ? qsTr("Sign-in expired. Re-authenticate from Connect.")
+                    : (chat.gatewayLabel === "reconnecting"
+                        ? qsTr("Reconnecting to the gateway…")
+                        : qsTr("Connection lost. The gateway is unreachable."))
+                color: Theme.colorOnWarning
+                font.family: Theme.fontFamily
+                font.pixelSize: Theme.fontSmall
+            }
+        }
+
         // StackView keyed on the registry's screen id — rail, palette and
         // this stack all derive from the ONE screens table (no drift).
         StackView {
