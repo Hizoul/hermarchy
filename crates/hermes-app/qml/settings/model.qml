@@ -24,6 +24,18 @@ Item {
         modelSettings.refresh(false)
     }
 
+    // Re-assert the Daybreak switch from the confirmed value on every model
+    // push (the engine pushes after each write, accepted or refused).
+    Connections {
+        target: modelSettings
+        function onModelChanged() {
+            daybreakSwitch.checked = modelSettings.daybreakEnabled
+        }
+    }
+
+    // The Daybreak switch, for the settings smoke's refused-write check.
+    property alias daybreakToggle: daybreakSwitch
+
     // The catalog ComboBox: index 0 is "All providers" (filter = "").
     function providerChoices() {
         return [qsTr("All providers")].concat(modelSettings.providerNames)
@@ -346,6 +358,12 @@ Item {
                         }
 
                         HSwitch {
+                            id: daybreakSwitch
+                            objectName: "daybreakSwitch"
+                            // A click flips `checked`, which breaks the binding
+                            // below. Every model push re-asserts the confirmed
+                            // value (see Connections), so a refused write snaps
+                            // the switch back to the profile's real state.
                             checked: modelSettings.daybreakEnabled
                             activeFocusOnTab: true
                             onToggled: modelSettings.setDaybreak(checked)

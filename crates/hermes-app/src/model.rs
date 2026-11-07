@@ -2116,7 +2116,8 @@ fn fixture_options() -> ModelOptionsResponse {
                         "reasoning": true,
                         "can_disable_reasoning": false,
                         "context_window": 200000,
-                        "max_output_tokens": 128000
+                        "max_output_tokens": 128000,
+                        "daybreak": true
                     }
                 }
             },

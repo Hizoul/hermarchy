@@ -5547,3 +5547,13 @@ or **N/A** (the surface does not exist on desktop; reason given).
   desktop picker is flat, with no provider headers), warn-colored when limited or critical.
 - Traced fields: `resets_at` values are OffsetDateTime strings (`parse_rfc3339_epoch` accepts the
   same forms). Mobile source: `data/model/ProviderUsageStatus.kt`, `ui/model/components/ProviderUsageChip.kt`.
+- **6687a3d1 composer model — ported (round 2).** Mobile `ComposerToolbar.kt` `currentSessionModel`
+  shows the session model in the composer toolbar. Desktop: `ChatSnapshot.session_model` (typed, from
+  `EngineState.session_model`) → `Chat.sessionModel` → a `Model: …` label above the composer
+  (`ChatScreen.qml`, objectName `composerModel`). Fed by `session.usage` (`follow_model`) and the
+  `/model reset` echo. ChatSmoke asserts the label value after the fixture turn's usage push.
+- **886d4c38 Daybreak write encoding — verified (round 2).** Mobile `ChatModelSwitchDelegate.kt` sends
+  `ConfigSetParams(key="daybreak", value=on.toString())`, a string `"true"|"false"`, and reads the answer's
+  JSON boolean `value` (`parseDaybreakConfigValue`, strings accepted defensively). Desktop
+  `model.rs op_set_daybreak` sends the same shape. Refused writes re-assert the switch from the confirmed
+  `daybreakEnabled` on the next model push (`settings/model.qml` Connections).
