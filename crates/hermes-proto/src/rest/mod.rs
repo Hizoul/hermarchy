@@ -629,18 +629,17 @@ impl RestClient {
             // Mobile 34a588d7: a reverse proxy may gate `api/status` itself
             // with 401. The sign-in options are still readable, so a gate
             // answer with published providers is a gated dashboard.
-            if matches!(err, RestError::AuthExpired { .. }) {
-                if let Some(providers) = self.fetch_auth_providers().await.filter(|p| !p.is_empty())
-                {
-                    return Ok(ProbeResult {
-                        status: StatusInfo {
-                            auth_required: true,
-                            ..StatusInfo::default()
-                        },
-                        gate: Gate::Gated { providers },
-                        browser_supported: false,
-                    });
-                }
+            if matches!(err, RestError::AuthExpired { .. })
+                && let Some(providers) = self.fetch_auth_providers().await.filter(|p| !p.is_empty())
+            {
+                return Ok(ProbeResult {
+                    status: StatusInfo {
+                        auth_required: true,
+                        ..StatusInfo::default()
+                    },
+                    gate: Gate::Gated { providers },
+                    browser_supported: false,
+                });
             }
             return Err(err);
         }
