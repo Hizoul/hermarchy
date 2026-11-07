@@ -176,6 +176,8 @@ pub mod qobject {
             NOTIFY = chat_changed
         )]
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
+        // The composer toolbar's model label (empty until a model is known).
+        #[qproperty(QString, session_model, cxx_name = "sessionModel", READ, NOTIFY = chat_changed)]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
         // ── Q6 session switcher + composer: the bridge's own parallel data.
@@ -440,6 +442,7 @@ pub struct ChatRust {
     usage_labels: QStringList,
     usage_values: QStringList,
     usage_unavailable: bool,
+    session_model: QString,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
     engine: ChatEngine,
@@ -514,6 +517,7 @@ impl Default for ChatRust {
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
+            session_model: QString::default(),
             chatsmoke,
             engine,
             engine_rx,
@@ -619,6 +623,8 @@ impl qobject::Chat {
             rust.usage_labels = qsl(snapshot.usage.rows.iter().map(|(label, _)| label.clone()));
             rust.usage_values = qsl(snapshot.usage.rows.iter().map(|(_, value)| value.clone()));
             rust.usage_unavailable = snapshot.usage.unavailable;
+            rust.session_model =
+                QString::from(snapshot.session_model.as_deref().unwrap_or_default());
         });
         self.as_mut().chat_changed();
     }

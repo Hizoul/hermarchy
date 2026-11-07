@@ -311,6 +311,12 @@ ApplicationWindow {
             // Turn A completes naturally: #842 strip + bold markdown.
             if (chat.turning)
                 return
+            // The session model rides the same snapshot as the meter rows, so
+            // wait for the usage push before asserting the composer label.
+            if (chat.usageLabels.length === 0)
+                return
+            check(chat.sessionModel === "fixture-model",
+                  "the composer model follows the live usage push", chat.sessionModel)
             const finals = root.countKind("agent")
             const finalRow = root.findRow(function(kind, text, status) {
                 return kind === "agent" && text.indexOf("The answer is") !== -1

@@ -587,6 +587,10 @@ pub struct ChatSnapshot {
     pub prompts: Vec<PendingPrompt>,
     // ── token meter (E4.6): the header strip's OWN pre-formatted rows ──
     pub usage: UsageMeter,
+    /// The session's model label (mobile `currentSessionModel`): the
+    /// composer toolbar shows it. None until live usage or a `/model reset`
+    /// echo names a model.
+    pub session_model: Option<String>,
 }
 
 impl ChatSnapshot {

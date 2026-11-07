@@ -254,6 +254,21 @@ Item {
             onSubmitRequested: root.submit()
         }
 
+        // ── composer toolbar: the session's model (mobile currentSessionModel).
+        // Follows live session.usage and the /model reset echo.
+        Label {
+            id: composerModel
+            objectName: "composerModel"
+            visible: chat.sessionModel.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            text: qsTr("Model: %1").arg(chat.sessionModel)
+            color: Theme.colorTextDim
+            font.pixelSize: Theme.fontSmall
+            elide: Text.ElideRight
+        }
+
         RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.spaceSm

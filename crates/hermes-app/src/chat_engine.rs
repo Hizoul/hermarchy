@@ -728,6 +728,7 @@ impl EngineTask {
                 self.state.usage_unavailable,
                 self.state.session_model.as_deref(),
             ),
+            session_model: self.state.session_model.clone(),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -2930,6 +2931,7 @@ mod tests {
                 .unwrap_or_default()
         };
         assert_eq!(value("Model"), "fixture-model");
+        assert_eq!(done.session_model.as_deref(), Some("fixture-model"));
         assert_eq!(value("In"), "1,200");
         assert_eq!(value("Out"), "340");
         assert_eq!(value("Est. cost"), "$0.0042 (estimated)");
