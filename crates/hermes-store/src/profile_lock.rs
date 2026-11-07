@@ -87,8 +87,12 @@ impl ProfileLockPolicy {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UnlockResult {
     Unlocked,
-    WrongPin { attempts_left: u32 },
-    CoolingDown { retry_at_ms: u64 },
+    WrongPin {
+        attempts_left: u32,
+    },
+    CoolingDown {
+        retry_at_ms: u64,
+    },
     /// The policy could not be read or written; the lock stays on.
     Failed,
 }
@@ -109,7 +113,9 @@ pub enum EnableError {
 impl std::fmt::Display for EnableError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            EnableError::InvalidPin => write!(f, "PIN must be {MIN_PIN_LENGTH}-{MAX_PIN_LENGTH} digits"),
+            EnableError::InvalidPin => {
+                write!(f, "PIN must be {MIN_PIN_LENGTH}-{MAX_PIN_LENGTH} digits")
+            }
             EnableError::InvalidTarget => write!(f, "profile name must not be blank"),
             EnableError::AlreadyEnabled => write!(f, "profile lock is already enabled"),
             EnableError::Store(e) => write!(f, "{e}"),
@@ -119,7 +125,8 @@ impl std::fmt::Display for EnableError {
 
 /// True when `pin` is 4-8 ASCII digits (mobile `isValidPin`).
 pub fn is_valid_pin(pin: &str) -> bool {
-    (MIN_PIN_LENGTH..=MAX_PIN_LENGTH).contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())
+    (MIN_PIN_LENGTH..=MAX_PIN_LENGTH).contains(&pin.len())
+        && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Owner of the lock file. Mutations are serialized by an internal mutex and
@@ -182,7 +189,9 @@ impl ProfileLock {
             return ProfileLockPolicy::default();
         }
         match parse_doc::<LockDoc>(&self.path, PROFILE_LOCK_FILE) {
-            Ok(doc) => doc.into_policy().unwrap_or_else(|_| ProfileLockPolicy::unreadable()),
+            Ok(doc) => doc
+                .into_policy()
+                .unwrap_or_else(|_| ProfileLockPolicy::unreadable()),
             Err(_) => ProfileLockPolicy::unreadable(),
         }
     }
@@ -231,7 +240,9 @@ impl ProfileLock {
                 retry_at_ms: current.lockout_until_ms,
             };
         }
-        let (Some(salt), Some(expected)) = (current.pin_salt.as_deref(), current.pin_hash.as_deref()) else {
+        let (Some(salt), Some(expected)) =
+            (current.pin_salt.as_deref(), current.pin_hash.as_deref())
+        else {
             return UnlockResult::Failed;
         };
         if constant_time_eq(expected, &hash_pin(pin, salt)) {
@@ -278,7 +289,9 @@ impl ProfileLock {
         if !p.enabled {
             return true;
         }
-        let wanted = connection_profile_id.map(str::trim).filter(|s| !s.is_empty());
+        let wanted = connection_profile_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         matches!(p.target.as_ref(), Some(t) if t.connection_profile_id.as_deref() == wanted)
     }
 
@@ -344,7 +357,10 @@ impl LockDoc {
         if !self.enabled {
             return Ok(ProfileLockPolicy::default());
         }
-        let name = self.profile_name.filter(|n| !n.trim().is_empty()).ok_or(())?;
+        let name = self
+            .profile_name
+            .filter(|n| !n.trim().is_empty())
+            .ok_or(())?;
         let hash = self.pin_hash.as_deref().and_then(hex_decode).ok_or(())?;
         let salt = self.pin_salt.as_deref().and_then(hex_decode).ok_or(())?;
         if hash.is_empty() || salt.is_empty() {
@@ -384,7 +400,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 }
 
 fn hex_decode(s: &str) -> Option<Vec<u8>> {
-    if s.len() % 2 != 0 || !s.is_ascii() {
+    if !s.len().is_multiple_of(2) || !s.is_ascii() {
         return None;
     }
     (0..s.len())
@@ -448,7 +464,10 @@ mod tests {
         let (lock, _d) = lock_at("roundtrip");
         lock.enable(target(), "4821").unwrap();
         let text = std::fs::read_to_string(lock.path()).unwrap();
-        assert!(!text.contains("4821"), "PIN must never be stored in plain form");
+        assert!(
+            !text.contains("4821"),
+            "PIN must never be stored in plain form"
+        );
         assert!(text.contains("pin_hash") && text.contains("pin_salt"));
         assert_eq!(lock.disable("4821"), UnlockResult::Unlocked);
         assert!(!lock.read().enabled);
@@ -457,11 +476,23 @@ mod tests {
     #[test]
     fn enable_refuses_second_lock_and_bad_input() {
         let (lock, _d) = lock_at("refuse");
-        assert!(matches!(lock.enable(target(), "12"), Err(EnableError::InvalidPin)));
-        let blank = ProfileLockTarget { connection_profile_id: None, profile_name: " ".into() };
-        assert!(matches!(lock.enable(blank, "1234"), Err(EnableError::InvalidTarget)));
+        assert!(matches!(
+            lock.enable(target(), "12"),
+            Err(EnableError::InvalidPin)
+        ));
+        let blank = ProfileLockTarget {
+            connection_profile_id: None,
+            profile_name: " ".into(),
+        };
+        assert!(matches!(
+            lock.enable(blank, "1234"),
+            Err(EnableError::InvalidTarget)
+        ));
         lock.enable(target(), "1234").unwrap();
-        assert!(matches!(lock.enable(target(), "1234"), Err(EnableError::AlreadyEnabled)));
+        assert!(matches!(
+            lock.enable(target(), "1234"),
+            Err(EnableError::AlreadyEnabled)
+        ));
     }
 
     #[test]
@@ -469,18 +500,34 @@ mod tests {
         let (lock, _d) = lock_at("lockout");
         NOW.store(5_000_000, Ordering::SeqCst);
         lock.enable(target(), "1234").unwrap();
-        assert_eq!(lock.disable("0000"), UnlockResult::WrongPin { attempts_left: 4 });
-        assert_eq!(lock.disable("0000"), UnlockResult::WrongPin { attempts_left: 3 });
-        assert_eq!(lock.disable("0000"), UnlockResult::WrongPin { attempts_left: 2 });
-        assert_eq!(lock.disable("0000"), UnlockResult::WrongPin { attempts_left: 1 });
         assert_eq!(
             lock.disable("0000"),
-            UnlockResult::CoolingDown { retry_at_ms: 5_000_000 + LOCKOUT_MS }
+            UnlockResult::WrongPin { attempts_left: 4 }
+        );
+        assert_eq!(
+            lock.disable("0000"),
+            UnlockResult::WrongPin { attempts_left: 3 }
+        );
+        assert_eq!(
+            lock.disable("0000"),
+            UnlockResult::WrongPin { attempts_left: 2 }
+        );
+        assert_eq!(
+            lock.disable("0000"),
+            UnlockResult::WrongPin { attempts_left: 1 }
+        );
+        assert_eq!(
+            lock.disable("0000"),
+            UnlockResult::CoolingDown {
+                retry_at_ms: 5_000_000 + LOCKOUT_MS
+            }
         );
         // Even the right PIN is refused during the cooldown.
         assert_eq!(
             lock.disable("1234"),
-            UnlockResult::CoolingDown { retry_at_ms: 5_000_000 + LOCKOUT_MS }
+            UnlockResult::CoolingDown {
+                retry_at_ms: 5_000_000 + LOCKOUT_MS
+            }
         );
         NOW.store(5_000_000 + LOCKOUT_MS, Ordering::SeqCst);
         assert_eq!(lock.disable("1234"), UnlockResult::Unlocked);

@@ -1388,7 +1388,9 @@ impl EngineTask {
             Some(dir) => DevicePrefs::open(dir),
             None => DevicePrefs::open_default(),
         };
-        opened.ok()?.active_profile(self.wired_profile_id.as_deref())
+        opened
+            .ok()?
+            .active_profile(self.wired_profile_id.as_deref())
     }
 
     /// The main + aux + profile re-list every action ends with (mobile

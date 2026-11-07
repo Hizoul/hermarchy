@@ -128,7 +128,11 @@ impl DevicePrefs {
     }
 
     /// The device-local custom agent name for one connection + profile, if set.
-    pub fn custom_agent_name(&self, connection_profile_id: Option<&str>, profile_name: Option<&str>) -> Option<String> {
+    pub fn custom_agent_name(
+        &self,
+        connection_profile_id: Option<&str>,
+        profile_name: Option<&str>,
+    ) -> Option<String> {
         let key = agent_key(connection_profile_id, profile_name);
         self.lock().agent_names.get(&key).cloned()
     }
@@ -142,7 +146,12 @@ impl DevicePrefs {
         name: Option<&str>,
     ) -> Result<(), StoreError> {
         let key = agent_key(connection_profile_id, profile_name);
-        let clean: String = name.unwrap_or("").trim().chars().take(MAX_AGENT_NAME_LENGTH).collect();
+        let clean: String = name
+            .unwrap_or("")
+            .trim()
+            .chars()
+            .take(MAX_AGENT_NAME_LENGTH)
+            .collect();
         let mut doc = self.lock();
         let mut next = DeviceDoc {
             version: VERSION,
@@ -166,7 +175,8 @@ impl DevicePrefs {
         old_profile_name: &str,
         new_profile_name: &str,
     ) -> Result<(), StoreError> {
-        let Some(name) = self.custom_agent_name(connection_profile_id, Some(old_profile_name)) else {
+        let Some(name) = self.custom_agent_name(connection_profile_id, Some(old_profile_name))
+        else {
             return Ok(());
         };
         self.set_agent_name(connection_profile_id, Some(old_profile_name), None)?;
@@ -174,7 +184,11 @@ impl DevicePrefs {
     }
 
     /// The agent name to show for a connection + profile.
-    pub fn resolved_agent_name(&self, connection_profile_id: Option<&str>, profile_name: Option<&str>) -> String {
+    pub fn resolved_agent_name(
+        &self,
+        connection_profile_id: Option<&str>,
+        profile_name: Option<&str>,
+    ) -> String {
         self.custom_agent_name(connection_profile_id, profile_name)
             .unwrap_or_else(|| default_agent_label(profile_name))
     }
@@ -236,8 +250,14 @@ mod tests {
         prefs.set_active_profile(Some("p-2"), Some("home")).unwrap();
         drop(prefs);
         let reopened = DevicePrefs::open(&dir).unwrap();
-        assert_eq!(reopened.active_profile(Some("p-1")).as_deref(), Some("work"));
-        assert_eq!(reopened.active_profile(Some("p-2")).as_deref(), Some("home"));
+        assert_eq!(
+            reopened.active_profile(Some("p-1")).as_deref(),
+            Some("work")
+        );
+        assert_eq!(
+            reopened.active_profile(Some("p-2")).as_deref(),
+            Some("home")
+        );
         reopened.set_active_profile(Some("p-1"), None).unwrap();
         assert_eq!(reopened.active_profile(Some("p-1")), None);
     }
@@ -249,11 +269,15 @@ mod tests {
         assert_eq!(prefs.resolved_agent_name(None, Some("default")), "Hermes");
         assert_eq!(prefs.resolved_agent_name(None, None), "Hermes");
         assert_eq!(prefs.resolved_agent_name(Some("p-1"), Some("work")), "work");
-        prefs.set_agent_name(Some("p-1"), Some("work"), Some("  Ada  ")).unwrap();
+        prefs
+            .set_agent_name(Some("p-1"), Some("work"), Some("  Ada  "))
+            .unwrap();
         assert_eq!(prefs.resolved_agent_name(Some("p-1"), Some("work")), "Ada");
         // Other connection with the same profile name is unaffected.
         assert_eq!(prefs.resolved_agent_name(Some("p-2"), Some("work")), "work");
-        prefs.set_agent_name(Some("p-1"), Some("work"), Some("   ")).unwrap();
+        prefs
+            .set_agent_name(Some("p-1"), Some("work"), Some("   "))
+            .unwrap();
         assert_eq!(prefs.resolved_agent_name(Some("p-1"), Some("work")), "work");
     }
 
@@ -262,16 +286,35 @@ mod tests {
         let dir = tmp_dir("rename");
         let prefs = DevicePrefs::open(&dir).unwrap();
         let long: String = "x".repeat(MAX_AGENT_NAME_LENGTH + 10);
-        prefs.set_agent_name(Some("p-1"), Some("old"), Some(&long)).unwrap();
-        assert_eq!(prefs.custom_agent_name(Some("p-1"), Some("old")).unwrap().chars().count(), MAX_AGENT_NAME_LENGTH);
+        prefs
+            .set_agent_name(Some("p-1"), Some("old"), Some(&long))
+            .unwrap();
+        assert_eq!(
+            prefs
+                .custom_agent_name(Some("p-1"), Some("old"))
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_AGENT_NAME_LENGTH
+        );
         prefs.rename_agent_name(Some("p-1"), "old", "new").unwrap();
         assert_eq!(prefs.custom_agent_name(Some("p-1"), Some("old")), None);
-        assert_eq!(prefs.custom_agent_name(Some("p-1"), Some("new")).unwrap().chars().count(), MAX_AGENT_NAME_LENGTH);
+        assert_eq!(
+            prefs
+                .custom_agent_name(Some("p-1"), Some("new"))
+                .unwrap()
+                .chars()
+                .count(),
+            MAX_AGENT_NAME_LENGTH
+        );
     }
 
     #[test]
     fn agent_key_is_unambiguous() {
-        assert_ne!(agent_key(Some("a|b"), Some("c")), agent_key(Some("a"), Some("b|c")));
+        assert_ne!(
+            agent_key(Some("a|b"), Some("c")),
+            agent_key(Some("a"), Some("b|c"))
+        );
     }
 
     #[test]
