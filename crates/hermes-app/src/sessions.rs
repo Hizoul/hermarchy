@@ -50,6 +50,9 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc as tio_mpsc;
 
 use crate::connect::AUTH_STALE_MESSAGE;
+use crate::live_work::{
+    LiveWorkCounts, RosterFetch, background_badge, classify_roster, decode_roster, subagent_badge,
+};
 
 /// Page size sent to the gateway (mobile `SessionsViewModel.PAGE_SIZE`:
 /// "Matches the desktop sidebar's SIDEBAR_SESSIONS_PAGE_SIZE (50)").
@@ -308,6 +311,10 @@ pub struct SessionsSnapshot {
     pub chips: Vec<&'static str>,
     /// Chip THEME status slot per row, parallel to `rows` ("" = none).
     pub chip_slots: Vec<&'static str>,
+    /// Subagent badge per row, parallel to `rows` ("" = no live subagents).
+    pub subagents: Vec<String>,
+    /// Background-process badge per row, parallel to `rows` ("" = none).
+    pub background: Vec<String>,
     /// Age label per row, parallel to `rows` ("" = none).
     pub ages: Vec<String>,
     /// Message-count label per row, parallel to `rows`.
@@ -358,6 +365,8 @@ pub enum SessionFixtureEvent {
     Changed,
     /// The `session.active_list` answer, (stored id, status) pairs.
     Active(Vec<(String, String)>),
+    /// The `subagent.roster` answer, (stored id, subagents, background).
+    Roster(Vec<(String, i64, i64)>),
 }
 
 /// Engine inbox: strictly serial on the engine task (no shared locks).
@@ -376,6 +385,8 @@ enum Inbox {
     /// The 30 s backstop poll answered (raw result; decoded on the task —
     /// state stays loop-owned).
     ActiveSnapshot(Value),
+    /// The `subagent.roster` read answered (classified; decoded on the task).
+    RosterSnapshot(RosterFetch),
     /// Canned fixture pushes (generation-free).
     Fixture(SessionFixtureEvent),
 }
@@ -613,6 +624,8 @@ fn engine_task(
         registry: Vec::new(),
         rows: Vec::new(),
         live: HashMap::new(),
+        roster: HashMap::new(),
+        roster_supported: true,
         search_query: String::new(),
         limit: PAGE_SIZE,
         has_more: false,
@@ -652,6 +665,12 @@ struct EngineTask {
     rows: Vec<SessionRow>,
     /// Live chips keyed by the STORED id (snapshot replace; no event arm).
     live: HashMap<String, LiveStatus>,
+    /// Live subagent/background counts keyed by the STORED id (#387; snapshot
+    /// replace — a conversation that empties is absent, so its badge clears).
+    roster: HashMap<String, LiveWorkCounts>,
+    /// False once the gateway answered -32601 for `subagent.roster` on this
+    /// connection: stop asking until the next connect (mobile parity).
+    roster_supported: bool,
     search_query: String,
     limit: i64,
     has_more: bool,
@@ -722,6 +741,7 @@ impl EngineTask {
                     }
                 }
                 Inbox::ActiveSnapshot(raw) => self.apply_active_snapshot(&raw),
+                Inbox::RosterSnapshot(reply) => self.apply_roster(reply),
                 Inbox::Fixture(event) => self.apply_fixture(event),
             }
             self.flush();
@@ -753,10 +773,15 @@ impl EngineTask {
         let mut ages = Vec::with_capacity(rows.len());
         let mut counts = Vec::with_capacity(rows.len());
         let mut sources = Vec::with_capacity(rows.len());
+        let mut subagents = Vec::with_capacity(rows.len());
+        let mut background = Vec::with_capacity(rows.len());
         for row in &rows {
             let live = self.live.get(&row.id).copied();
             chips.push(live.map(LiveStatus::chip).unwrap_or(""));
             chip_slots.push(live.map(LiveStatus::theme_slot).unwrap_or(""));
+            let work = self.roster.get(&row.id).copied().unwrap_or_default();
+            subagents.push(subagent_badge(work.subagents));
+            background.push(background_badge(work.background));
             ages.push(age_label(row.started_at, now));
             counts.push(message_count_label(row.message_count));
             sources.push(
@@ -769,6 +794,8 @@ impl EngineTask {
             rows,
             chips,
             chip_slots,
+            subagents,
+            background,
             ages,
             counts,
             sources,
@@ -982,6 +1009,7 @@ impl EngineTask {
         self.mark_dirty();
         // The live chips ride along (mobile refreshLiveStatuses on load).
         self.refresh_active_status().await;
+        self.refresh_roster().await;
     }
 
     /// One failed refresh: report + (empty view →) registry fallback.
@@ -1188,6 +1216,46 @@ impl EngineTask {
         }
     }
 
+    /// `subagent.roster` read, awaited inline (serial task). Mobile
+    /// `fetchLiveWorkRoster` parity: a failure keeps the last good badges;
+    /// a missing method stops the asks on this connection.
+    async fn refresh_roster(&mut self) {
+        if !self.roster_supported {
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            return;
+        };
+        let reply = classify_roster(
+            ws.call_with_timeout("subagent.roster", json!({}), LIST_TIMEOUT)
+                .await,
+        );
+        self.apply_roster(reply);
+    }
+
+    /// Reducer for one roster reply. `Ok` with a malformed body keeps the
+    /// last good counts (unknown, not zero); a valid reply REPLACES the map.
+    fn apply_roster(&mut self, reply: RosterFetch) {
+        match reply {
+            RosterFetch::Ok(raw) => {
+                if let Some(next) = decode_roster(&raw)
+                    && next != self.roster
+                {
+                    self.roster = next;
+                    self.mark_dirty();
+                }
+            }
+            RosterFetch::Unsupported => {
+                self.roster_supported = false;
+                if !self.roster.is_empty() {
+                    self.roster.clear();
+                    self.mark_dirty();
+                }
+            }
+            RosterFetch::Failed => {}
+        }
+    }
+
     /// Decoder port (`SessionLiveStatusSource.decodeSnapshot`): `id` =
     /// runtime, `session_key` = STORED id (the rows' key), `working`/
     /// `waiting` map; the map REPLACES wholesale (mobile `applySnapshot`
@@ -1234,6 +1302,7 @@ impl EngineTask {
                 // loops: connected rehydrates, non-connected clears).
                 self.error = String::new();
                 self.error_auth_stale = false;
+                self.roster_supported = true;
                 self.spawn_status_poll();
                 self.op_refresh().await;
             }
@@ -1242,6 +1311,7 @@ impl EngineTask {
                 self.error = AUTH_STALE_MESSAGE.to_owned();
                 self.error_auth_stale = true;
                 self.live.clear();
+                self.roster.clear();
                 self.loading = false;
                 self.loading_more = false;
             }
@@ -1249,6 +1319,7 @@ impl EngineTask {
                 // A dead connection drops the chips instantly (mobile
                 // non-connected clears the tracking state).
                 self.live.clear();
+                self.roster.clear();
                 self.loading = false;
                 self.loading_more = false;
             }
@@ -1311,6 +1382,8 @@ impl EngineTask {
             // keeps 30 s spacing after a slow snapshot.
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             ticker.tick().await; // interval's immediate first tick
+            // Per-connection: a -32601 roster answer ends the asks for good.
+            let mut roster_supported = true;
             loop {
                 ticker.tick().await;
                 if !matches!(ws.status(), ConnectionStatus::Connected) {
@@ -1321,6 +1394,16 @@ impl EngineTask {
                     .await
                 {
                     let _ = inbox.send(Inbox::ActiveSnapshot(raw));
+                }
+                if roster_supported {
+                    let reply = classify_roster(
+                        ws.call_with_timeout("subagent.roster", json!({}), LIST_TIMEOUT)
+                            .await,
+                    );
+                    if reply == RosterFetch::Unsupported {
+                        roster_supported = false;
+                    }
+                    let _ = inbox.send(Inbox::RosterSnapshot(reply));
                 }
             }
         });
@@ -1339,6 +1422,23 @@ impl EngineTask {
                     }
                 }
                 self.live = next;
+                self.mark_dirty();
+            }
+            SessionFixtureEvent::Roster(rows) => {
+                let next: HashMap<String, LiveWorkCounts> = rows
+                    .into_iter()
+                    .map(|(stored, subagents, background)| {
+                        (
+                            stored,
+                            LiveWorkCounts {
+                                subagents,
+                                background,
+                            },
+                        )
+                    })
+                    .filter(|(_, c)| !c.is_empty())
+                    .collect();
+                self.roster = next;
                 self.mark_dirty();
             }
         }
@@ -1380,6 +1480,7 @@ impl EngineTask {
         self.limit = PAGE_SIZE;
         self.has_more = has_more_after_page(self.rows.len(), self.limit);
         self.live.clear();
+        self.roster.clear();
         self.gateway_label = "connected";
         self.error = String::new();
         self.error_auth_stale = false;
@@ -1396,6 +1497,15 @@ impl EngineTask {
                 .send(SessionFixtureEvent::Active(vec![
                     (FX_STORED_B.to_owned(), "working".into()),
                     (FX_STORED_C.to_owned(), "waiting".into()),
+                ]))
+                .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            // Alpha runs two subagents and a background process; gamma
+            // only a background process (live work without a chip).
+            let _ = tx
+                .send(SessionFixtureEvent::Roster(vec![
+                    (FX_STORED_A.to_owned(), 2, 1),
+                    (FX_STORED_C.to_owned(), 0, 1),
                 ]))
                 .await;
         });
@@ -1710,6 +1820,36 @@ mod tests {
             snap.chips.iter().all(|c| c.is_empty()),
             "no chips before a live snapshot lands"
         );
+    }
+
+    #[test]
+    fn fixture_roster_badges_render_and_clear() {
+        let engine = SessionsEngine::with_config(SessionsEngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        let snap = wait_snapshot(&rx, |s| !s.background.iter().all(|b| b.is_empty()), 5_000);
+        let idx = |id: &str| {
+            snap.rows
+                .iter()
+                .position(|r| r.id == id)
+                .expect("fixture row")
+        };
+        assert_eq!(snap.subagents[idx(FX_STORED_A)], "2 subagents running");
+        assert_eq!(
+            snap.background[idx(FX_STORED_A)],
+            "1 background process running"
+        );
+        assert_eq!(
+            snap.subagents[idx(FX_STORED_C)],
+            "",
+            "no subagents, no badge"
+        );
+        assert_eq!(
+            snap.background[idx(FX_STORED_C)],
+            "1 background process running"
+        );
+        assert_eq!(snap.subagents[idx(FX_STORED_B)], "");
+        assert_eq!(snap.background[idx(FX_STORED_B)], "");
     }
 
     #[test]

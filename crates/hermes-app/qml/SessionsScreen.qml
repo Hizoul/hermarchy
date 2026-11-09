@@ -229,6 +229,42 @@ Item {
                                 color: sessionCard.themedChipSlot === "success"
                                        ? Theme.colorSuccess : Theme.colorWarning
                             }
+
+                            // Live subagent / background badges (mobile
+                            // SessionLiveWorkIndicator, #387): neutral
+                            // information pills; the engine's "" hides one.
+                            Rectangle {
+                                id: subagentBadge
+                                visible: sessions.rowSubagents[sessionCard.index].length > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: subagentBadgeText.implicitWidth + 2 * Theme.spaceXs
+                                implicitHeight: subagentBadgeText.implicitHeight + Theme.spaceXs
+                                radius: Theme.radiusSm
+                                color: Theme.colorSurfaceHover
+                                Label {
+                                    id: subagentBadgeText
+                                    anchors.centerIn: parent
+                                    text: sessions.rowSubagents[sessionCard.index]
+                                    font.pixelSize: Theme.fontSmall
+                                    color: Theme.colorTextDim
+                                }
+                            }
+                            Rectangle {
+                                id: backgroundBadge
+                                visible: sessions.rowBackground[sessionCard.index].length > 0
+                                Layout.alignment: Qt.AlignVCenter
+                                implicitWidth: backgroundBadgeText.implicitWidth + 2 * Theme.spaceXs
+                                implicitHeight: backgroundBadgeText.implicitHeight + Theme.spaceXs
+                                radius: Theme.radiusSm
+                                color: Theme.colorSurfaceHover
+                                Label {
+                                    id: backgroundBadgeText
+                                    anchors.centerIn: parent
+                                    text: sessions.rowBackground[sessionCard.index]
+                                    font.pixelSize: Theme.fontSmall
+                                    color: Theme.colorTextDim
+                                }
+                            }
                         }
                     }
                 }

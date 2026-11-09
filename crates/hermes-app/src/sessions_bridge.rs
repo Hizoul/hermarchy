@@ -90,6 +90,21 @@ pub mod qobject {
             READ,
             NOTIFY = sessions_changed
         )]
+        // Live subagent / background badges (subagent.roster, mobile #387).
+        #[qproperty(
+            QStringList,
+            row_subagents,
+            cxx_name = "rowSubagents",
+            READ,
+            NOTIFY = sessions_changed
+        )]
+        #[qproperty(
+            QStringList,
+            row_background,
+            cxx_name = "rowBackground",
+            READ,
+            NOTIFY = sessions_changed
+        )]
         // ── view state ──
         #[qproperty(QString, search_query, cxx_name = "searchQuery", READ, NOTIFY = sessions_changed)]
         #[qproperty(bool, has_more, cxx_name = "hasMore", READ, NOTIFY = sessions_changed)]
@@ -188,6 +203,8 @@ pub struct SessionsRust {
     row_sources: QStringList,
     row_chips: QStringList,
     chip_slots: QStringList,
+    row_subagents: QStringList,
+    row_background: QStringList,
     search_query: QString,
     has_more: bool,
     loading: bool,
@@ -222,6 +239,8 @@ impl SessionsRust {
             row_sources: QStringList::default(),
             row_chips: QStringList::default(),
             chip_slots: QStringList::default(),
+            row_subagents: QStringList::default(),
+            row_background: QStringList::default(),
             search_query: QString::default(),
             has_more: false,
             loading: false,
@@ -266,6 +285,8 @@ impl qobject::Sessions {
             rust.row_sources = qsl_snap(snapshot.sources.iter().cloned());
             rust.row_chips = qsl_snap(snapshot.chips.iter().map(|c| (*c).to_string()));
             rust.chip_slots = qsl_snap(snapshot.chip_slots.iter().map(|c| (*c).to_string()));
+            rust.row_subagents = qsl_snap(snapshot.subagents.iter().cloned());
+            rust.row_background = qsl_snap(snapshot.background.iter().cloned());
             rust.search_query = QString::from(snapshot.search_query.as_str());
             rust.has_more = snapshot.has_more;
             rust.loading = snapshot.loading;
