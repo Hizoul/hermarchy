@@ -28,6 +28,8 @@ pub const PROFILE_SCOPED_METHODS: &[&str] = &[
     "session.resume",
     "session.delete",
     "session.status",
+    // mobile WsMethods.PROFILE_SCOPED_METHODS (#1656 chat export)
+    "session.export",
     "model.options",
     "commands.catalog",
     "connectors.catalog",

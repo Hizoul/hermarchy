@@ -5618,3 +5618,15 @@ Traced against `../mobile` origin/main (dev lags it; release line is origin/main
 - Closing: `clarify.settled` (`prompt_id`, EventParser `clarify.settled` → `ClarifyExpire(settled = true)`) closes the request for good; `clarify.expire` and `request.cancel` do too. The desktop keeps a bounded closed-id set (`EngineState::closed_prompts`, 256) and drops any clarify whose server request id or request id is in it, so a replay never re-shows a card (mobile `settledClarifyIds`, #1779). A settled answer also closes the ids it answered (`ChatEngine::close_and_remove_prompt`).
 - Fixture: the offscreen fixture models the canonical gateway (batch = `clarify.lock` wire lines); `EngineConfig { legacy_clarify: true }` restores the pre-canonical shapes for legacy coverage.
 - Open: no live gateway was reachable from this sandbox, so the `t_a42750d4` check (single `{answer}` and the batch `clarify.lock` shape against a real v3.0.1 gateway) is NOT answered by live evidence here. The shapes above match the shipped mobile code and the contract snapshot.
+
+- **334ebb92 — `session.export` chat export (#1656) — ported.** Mobile
+  `app/.../ui/chat/ChatScreen.kt` (`chat_menu_export_chat`) calls `session.export`
+  with `{session_id, format: "md", redact: true}` and shares the result's
+  `content` (fallback `file`) as text; mobile `data/ws/contract/SessionExport.kt`
+  holds the params/result. Desktop keeps the same request, takes `content`
+  verbatim, and writes it to a file the user picks (default name = the
+  result's `filename`, basename only). It has no `file` fallback because a
+  server-side path cannot be read locally. `session.export` is in
+  `PROFILE_SCOPED_METHODS` (mobile `WsMethods.PROFILE_SCOPED_METHODS`).
+  Desktop code: `hermes-app/src/chat_export.rs`, `chat_engine.rs` (`request_export`),
+  `chat_bridge.rs` (`exportSession`, `saveExport`, `exportReady`).
