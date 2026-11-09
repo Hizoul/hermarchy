@@ -143,6 +143,7 @@ ApplicationWindow {
             case "toolsets": toolsets.refresh(); break
             case "skills": skills.refresh(); break
             case "plugins": plugins.refresh(); break
+            case "mcp": mcp.refresh(); break
             case "providers": providers.refresh(); break
             case "keys": envKeys.refresh(); break
             default: break
@@ -226,6 +227,12 @@ ApplicationWindow {
         id: plugins
     }
 
+    // Mobile #419 MCP servers section bridge: ONE instance for the whole app
+    // (chat parity); the settings/mcp.qml page binds to it.
+    Mcp {
+        id: mcp
+    }
+
     // Card E3.6 model section bridge: ONE instance for the whole app (chat
     // parity); the settings/model.qml page binds to it. `ModelSettings`
     // (not `Model`, which collides with the delegate `model` context).
@@ -275,6 +282,7 @@ ApplicationWindow {
             kanban.pumpKanban()
             config.pumpConfig()
             plugins.pumpPlugins()
+            mcp.pumpMcp()
             modelSettings.pumpModelSettings()
             providers.pumpProviders()
             toolsets.pumpToolsets()

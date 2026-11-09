@@ -32,7 +32,7 @@ pub struct Section {
 /// skills, plugins, providers, keys).
 /// E3.8 appends `providers`. E3.5–E3.7 (model, toolsets, skills, plugins)
 /// must insert BEFORE `providers` to keep the locked order.
-pub const SETTINGS_SECTIONS: [Section; 8] = [
+pub const SETTINGS_SECTIONS: [Section; 9] = [
     Section {
         id: "config",
         label: "Config",
@@ -63,6 +63,13 @@ pub const SETTINGS_SECTIONS: [Section; 8] = [
         id: "plugins",
         label: "Plugins",
         qml_path: "qml/settings/plugins.qml",
+    },
+    // Mobile #419 (t_48ed3eb9): the MCP servers section sits after plugins and
+    // before providers (locked order, owner decision A).
+    Section {
+        id: "mcp",
+        label: "MCP",
+        qml_path: "qml/settings/mcp.qml",
     },
     Section {
         id: "providers",
@@ -127,10 +134,10 @@ mod tests {
     }
 
     #[test]
-    fn plugins_sits_between_skills_and_providers() {
+    fn plugins_sits_between_skills_and_mcp() {
         let pos = |id: &str| sections().iter().position(|s| s.id == id).unwrap();
         assert_eq!(pos("plugins"), pos("skills") + 1);
-        assert_eq!(pos("providers"), pos("plugins") + 1);
+        assert_eq!(pos("mcp"), pos("plugins") + 1);
         assert_eq!(
             section_by_id("plugins").map(|s| s.qml_path),
             Some("qml/settings/plugins.qml")
@@ -148,6 +155,17 @@ mod tests {
         assert_eq!(
             section_by_id("skills").map(|s| s.qml_path),
             Some("qml/settings/skills.qml")
+        );
+    }
+
+    #[test]
+    fn mcp_sits_between_plugins_and_providers() {
+        let pos = |id: &str| sections().iter().position(|s| s.id == id).unwrap();
+        assert_eq!(pos("mcp"), pos("plugins") + 1);
+        assert_eq!(pos("providers"), pos("mcp") + 1);
+        assert_eq!(
+            section_by_id("mcp").map(|s| s.qml_path),
+            Some("qml/settings/mcp.qml")
         );
     }
 

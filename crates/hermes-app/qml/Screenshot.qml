@@ -81,6 +81,10 @@ Window {
         id: plugins
     }
 
+    Mcp {
+        id: mcp
+    }
+
     ModelSettings {
         id: modelSettings
     }
@@ -114,6 +118,7 @@ Window {
             kanban.pumpKanban()
             config.pumpConfig()
             plugins.pumpPlugins()
+            mcp.pumpMcp()
             modelSettings.pumpModelSettings()
             providers.pumpProviders()
             toolsets.pumpToolsets()

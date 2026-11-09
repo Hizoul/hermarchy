@@ -55,6 +55,10 @@ ApplicationWindow {
         id: toolsets
     }
 
+    Mcp {
+        id: mcp
+    }
+
     // Card E3.5 keys bridge (the page's `envKeys` resolves to this one).
     EnvKeys {
         id: envKeys
@@ -116,6 +120,7 @@ ApplicationWindow {
             toolsets.pumpToolsets()
             envKeys.pumpKeys()
             skills.pumpSkills()
+            mcp.pumpMcp()
             root.advance()
         }
     }
@@ -128,7 +133,8 @@ ApplicationWindow {
             check(settings.sectionIds[0] === "config"
                    && settings.sectionIds.indexOf("skills") > settings.sectionIds.indexOf("toolsets")
                    && settings.sectionIds.indexOf("plugins") > settings.sectionIds.indexOf("skills")
-                   && settings.sectionIds.indexOf("providers") > settings.sectionIds.indexOf("plugins")
+                   && settings.sectionIds.indexOf("mcp") > settings.sectionIds.indexOf("plugins")
+                   && settings.sectionIds.indexOf("providers") > settings.sectionIds.indexOf("mcp")
                    && settings.sectionIds.indexOf("keys") > settings.sectionIds.indexOf("providers")
                    && settings.sectionIds[settings.sectionIds.length - 1] === "desktop",
                   "section registry: config first, skills between toolsets and providers, keys before the Q8 desktop row (last)",
