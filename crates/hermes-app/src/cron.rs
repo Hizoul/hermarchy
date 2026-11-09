@@ -186,6 +186,10 @@ fn cron_parts_to_readable(parts: &[&str; 5], schedule: &str) -> Result<String, C
         && month_part == "*"
         && dow_part == "*"
         && let Ok(step) = minute_part[2..].parse::<i64>()
+        // #1750: minute steps reset each hour — only divisors of 60 describe
+        // a uniform interval; anything else keeps the schedule as written.
+        && (1..=59).contains(&step)
+        && 60 % step == 0
     {
         return Ok(format!("Every {step} minutes"));
     }
@@ -195,6 +199,9 @@ fn cron_parts_to_readable(parts: &[&str; 5], schedule: &str) -> Result<String, C
         && month_part == "*"
         && dow_part == "*"
         && let Ok(step) = hour_part[2..].parse::<i64>()
+        // #1750: hour steps reset at midnight — only divisors of 24 are uniform.
+        && (1..=23).contains(&step)
+        && 24 % step == 0
     {
         return Ok(format!("Every {step} hours"));
     }
@@ -398,6 +405,8 @@ pub struct CronRowView {
     pub fire: String,
     pub can_pause: bool,
     pub can_resume: bool,
+    /// Mobile `isRunInFlight`: the Stop action shows (a run is claimed/running).
+    pub can_cancel: bool,
 }
 
 /// One row's display state (the card's locked row-display fields over the
@@ -423,6 +432,7 @@ pub fn row_view(job: &CronJob) -> CronRowView {
         fire: fire_error_label(job.last_fire_error.as_ref()),
         can_pause: state.can_pause(),
         can_resume: state.can_resume(),
+        can_cancel: job.is_run_in_flight(),
     }
 }
 
@@ -453,6 +463,12 @@ pub struct CronEditorState {
     pub base_url: String,
     pub script: String,
     pub workdir: String,
+    /// IANA timezone name; blank = inherit (mobile `timezone`).
+    pub timezone: String,
+    /// Grace window in minutes as typed; blank = default, 0..=1440 else.
+    pub grace_minutes: String,
+    /// `"default" | "run" | "skip"` — mobile `catch_up` (null / true / false).
+    pub catch_up: String,
     /// Mobile default `true` — carried for parity; NO editor UI and NO
     /// wire key ever (traced: the mobile form renders no toggle and the
     /// create/update bodies never carry it).
@@ -499,6 +515,9 @@ impl Default for CronEditorState {
             base_url: String::new(),
             script: String::new(),
             workdir: String::new(),
+            timezone: String::new(),
+            grace_minutes: String::new(),
+            catch_up: "default".to_owned(),
             enabled: true,
             no_agent: false,
             run_continuity: false,
@@ -578,6 +597,51 @@ impl CronEditorState {
         }
         None
     }
+
+    /// Mobile `validatedGrace` (530-544): blank = no value; otherwise a whole
+    /// number in 0..=1440. The copy is the editor footer's, not the schedule's.
+    pub fn validate_grace(&self) -> Option<&'static str> {
+        parse_grace_minutes(&self.grace_minutes).err()
+    }
+
+    /// The parsed grace value for the wire (`None` = blank / unset). Only
+    /// meaningful after [`CronEditorState::validate_grace`] passed.
+    pub fn grace_value(&self) -> Option<i64> {
+        parse_grace_minutes(&self.grace_minutes).ok().flatten()
+    }
+}
+
+const GRACE_ERROR: &str = "Grace window must be a whole number between 0 and 1440 minutes";
+
+/// Blank → `Ok(None)`; `0..=1440` → `Ok(Some(n))`; anything else the copy.
+fn parse_grace_minutes(text: &str) -> Result<Option<i64>, &'static str> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.parse::<i64>() {
+        Ok(minutes) if (0..=1440).contains(&minutes) => Ok(Some(minutes)),
+        _ => Err(GRACE_ERROR),
+    }
+}
+
+/// Mobile `catch_up` ↔ editor choice: `true` → run, `false` → skip, `null` →
+/// default.
+fn catch_up_choice(value: Option<bool>) -> &'static str {
+    match value {
+        Some(true) => "run",
+        Some(false) => "skip",
+        None => "default",
+    }
+}
+
+/// Mobile `catch_up` wire value: `"run"` → true, `"skip"` → false, else null.
+fn catch_up_wire(choice: &str) -> Option<bool> {
+    match choice {
+        "run" => Some(true),
+        "skip" => Some(false),
+        _ => None,
+    }
 }
 
 /// Mobile `updateEditorField` → `applyFieldChange` (609-642) + the VM
@@ -596,6 +660,9 @@ pub fn apply_editor_field(editor: &mut CronEditorState, name: &str, value: &str)
         "base_url" => editor.base_url = value.to_owned(),
         "script" => editor.script = value.to_owned(),
         "workdir" => editor.workdir = value.to_owned(),
+        "timezone" => editor.timezone = value.to_owned(),
+        "grace_minutes" => editor.grace_minutes = value.to_owned(),
+        "catch_up" => editor.catch_up = value.to_owned(),
         "run_continuity" => {
             editor.run_continuity = value == "true";
         }
@@ -733,6 +800,12 @@ fn prefill_editor_from_job(editor: &mut CronEditorState, job: &CronJob) {
     editor.base_url = job.base_url.clone().unwrap_or_default();
     editor.script = job.script.clone().unwrap_or_default();
     editor.workdir = job.workdir.clone().unwrap_or_default();
+    editor.timezone = job.timezone.clone().unwrap_or_default();
+    editor.grace_minutes = job
+        .grace_minutes
+        .map(|minutes| minutes.to_string())
+        .unwrap_or_default();
+    editor.catch_up = catch_up_choice(job.catch_up).to_owned();
     editor.enabled = job.enabled.unwrap_or(true);
     editor.no_agent = job.no_agent.unwrap_or(false);
     editor.run_continuity = job
@@ -807,6 +880,17 @@ fn editor_updates_map(editor: &CronEditorState) -> serde_json::Map<String, serde
     updates.insert("base_url".into(), blank_null(&editor.base_url));
     updates.insert("script".into(), blank_null(&editor.script));
     updates.insert("workdir".into(), blank_null(&editor.workdir));
+    updates.insert("timezone".into(), blank_null(&editor.timezone));
+    updates.insert(
+        "grace_minutes".into(),
+        editor
+            .grace_value()
+            .map_or(Value::Null, |minutes| serde_json::json!(minutes)),
+    );
+    updates.insert(
+        "catch_up".into(),
+        catch_up_wire(&editor.catch_up).map_or(Value::Null, |on| serde_json::json!(on)),
+    );
     updates.insert("no_agent".into(), serde_json::json!(editor.no_agent));
     updates.insert(
         "context_from".into(),
@@ -862,6 +946,9 @@ fn editor_create_request(editor: &CronEditorState) -> CreateCronJobRequest {
         workdir: trimmed_some(&editor.workdir),
         no_agent: editor.no_agent.then_some(true),
         repeat: None,
+        timezone: trimmed_some(&editor.timezone),
+        grace_minutes: editor.grace_value(),
+        catch_up: catch_up_wire(&editor.catch_up),
         monitor_script: trimmed_some(&editor.monitor_script),
         monitor_url: trimmed_some(&editor.monitor_url),
     }
@@ -883,6 +970,11 @@ pub enum CronOp {
         id: String,
     },
     Trigger {
+        id: String,
+    },
+    /// Mobile `stopCronJob`: cancel the job's in-flight run (no-op report
+    /// when nothing is running).
+    Cancel {
         id: String,
     },
     /// Arm the delete-confirm target (mobile `requestDeleteJob`).
@@ -980,6 +1072,9 @@ pub struct EditorSnapshot {
     pub base_url: String,
     pub script: String,
     pub workdir: String,
+    pub timezone: String,
+    pub grace_minutes: String,
+    pub catch_up: String,
     pub enabled: bool,
     pub no_agent: bool,
     pub run_continuity: bool,
@@ -1062,6 +1157,9 @@ fn editor_snapshot(editor: &CronEditorState) -> EditorSnapshot {
         base_url: editor.base_url.clone(),
         script: editor.script.clone(),
         workdir: editor.workdir.clone(),
+        timezone: editor.timezone.clone(),
+        grace_minutes: editor.grace_minutes.clone(),
+        catch_up: editor.catch_up.clone(),
         enabled: editor.enabled,
         no_agent: editor.no_agent,
         run_continuity: editor.run_continuity,
@@ -1105,6 +1203,9 @@ pub struct CronSnapshot {
     /// The last FAILED action's report (mobile toast copy without the
     /// toast; cleared by the next successful/started action).
     pub action_error: String,
+    /// The last successful action's notice (mobile stop toasts: "Stop
+    /// requested…" / "No run… in flight"); cleared by the next action.
+    pub action_notice: String,
     /// The armed delete target ("" = none).
     pub delete_target_id: String,
     pub delete_target_name: String,
@@ -1199,6 +1300,13 @@ impl CronEngine {
         let _ = self
             .ops
             .send(Inbox::Op(CronOp::Trigger { id: id.to_owned() }));
+    }
+
+    /// Mobile `stopCronJob` — cancel the in-flight run of a job.
+    pub fn cancel(&self, id: &str) {
+        let _ = self
+            .ops
+            .send(Inbox::Op(CronOp::Cancel { id: id.to_owned() }));
     }
 
     pub fn request_delete(&self, id: &str) {
@@ -1307,6 +1415,7 @@ fn engine_task(
         error: String::new(),
         error_auth_stale: false,
         action_error: String::new(),
+        action_notice: String::new(),
         refresh_seq: 0,
         dirty: true,
         editor: None,
@@ -1464,6 +1573,7 @@ struct EngineTask {
     error: String,
     error_auth_stale: bool,
     action_error: String,
+    action_notice: String,
     refresh_seq: u64,
     dirty: bool,
     // ── the editor (E2.3; None = closed) ──
@@ -1527,6 +1637,7 @@ impl EngineTask {
             error: self.error.clone(),
             error_auth_stale: self.error_auth_stale,
             action_error: self.action_error.clone(),
+            action_notice: self.action_notice.clone(),
             delete_target_id: self.delete_target.clone().unwrap_or_default(),
             delete_target_name: self
                 .rows
@@ -1558,6 +1669,7 @@ impl EngineTask {
             CronOp::Pause { id } => self.op_action("pause", id).await,
             CronOp::Resume { id } => self.op_action("resume", id).await,
             CronOp::Trigger { id } => self.op_action("trigger", id).await,
+            CronOp::Cancel { id } => self.op_cancel(id).await,
             CronOp::RequestDelete { id } => {
                 // Mobile requestDeleteJob: arm the target (the dialog
                 // opens; NOTHING deletes). A re-request replaces the target.
@@ -1949,6 +2061,7 @@ impl EngineTask {
     /// rows stay and `action_error` surfaces; on success the engine
     /// re-lists over REST (kill→refresh ordering, E1.3).
     async fn op_action(&mut self, verb: &str, id: String) {
+        self.action_notice = String::new();
         if self.fixture {
             self.fixture_action(verb, id);
             return;
@@ -1983,6 +2096,49 @@ impl EngineTask {
             Err(err) => {
                 // Rows KEPT; mobile toast copy without the toast.
                 self.action_error = format!("Failed to {verb} cron job: {err}");
+                self.mark_dirty();
+            }
+        }
+    }
+
+    /// Mobile `stopCronJob` (the success/failure arms, `CronJobsViewModel`):
+    /// `cancelled` → "Stop requested"; otherwise the server's `detail` (or the
+    /// "nothing to stop" copy). Both successes re-list. A failure keeps the
+    /// rows and surfaces "Failed to stop job: …".
+    async fn op_cancel(&mut self, id: String) {
+        self.action_notice = String::new();
+        if self.fixture {
+            self.fixture_cancel(&id);
+            return;
+        }
+        let result = match self.rest.as_ref() {
+            Some(rest) => rest.cancel_cron_job(&id).await,
+            None => {
+                self.action_error = "Failed to stop job: not connected".to_owned();
+                self.mark_dirty();
+                return;
+            }
+        };
+        match result {
+            Ok(outcome) => {
+                self.action_error = String::new();
+                self.action_notice = if outcome.cancelled {
+                    "Stop requested for running job".to_owned()
+                } else {
+                    outcome
+                        .detail
+                        .filter(|d| !d.trim().is_empty())
+                        .unwrap_or_else(|| "No run of this job is in flight".to_owned())
+                };
+                self.op_refresh().await;
+            }
+            Err(RestError::AuthExpired { .. }) => {
+                self.action_error = AUTH_STALE_MESSAGE.to_owned();
+                self.error_auth_stale = true;
+                self.mark_dirty();
+            }
+            Err(err) => {
+                self.action_error = format!("Failed to stop job: {err}");
                 self.mark_dirty();
             }
         }
@@ -2093,6 +2249,13 @@ impl EngineTask {
         // blank schedule without a blueprint.
         if let Some(message) = work.validate() {
             work.schedule_error = message.to_owned();
+            self.editor = Some(work);
+            self.mark_dirty();
+            return;
+        }
+        // Mobile validatedGrace: a bad grace window blocks the save (footer copy).
+        if let Some(message) = work.validate_grace() {
+            work.error = message.to_owned();
             self.editor = Some(work);
             self.mark_dirty();
             return;
@@ -2270,6 +2433,24 @@ impl EngineTask {
         self.error_auth_stale = false;
         self.refresh_seq += 1;
         self.mark_dirty();
+    }
+
+    /// Canned cancel: a job whose id carries `running` has a run in flight
+    /// (the fixture's list flags it); the rest answer "nothing to stop".
+    fn fixture_cancel(&mut self, id: &str) {
+        if id.starts_with("fx-fail") {
+            self.action_error = "Failed to stop job: canned failure".to_owned();
+            self.mark_dirty();
+            return;
+        }
+        let running = self.rows.iter().any(|j| j.id == id && j.is_run_in_flight());
+        self.action_error = String::new();
+        self.action_notice = if running {
+            "Stop requested for running job".to_owned()
+        } else {
+            "No run of this job is in flight".to_owned()
+        };
+        self.fixture_relist();
     }
 
     fn fixture_action(&mut self, verb: &str, id: String) {
@@ -2589,6 +2770,9 @@ fn fixture_apply_updates(job: &mut CronJob, updates: &serde_json::Map<String, se
             "base_url" => job.base_url = text(Some(value)),
             "script" => job.script = text(Some(value)),
             "workdir" => job.workdir = text(Some(value)),
+            "timezone" => job.timezone = text(Some(value)),
+            "grace_minutes" => job.grace_minutes = value.as_i64(),
+            "catch_up" => job.catch_up = value.as_bool(),
             "no_agent" => job.no_agent = value.as_bool(),
             "context_from" => {
                 job.context_from = value.as_array().map(|list| {

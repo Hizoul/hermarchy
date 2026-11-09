@@ -28,6 +28,37 @@ pub struct CronJobFireError {
     pub detail: Option<String>,
 }
 
+/// One execution record (mobile `CronJobExecution`): `latest_execution` and
+/// `live_execution` on a job. `status` `claimed`/`running` = in flight.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CronJobExecution {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_at: Option<String>,
+}
+
+/// `POST api/cron/jobs/{id}/cancel` response (mobile `CronCancelResult`).
+/// `cancelled == false` = no run was in flight (`detail` says so).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct CronCancelResult {
+    pub cancelled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub success: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+}
+
 /// Job repeat policy (mobile `CronJobRepeat`): `times` runs then disables; a
 /// missing `times` means unlimited (mobile default `Int? = null`); `completed`
 /// counts the fires so far (server default 0 → missing decodes to `None`,
@@ -82,6 +113,19 @@ pub struct CronJob {
     pub last_delivery_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_fire_error: Option<CronJobFireError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_execution: Option<CronJobExecution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_execution: Option<CronJobExecution>,
+    // ── Missed-run policy & timezone knobs (mobile v0.22.6) ──
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_minutes: Option<i64>,
+    /// `true` = run once on catch-up, `false` = skip missed runs, `null` =
+    /// follow the system default (mobile `catch_up: Boolean?`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<bool>,
     // ── Editor fields (all optional with defaults, backward compat) ────────
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
@@ -151,6 +195,20 @@ impl CronJob {
             .unwrap_or_default()
     }
 
+    /// Mobile `isRunInFlight`: an execution is claimed or running (live or
+    /// latest). Gates the Stop action.
+    pub fn is_run_in_flight(&self) -> bool {
+        let in_flight = |e: &Option<CronJobExecution>| {
+            e.as_ref().is_some_and(|e| {
+                e.status
+                    .as_deref()
+                    .map(str::to_ascii_lowercase)
+                    .is_some_and(|s| s == "claimed" || s == "running")
+            })
+        };
+        self.live_execution.is_some() || in_flight(&self.latest_execution)
+    }
+
     /// Mobile `monitorSource`: the configured monitor source (script or URL).
     pub fn monitor_source(&self) -> Option<String> {
         self.monitor_script
@@ -206,6 +264,12 @@ pub struct CreateCronJobRequest {
     /// Runs before the job ends (Int? on mobile; typed native int out).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timezone: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grace_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catch_up: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor_script: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +431,21 @@ impl RestClient {
             &format!("api/cron/jobs/{id}"),
             &[],
             Some(body),
+        )
+        .await
+    }
+
+    /// `POST api/cron/jobs/{id}/cancel` — stop the in-flight run (mobile
+    /// `cancelCronJob`). The body is the cancel result, not unit.
+    pub async fn cancel_cron_job(
+        &self,
+        id: &str,
+    ) -> Result<CronCancelResult, crate::rest::RestError> {
+        self.request_json(
+            reqwest::Method::POST,
+            &format!("api/cron/jobs/{id}/cancel"),
+            &[],
+            None,
         )
         .await
     }
