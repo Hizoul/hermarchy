@@ -615,8 +615,13 @@ ApplicationWindow {
         case 13: {
             if (chat.promptIds.length !== 0)
                 return
-            check(opsLog().indexOf('server.respond {"id":"fx-batch-1","result":{"answers":{"q0":"main","q1":"docs, lint","q2":"fix: x"}}}') !== -1,
-                  "Q10b: the batch sends one reply with locked and new answers", opsLog())
+            // Canonical gateway (v3.0.1): one clarify.lock per OPEN question,
+            // answer in pick order; the server-locked q0 is never re-sent.
+            check(opsLog().indexOf('clarify.lock {"answer":"docs, lint","question_id":"q1","request_id":"fx-batch-1"}') !== -1
+                  && opsLog().indexOf('clarify.lock {"answer":"fix: x","question_id":"q2","request_id":"fx-batch-1"}') !== -1
+                  && opsLog().indexOf('"question_id":"q0"') === -1
+                  && opsLog().indexOf('server.respond {"id":"fx-batch-1"') === -1,
+                  "Q10b: the batch locks each open answer with clarify.lock (no legacy batch body)", opsLog())
             check(chat.matchChatKey(Qt.Key_Y, Qt.AltModifier, "y") === "",
                   "Q10: no pending prompt, no prompt key")
             root.step = 130  // the Q11 slash leg

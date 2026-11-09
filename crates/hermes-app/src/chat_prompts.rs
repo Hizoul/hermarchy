@@ -53,6 +53,9 @@ pub struct ClarifyPrompt {
     pub questions: Vec<ClarifyItem>,
     /// True for a multi-question request.
     pub batch: bool,
+    /// The canonical owner fence (`clarify.request.execution_generation`).
+    /// Set means `clarify.respond` must echo it (mobile `ClarifyUi`).
+    pub execution_generation: Option<i64>,
 }
 
 /// One question of a clarify request (mobile `ClarifyQuestionUi`).
@@ -330,6 +333,7 @@ pub fn clarify_prompt(
         kind: PromptKind::Clarify(ClarifyPrompt {
             questions: items,
             batch,
+            execution_generation: None,
         }),
     })
 }
@@ -381,7 +385,8 @@ pub fn clarify_prompt_from_request(
 ) -> Option<PendingPrompt> {
     let params: ClarifyRequestParams = serde_json::from_value(payload.clone()).ok()?;
     let request_id = payload_str(Some(payload), "clarify_id")
-        .or_else(|| payload_str(Some(payload), "request_id"));
+        .or_else(|| payload_str(Some(payload), "request_id"))
+        .or_else(|| payload_str(Some(payload), "prompt_id"));
     clarify_prompt(
         Some(server_request_id),
         request_id,
@@ -429,6 +434,19 @@ impl EngineState {
     /// place (the next answer goes to that JSON-RPC request); any other match
     /// is a duplicate and changes nothing.
     pub fn upsert_prompt(&mut self, incoming: PendingPrompt) -> PromptOutcome {
+        // A clarify closed for good (answered, settled, expired) never comes
+        // back from a replay (mobile `isClosedClarify`, #1779).
+        if matches!(incoming.kind, PromptKind::Clarify(_))
+            && [
+                incoming.server_request_id.as_deref(),
+                incoming.request_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|id| self.is_closed(id))
+        {
+            return PromptOutcome::Duplicate;
+        }
         let matched = self.matching_prompt(&incoming);
         let Some(idx) = matched else {
             self.prompts.push(incoming);
@@ -444,6 +462,23 @@ impl EngineState {
         }
         existing.kind = merge_prompt_kind(&existing.kind, incoming.kind);
         PromptOutcome::Upgraded
+    }
+
+    /// Record a gateway request id as closed for good. Bounded: the oldest
+    /// id drops first (ids are unique per request, so a window covers every
+    /// replay a live session can still deliver).
+    pub fn close_prompt(&mut self, id: &str) {
+        const CLOSED_CAP: usize = 256;
+        self.closed_prompts.retain(|closed| closed != id);
+        self.closed_prompts.push_back(id.to_owned());
+        while self.closed_prompts.len() > CLOSED_CAP {
+            self.closed_prompts.pop_front();
+        }
+    }
+
+    /// Whether a gateway request id was closed for good.
+    pub fn is_closed(&self, id: &str) -> bool {
+        self.closed_prompts.iter().any(|closed| closed == id)
     }
 
     /// Whether an incoming prompt is already pending (same server request id
@@ -749,6 +784,57 @@ mod prompt_tests {
         assert!(clarify.batch);
         assert_eq!(clarify.questions.len(), 2);
         assert!(clarify.questions[1].multi_select);
+    }
+
+    #[test]
+    fn clarify_settled_and_fenced_request_parse() {
+        let settled =
+            parse_gateway_event(&envelope("clarify.settled", json!({"prompt_id": "cl-A"})))
+                .expect("clarify.settled parses");
+        assert!(
+            matches!(
+                &settled,
+                GatewayEvent::ClarifySettled { request_id: Some(id) } if id == "cl-A"
+            ),
+            "clarify.settled closes its prompt id: {settled:?}"
+        );
+
+        let event = parse_gateway_event(&envelope(
+            "clarify.request",
+            json!({"prompt_id": "cl-B", "execution_generation": 9, "question": "Go?", "choices": ["yes", "no"]}),
+        ))
+        .expect("clarify.request parses");
+        let GatewayEvent::PromptRequested { prompt } = event else {
+            panic!("a fenced clarify is answerable: {event:?}");
+        };
+        assert_eq!(prompt.request_id.as_deref(), Some("cl-B"));
+        let PromptKind::Clarify(clarify) = &prompt.kind else {
+            panic!("clarify kind expected");
+        };
+        assert_eq!(clarify.execution_generation, Some(9));
+    }
+
+    #[test]
+    fn closed_clarify_is_never_re_shown_by_a_replay() {
+        let mut state = state_with_runtime();
+        let question = ClarifyQuestion {
+            qid: "q0".to_owned(),
+            question: "Proceed?".to_owned(),
+            choices: None,
+            multi_select: false,
+        };
+        let prompt = clarify_prompt(
+            Some("srv-3".to_owned()),
+            Some("cl-3".to_owned()),
+            std::slice::from_ref(&question),
+            None,
+        )
+        .expect("one question");
+        state.upsert_prompt(prompt.clone());
+        state.close_prompt("cl-3");
+        state.remove_prompt(&prompt.id);
+        assert_eq!(state.upsert_prompt(prompt), PromptOutcome::Duplicate);
+        assert!(state.prompts.is_empty(), "the closed card stays closed");
     }
 
     #[test]

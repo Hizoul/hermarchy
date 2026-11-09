@@ -24,6 +24,7 @@
 //!   parity) — after a RESTART there is no full refetch; history restores
 //!   from the store + the resume-result canonical merge.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc;
@@ -32,13 +33,15 @@ use std::time::Duration;
 use crate::slash::{self, Local, Route};
 use hermes_proto::jsonrpc2::EventEnvelope;
 use hermes_proto::methods::{
-    APPROVAL_PENDING, APPROVAL_RESPOND, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP, SESSION_USAGE,
+    APPROVAL_PENDING, APPROVAL_RESPOND, CLARIFY_LOCK, PROCESS_KILL, PROCESS_LIST, PROCESS_STOP,
+    SESSION_USAGE,
 };
 use hermes_proto::params::{
-    ApprovalAnswer, ApprovalPendingParams, ApprovalRespondParams, ClarifyAnswer, ClarifyQuestion,
-    DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams, ProcessKillResult, ProcessListParams,
-    ProcessListResult, ProcessStopResult, SessionCorrectionParams, SessionCreateParams,
-    SessionInterruptParams, SessionResumeParams, SessionUsageParams, SessionUsageResult,
+    ApprovalAnswer, ApprovalPendingParams, ApprovalRespondParams, ClarifyAnswer, ClarifyLockParams,
+    ClarifyLockResult, ClarifyQuestion, DESKTOP_SESSION_SOURCE, ProcessEntry, ProcessKillParams,
+    ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopResult,
+    SessionCorrectionParams, SessionCreateParams, SessionInterruptParams, SessionResumeParams,
+    SessionUsageParams, SessionUsageResult,
 };
 use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
@@ -60,8 +63,8 @@ use crate::chat::{
     parse_gateway_event,
 };
 use crate::chat_prompts::{
-    ClarifyLock, PendingPrompt, PromptKind, approval_prompt, approval_record, clarify_prompt,
-    clarify_prompt_from_request, clarify_record, toggle_choice,
+    ClarifyLock, ClarifyPrompt, PendingPrompt, PromptKind, approval_prompt, approval_record,
+    clarify_prompt, clarify_prompt_from_request, clarify_record, toggle_choice,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 
@@ -574,6 +577,7 @@ fn engine_task(
         stop_seq: 0,
         fixture_turn: None,
         fixture_drop: false,
+        clarify_inflight: HashSet::new(),
     }
 }
 
@@ -623,6 +627,9 @@ struct EngineTask {
     /// Drop canned fixture events until the next submit (interrupt residue
     /// already buffered in the fixture channel).
     fixture_drop: bool,
+    /// Prompt ids with a canonical batch (`clarify.lock` run) in flight: a
+    /// second submit for the same card is ignored (mobile single-flight).
+    clarify_inflight: HashSet<String>,
     /// Q11: the slash-command catalog shared with the chat bridge.
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
 }
@@ -775,6 +782,9 @@ impl EngineTask {
                 record,
                 error,
             } => self.on_prompt_settled(prompt_id, record, error).await,
+            ChatOp::ClarifyClosed { prompt_id, notice } => {
+                self.on_clarify_closed(prompt_id, notice)
+            }
             ChatOp::ClarifyToggle {
                 prompt_id,
                 qid,
@@ -1202,14 +1212,16 @@ impl EngineTask {
         };
         self.sending = true;
         self.mark_dirty();
+        let mut params = json!({"session_id": runtime, "text": text});
+        // Canonical batch clarify is opted into only on a session-authority
+        // gateway that advertised it (mobile `WsTransport.sendMessage`, #1769).
+        if self.canonical_clarify() && self.session_authority() {
+            params["clarify_batch"] = json!(true);
+        }
         let result = self
             .ws()
             .expect("profile checked")
-            .call_with_timeout(
-                "prompt.submit",
-                json!({"session_id": runtime, "text": text}),
-                SUBMIT_TIMEOUT,
-            )
+            .call_with_timeout("prompt.submit", params, SUBMIT_TIMEOUT)
             .await;
         self.sending = false;
         match result {
@@ -1828,7 +1840,7 @@ impl EngineTask {
         if let Some(server_id) = prompt.server_request_id.as_deref() {
             let body = ClarifyAnswer::Single(answer.clone()).to_result();
             if self.respond_server_request(server_id, body) {
-                self.state.remove_prompt(&prompt_id);
+                self.close_and_remove_prompt(&prompt_id);
                 self.prompt_notice(clarify_record(&question, &answer));
                 self.mark_dirty();
             } else {
@@ -1836,6 +1848,16 @@ impl EngineTask {
                     "Could not send the answer. It stays open; check the connection and try again.",
                 );
             }
+            return;
+        }
+        // Canonical owner prompt (`clarify.request` with an execution
+        // generation): clarify.respond echoes the fence and nothing else.
+        if let Some(params) = self.canonical_clarify_respond_params(&prompt, clarify, &answer) {
+            self.spawn_prompt_replies(
+                prompt_id,
+                vec![("clarify.respond", params)],
+                clarify_record(&question, &answer),
+            );
             return;
         }
         // Legacy clarify (no server request id): clarify.respond, untyped
@@ -1911,10 +1933,44 @@ impl EngineTask {
             .filter_map(|q| answers.get(&q.qid).map(|a| clarify_record(&q.question, a)))
             .collect();
         match prompt.server_request_id.as_deref() {
+            Some(server_id) if self.canonical_clarify() => {
+                // Canonical batch (mobile ChatClarifyDelegate): one
+                // `clarify.lock` per open question, then the card settles.
+                if !self.clarify_inflight.insert(prompt_id.clone()) {
+                    return;
+                }
+                let mut locks: Vec<(String, Option<String>)> = clarify
+                    .questions
+                    .iter()
+                    .filter(|q| q.lock == ClarifyLock::Open)
+                    .filter_map(|q| {
+                        answers
+                            .get(&q.qid)
+                            .map(|a| (q.qid.clone(), Some(a.clone())))
+                    })
+                    .collect();
+                if locks.is_empty() {
+                    // Everything is locked already: confirm with the server
+                    // rather than infer completion (mobile probe).
+                    if let Some(first) = clarify.questions.first() {
+                        let locked = match &first.lock {
+                            ClarifyLock::Answered(text) => Some(text.clone()),
+                            _ => None,
+                        };
+                        locks.push((first.qid.clone(), locked));
+                    }
+                }
+                self.spawn_clarify_locks(
+                    prompt_id,
+                    server_id.to_owned(),
+                    locks,
+                    records.join("\n"),
+                );
+            }
             Some(server_id) => {
                 let body = ClarifyAnswer::Batch(answers).to_result();
                 if self.respond_server_request(server_id, body) {
-                    self.state.remove_prompt(&prompt_id);
+                    self.close_and_remove_prompt(&prompt_id);
                     for record in records {
                         self.prompt_notice(record);
                     }
@@ -1959,7 +2015,7 @@ impl EngineTask {
         match prompt.server_request_id.as_deref() {
             Some(server_id) => {
                 if self.respond_server_request(server_id, ClarifyAnswer::Dismiss.to_result()) {
-                    self.state.remove_prompt(&prompt_id);
+                    self.close_and_remove_prompt(&prompt_id);
                     self.prompt_notice(DISMISSED);
                     self.mark_dirty();
                 } else {
@@ -1998,6 +2054,131 @@ impl EngineTask {
             params["request_id"] = json!(request_id);
         }
         params
+    }
+
+    /// Canonical clarify on (mobile `canonicalClarifyBatch` capability).
+    /// Fixture mode models the v3.0.1 gateway unless `legacy_clarify` asks
+    /// for the old shapes.
+    fn canonical_clarify(&self) -> bool {
+        if self.fixture {
+            return !self.cfg.legacy_clarify;
+        }
+        self.ws().is_some_and(|ws| ws.canonical_clarify_batch())
+    }
+
+    /// Session authority (mobile `rpcChannel.sessionAuthority`, from
+    /// `gateway.ready`). Fixture mode follows [`Self::canonical_clarify`].
+    fn session_authority(&self) -> bool {
+        if self.fixture {
+            return !self.cfg.legacy_clarify;
+        }
+        self.ws().is_some_and(|ws| ws.session_authority())
+    }
+
+    /// Remove a settled prompt and close its gateway ids for good, so a
+    /// replay of the same request never re-shows the card (mobile
+    /// `markClarifySettled`, #1779).
+    fn close_and_remove_prompt(&mut self, prompt_id: &str) {
+        if let Some(prompt) = self.state.prompt(prompt_id).cloned() {
+            for id in [
+                prompt.server_request_id.as_deref(),
+                prompt.request_id.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                self.state.close_prompt(id);
+            }
+        }
+        self.state.remove_prompt(prompt_id);
+    }
+
+    /// A canonical batch ended on the gateway (`clarify.lock` expired): the
+    /// card closes for good and the notice says why.
+    fn on_clarify_closed(&mut self, prompt_id: String, notice: String) {
+        self.clarify_inflight.remove(&prompt_id);
+        self.close_and_remove_prompt(&prompt_id);
+        self.prompt_notice(notice);
+        self.mark_dirty();
+    }
+
+    /// The canonical `clarify.respond` params for a single owner prompt
+    /// (mobile `canonicalClarifyRespondParams`): exactly
+    /// `{session_id, execution_generation, prompt_id, answer}`, because the
+    /// owner refuses any other key. None when the prompt is not canonical.
+    fn canonical_clarify_respond_params(
+        &self,
+        prompt: &PendingPrompt,
+        clarify: &ClarifyPrompt,
+        answer: &str,
+    ) -> Option<Value> {
+        let generation = clarify.execution_generation?;
+        let prompt_id = prompt.request_id.as_deref()?;
+        Some(json!({
+            "session_id": self.state.runtime_id,
+            "execution_generation": generation,
+            "prompt_id": prompt_id,
+            "answer": answer,
+        }))
+    }
+
+    /// Canonical batch: lock each answer in order on a spawned task, then post
+    /// the outcome back through the inbox (success settles the card; an
+    /// expired request closes it; anything else keeps it open with a notice).
+    fn spawn_clarify_locks(
+        &self,
+        prompt_id: String,
+        request_id: String,
+        locks: Vec<(String, Option<String>)>,
+        record: String,
+    ) {
+        let inbox = self.inbox_tx.clone();
+        if self.fixture {
+            for (question_id, answer) in &locks {
+                record_fixture_call(
+                    CLARIFY_LOCK.name,
+                    &lock_params_value(&request_id, question_id, answer.as_deref()),
+                );
+            }
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                record,
+                error: None,
+            }));
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                record,
+                error: Some("not connected to the gateway".to_owned()),
+            }));
+            return;
+        };
+        tokio::spawn(async move {
+            let op = match lock_batch(&ws, &request_id, &locks).await {
+                Ok(LockOutcome::Settled) => ChatOp::PromptSettled {
+                    prompt_id,
+                    record,
+                    error: None,
+                },
+                Ok(LockOutcome::Expired) => ChatOp::ClarifyClosed {
+                    prompt_id,
+                    notice: "Clarify request expired.".to_owned(),
+                },
+                Ok(LockOutcome::Remaining(rest)) => ChatOp::PromptSettled {
+                    prompt_id,
+                    record: String::new(),
+                    error: Some(format!("questions still remaining: {}", rest.join(", "))),
+                },
+                Err(message) => ChatOp::PromptSettled {
+                    prompt_id,
+                    record: String::new(),
+                    error: Some(message),
+                },
+            };
+            let _ = inbox.send(Inbox::Op(op));
+        });
     }
 
     /// Legacy prompt replies off the turn loop: one call per entry, in order,
@@ -2066,13 +2247,15 @@ impl EngineTask {
         record: String,
         error: Option<String>,
     ) {
+        // Settled either way: a failed batch may be submitted again.
+        self.clarify_inflight.remove(&prompt_id);
         match error {
             None => {
                 let was_approval = matches!(
                     self.state.prompt(&prompt_id).map(|p| &p.kind),
                     Some(PromptKind::Approval(_))
                 );
-                self.state.remove_prompt(&prompt_id);
+                self.close_and_remove_prompt(&prompt_id);
                 if !record.is_empty() {
                     self.prompt_notice(record);
                 }
@@ -2270,7 +2453,15 @@ impl EngineTask {
         let PromptKind::Clarify(clarify) = &prompt.kind else {
             return None;
         };
-        if !clarify.batch || self.state.has_matching_prompt(prompt) {
+        // A request closed for good (#1779) is a replay, never a new question.
+        let closed = [
+            prompt.server_request_id.as_deref(),
+            prompt.request_id.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .any(|id| self.state.is_closed(id));
+        if !clarify.batch || closed || self.state.has_matching_prompt(prompt) {
             return None;
         }
         Some(crate::notify::Notice::ClarifyNeeded {
@@ -2583,6 +2774,57 @@ impl EngineTask {
 /// The canned process registry (fixture mode): two running rows (one
 /// `session_scoped` — the possibly-forgotten cue) + one pre-exited row.
 /// Deterministic: the smoke + engine tests assert the exact derived shapes.
+/// `clarify.lock` params as the wire carries them (`answer` omitted when unset).
+fn lock_params_value(request_id: &str, question_id: &str, answer: Option<&str>) -> Value {
+    let params = ClarifyLockParams {
+        request_id: request_id.to_owned(),
+        question_id: question_id.to_owned(),
+        answer: answer.map(str::to_owned),
+        profile: None,
+    };
+    serde_json::to_value(params).unwrap_or(Value::Null)
+}
+
+/// How a canonical batch's lock sequence ended.
+#[derive(Debug, PartialEq, Eq)]
+enum LockOutcome {
+    /// Every lock accepted and the gateway reports nothing remaining.
+    Settled,
+    /// The request ended on the gateway while the locks ran.
+    Expired,
+    /// The gateway still lists these questions as unanswered.
+    Remaining(Vec<String>),
+}
+
+/// Send `clarify.lock` for each question in order (mobile
+/// `ChatClarifyDelegate`): `expired` stops the sequence at once; the last
+/// `ok` decides whether anything remains.
+async fn lock_batch(
+    ws: &WsClient,
+    request_id: &str,
+    locks: &[(String, Option<String>)],
+) -> Result<LockOutcome, String> {
+    let mut remaining: Option<Vec<String>> = None;
+    for (question_id, answer) in locks {
+        let params = lock_params_value(request_id, question_id, answer.as_deref());
+        let raw = ws
+            .call_with_timeout(CLARIFY_LOCK.name, params, SUBMIT_TIMEOUT)
+            .await
+            .map_err(|e| e.to_string())?;
+        let result: ClarifyLockResult =
+            serde_json::from_value(raw).map_err(|e| format!("clarify.lock decode failed: {e}"))?;
+        match result.status.as_str() {
+            "ok" => remaining = result.remaining,
+            "expired" => return Ok(LockOutcome::Expired),
+            other => return Err(format!("unexpected clarify.lock status: {other}")),
+        }
+    }
+    Ok(match remaining {
+        Some(rest) if !rest.is_empty() => LockOutcome::Remaining(rest),
+        _ => LockOutcome::Settled,
+    })
+}
+
 fn fixture_process_registry() -> Vec<ProcessEntry> {
     vec![
         ProcessEntry {
@@ -3600,7 +3842,7 @@ mod tests {
     /// fixture discipline).
     #[test]
     fn fixture_processes_list_the_registry_with_exact_params() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3638,7 +3880,7 @@ mod tests {
     /// Card Q9: fixture prompts answer by their own ids and leave the list.
     #[test]
     fn fixture_prompts_answer_and_remove_through_the_wire_log() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3683,11 +3925,208 @@ mod tests {
     }
 
     #[test]
+    fn fixture_batch_submit_locks_each_open_question_canonically() {
+        // Canonical gateway (the fixture default): one clarify.lock per OPEN
+        // question with its answer; the locked q0 is not sent again; the
+        // legacy `server.respond {answers}` body never goes out.
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.start_fixture_prompts();
+        wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+
+        engine.toggle_clarify_choice("fx-batch-1", "q1", "lint");
+        engine.set_clarify_text("fx-batch-1", "q2", "  fix docs  ");
+        engine.submit_clarify("fx-batch-1");
+        // A second submit queued behind the first is single-flight: the
+        // first lock run has not settled yet, so it sends nothing.
+        engine.submit_clarify("fx-batch-1");
+        wait_snapshot(
+            &rx,
+            |s| !s.prompts.iter().any(|p| p.id == "fx-batch-1"),
+            5_000,
+        );
+        let lock_lines = fixture_ops_snapshot()
+            .iter()
+            .filter(|op| op.starts_with("clarify.lock"))
+            .count();
+        assert_eq!(lock_lines, 2, "one lock per open question, once");
+
+        // The lock carries the SERVER request id (mobile ChatClarifyDelegate).
+        assert!(fixture_ops_contains(&format!(
+            "clarify.lock {}",
+            json!({"request_id": "fx-batch-1", "question_id": "q1", "answer": "lint"})
+        )));
+        assert!(fixture_ops_contains(&format!(
+            "clarify.lock {}",
+            json!({"request_id": "fx-batch-1", "question_id": "q2", "answer": "fix docs"})
+        )));
+        let ops = fixture_ops_snapshot();
+        assert!(
+            !ops.iter()
+                .any(|op| op.starts_with("clarify.lock") && op.contains("\"q0\"")),
+            "the server-locked question is never re-sent: {ops:?}"
+        );
+        assert!(
+            !ops.iter()
+                .any(|op| op.starts_with("server.respond") && op.contains("fx-batch-1")),
+            "no legacy batch body: {ops:?}"
+        );
+    }
+
+    #[test]
+    fn fixture_batch_submit_legacy_keeps_the_answers_body() {
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig {
+            legacy_clarify: true,
+            ..EngineConfig::default()
+        });
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.start_fixture_prompts();
+        wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+
+        engine.toggle_clarify_choice("fx-batch-1", "q1", "lint");
+        engine.set_clarify_text("fx-batch-1", "q2", "  fix docs  ");
+        engine.submit_clarify("fx-batch-1");
+        wait_snapshot(
+            &rx,
+            |s| !s.prompts.iter().any(|p| p.id == "fx-batch-1"),
+            5_000,
+        );
+        let body = json!({
+            "id": "fx-batch-1",
+            "result": {"answers": {"q0": "main", "q1": "lint", "q2": "fix docs"}}
+        });
+        assert!(fixture_ops_contains(&format!("server.respond {body}")));
+        assert!(
+            !fixture_ops_snapshot()
+                .iter()
+                .any(|op| op.starts_with("clarify.lock")),
+            "a legacy gateway never sees clarify.lock"
+        );
+    }
+
+    #[test]
+    fn fixture_canonical_single_answer_echoes_the_generation_fence() {
+        // An owner prompt (clarify.request + execution_generation, no server
+        // request id) answers through clarify.respond with exactly the four
+        // canonical keys (mobile canonicalClarifyRespondParams).
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        let mut prompt = clarify_prompt(
+            None,
+            Some("pr-1".to_owned()),
+            &[ClarifyQuestion {
+                qid: "q0".to_owned(),
+                question: "Which branch?".to_owned(),
+                choices: Some(vec!["main".to_owned(), "dev".to_owned()]),
+                multi_select: false,
+            }],
+            None,
+        )
+        .expect("one question");
+        if let PromptKind::Clarify(clarify) = &mut prompt.kind {
+            clarify.execution_generation = Some(7);
+        }
+        engine.fixture_event(GatewayEvent::PromptRequested {
+            prompt: Box::new(prompt),
+        });
+        wait_snapshot(&rx, |s| s.prompts.iter().any(|p| p.id == "pr-1"), 5_000);
+
+        engine.answer_clarify("pr-1", " dev ");
+        wait_snapshot(&rx, |s| !s.prompts.iter().any(|p| p.id == "pr-1"), 5_000);
+        let line = fixture_ops_snapshot()
+            .into_iter()
+            .find(|op| op.starts_with("clarify.respond "))
+            .expect("a clarify.respond went out");
+        let params: Value =
+            serde_json::from_str(line.trim_start_matches("clarify.respond ")).expect("json body");
+        assert_eq!(params["execution_generation"], json!(7));
+        assert_eq!(params["prompt_id"], json!("pr-1"));
+        assert_eq!(params["answer"], json!("dev"));
+        assert!(params["session_id"].is_string());
+        for legacy in ["response", "question_id", "clarify_id", "request_id"] {
+            assert!(params.get(legacy).is_none(), "no legacy key {legacy}");
+        }
+    }
+
+    #[test]
+    fn fixture_clarify_settled_closes_the_card_for_good() {
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        fixture_ops_reset();
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.can_submit, 5_000);
+        engine.start_fixture_prompts();
+        wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+
+        engine.fixture_event(GatewayEvent::ClarifySettled {
+            request_id: Some("fx-clarify-req-1".to_owned()),
+        });
+        wait_snapshot(
+            &rx,
+            |s| !s.prompts.iter().any(|p| p.id == "fx-clarify-1"),
+            5_000,
+        );
+
+        // A replay of the settled request is never re-shown (#1779); a fresh
+        // sentinel request behind it proves the replay was processed first.
+        let replay = clarify_prompt(
+            Some("fx-clarify-1".to_owned()),
+            Some("fx-clarify-req-1".to_owned()),
+            &[ClarifyQuestion {
+                qid: "q0".to_owned(),
+                question: "Which branch should the fixture use?".to_owned(),
+                choices: Some(vec!["main".to_owned(), "dev".to_owned()]),
+                multi_select: false,
+            }],
+            None,
+        );
+        engine.fixture_event(GatewayEvent::PromptRequested {
+            prompt: Box::new(replay.expect("one question")),
+        });
+        let sentinel = clarify_prompt(
+            None,
+            Some("fx-sentinel-req".to_owned()),
+            &[ClarifyQuestion {
+                qid: "q0".to_owned(),
+                question: "Sentinel?".to_owned(),
+                choices: None,
+                multi_select: false,
+            }],
+            None,
+        );
+        engine.fixture_event(GatewayEvent::PromptRequested {
+            prompt: Box::new(sentinel.expect("one question")),
+        });
+        let after = wait_snapshot(
+            &rx,
+            |s| s.prompts.iter().any(|p| p.id == "fx-sentinel-req"),
+            5_000,
+        );
+        assert!(
+            !after.prompts.iter().any(|p| p.id == "fx-clarify-1"),
+            "a settled clarify stays closed"
+        );
+    }
+
+    #[test]
     fn fixture_activate_shows_no_profile_error() {
         // The chat page calls activate("") on load; in fixture mode (--demo)
         // that must not replace the fixture with the "No saved connection
         // profile" error (card t_517f88be bug 4).
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3701,7 +4140,7 @@ mod tests {
 
     #[test]
     fn fixture_clarify_refuses_an_empty_answer() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3727,7 +4166,7 @@ mod tests {
     /// the tail `process.list` re-syncs the row to exited.
     #[test]
     fn fixture_kill_sends_the_exact_params_and_refreshes() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3773,7 +4212,7 @@ mod tests {
     /// unchanged (mobile kill catch parity).
     #[test]
     fn fixture_kill_unknown_process_keeps_the_rows() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3799,7 +4238,7 @@ mod tests {
     /// notice with the mobile copy.
     #[test]
     fn fixture_stop_all_sends_the_global_shape_and_notices() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3897,7 +4336,7 @@ mod tests {
     /// gateway command goes to `slash.exec` with the line minus its slash.
     #[test]
     fn slash_lines_route_locally_or_to_the_gateway_and_never_prompt() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();
@@ -3991,7 +4430,7 @@ mod tests {
     /// re-lists the panel (event-driven only — no cadence).
     #[test]
     fn background_complete_triggers_the_event_driven_relist() {
-        let _guard = FX_LOG_LOCK.lock().expect("fx log lock poisoned");
+        let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         fixture_ops_reset();
         let engine = ChatEngine::with_config(EngineConfig::default());
         let rx = engine.receiver();

@@ -16,7 +16,7 @@
 //! ops (resync after a missed-event window). Pure logic is unit-testable
 //! without sockets or stores.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -328,6 +328,12 @@ pub enum GatewayEvent {
     ClarifyExpired {
         request_id: Option<String>,
     },
+    /// `clarify.settled` (canonical owner): the prompt is gone for good, so
+    /// the card closes and its id is never re-shown (mobile
+    /// `ClarifyExpire(settled = true)`).
+    ClarifySettled {
+        request_id: Option<String>,
+    },
     /// `approval.cancelled` (x-notifications): the gateway dropped these
     /// approval requests (`request_ids`). Card Q10: mobile does not parse it;
     /// desktop follows the contract so a cancelled card leaves the transcript.
@@ -418,13 +424,22 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
         }),
         "clarify.request" => {
             let payload = payload?;
+            // Canonical owner prompts name themselves `prompt_id` and carry
+            // the `execution_generation` fence (mobile EventParser #1779).
             let request_id = payload_str(Some(payload), "clarify_id")
-                .or_else(|| payload_str(Some(payload), "request_id"));
+                .or_else(|| payload_str(Some(payload), "request_id"))
+                .or_else(|| payload_str(Some(payload), "prompt_id"));
+            let generation = payload.get("execution_generation").and_then(Value::as_i64);
             let questions = clarify_questions_from_push(payload);
             match clarify_prompt(None, request_id.clone(), &questions, None) {
-                Some(prompt) => Some(GatewayEvent::PromptRequested {
-                    prompt: Box::new(prompt),
-                }),
+                Some(mut prompt) => {
+                    if let crate::chat_prompts::PromptKind::Clarify(clarify) = &mut prompt.kind {
+                        clarify.execution_generation = generation;
+                    }
+                    Some(GatewayEvent::PromptRequested {
+                        prompt: Box::new(prompt),
+                    })
+                }
                 // No questions at all: nothing to answer; the once-per-id
                 // notice keeps the wait visible.
                 None => Some(GatewayEvent::ServerRequestNotice {
@@ -435,7 +450,13 @@ pub fn parse_gateway_event(envelope: &EventEnvelope) -> Option<GatewayEvent> {
         }
         "clarify.expire" => Some(GatewayEvent::ClarifyExpired {
             request_id: payload_str(payload, "request_id")
-                .or_else(|| payload_str(payload, "clarify_id")),
+                .or_else(|| payload_str(payload, "clarify_id"))
+                .or_else(|| payload_str(payload, "prompt_id")),
+        }),
+        "clarify.settled" => Some(GatewayEvent::ClarifySettled {
+            request_id: payload_str(payload, "prompt_id")
+                .or_else(|| payload_str(payload, "clarify_id"))
+                .or_else(|| payload_str(payload, "request_id")),
         }),
         "approval.cancelled" => Some(GatewayEvent::ApprovalCancelled {
             request_ids: payload
@@ -673,6 +694,12 @@ pub enum ChatOp {
     ClarifyDismiss {
         prompt_id: String,
     },
+    /// A canonical batch ended on the gateway (`clarify.lock` status
+    /// `expired`): the card closes for good and `notice` is shown.
+    ClarifyClosed {
+        prompt_id: String,
+        notice: String,
+    },
     /// Result of a legacy (no server request id) prompt reply, posted back by
     /// the spawned RPC task. `error` = None means the gateway accepted it.
     PromptSettled {
@@ -751,6 +778,10 @@ pub struct EngineState {
     pub usage_unavailable: bool,
     /// Pending approvals / clarify questions, in arrival order (card Q9).
     pub prompts: Vec<PendingPrompt>,
+    /// Gateway request ids closed for good (answered, settled, expired or
+    /// cancelled). A replay of a closed id never re-shows its card (mobile
+    /// `settledClarifyIds`, #1779). Bounded: oldest first.
+    pub closed_prompts: VecDeque<String>,
 }
 
 impl EngineState {
@@ -1000,6 +1031,10 @@ pub struct EngineConfig {
     /// (engine tests round-trip persistence without sockets; the shipped
     /// --chatsmoke stays in-memory).
     pub fixture_persist: bool,
+    /// Fixture mode only: answer with the pre-canonical clarify shapes
+    /// (`server.respond {answers}`, per-question `clarify.respond`) instead of
+    /// the v3.0.1 canonical ones (`clarify.lock`, the generation fence).
+    pub legacy_clarify: bool,
 }
 
 // ── The reducer (mobile ChatWsEventReducer subset) ──────────────────────────
@@ -1236,9 +1271,19 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             state.upsert_prompt(prompt.as_ref().clone());
         }
         GatewayEvent::RequestCancelled { server_request_id } => {
+            state.close_prompt(server_request_id);
             state.remove_prompts_for_server_request(server_request_id)
         }
         GatewayEvent::ClarifyExpired { request_id } => {
+            if let Some(id) = request_id {
+                state.close_prompt(id);
+            }
+            state.expire_clarify(request_id.as_deref());
+        }
+        GatewayEvent::ClarifySettled { request_id } => {
+            if let Some(id) = request_id {
+                state.close_prompt(id);
+            }
             state.expire_clarify(request_id.as_deref());
         }
         GatewayEvent::ApprovalCancelled { request_ids } => {
