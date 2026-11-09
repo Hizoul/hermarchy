@@ -5604,3 +5604,27 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
   features of a history-action menu desktop does not have yet. Port them together
   with the item above, as one card, once the owner picks the action scope.
 
+
+## SSH tunnel transport (card t_b17d54ec, phases 1-2 — 2026-11-07)
+
+Owner decisions Q1-Q4 are the recommended defaults (card comment 2026-11-07 11:17):
+TOFU with user-confirmed `SHA256:` fingerprint, changed key = hard refuse; key
+path (not key material) in the OS keyring; `russh`; password + key/passphrase.
+Plan: `docs/SSH-TUNNEL-PLAN.md`.
+
+- **Tunnel config model (no secrets) — `crates/hermes-store/src/ssh_tunnel.rs`.**
+  Port of mobile `app/src/main/java/com/m57/hermescontrol/data/tunnel/SshTunnelConfig.kt`
+  (`../mobile` commit 01515c49, not in the checked-out tree). Fields:
+  `ssh_host`, `ssh_port` (22), `username`, `remote_host` (127.0.0.1),
+  `remote_port` (9119), `auth` (`password` | `private_key{key_path}`). Passwords
+  and passphrases are never serialized here.
+- **Host-key trust file — `crates/hermes-store/src/known_hosts.rs`.** Mobile
+  `app/src/main/java/com/m57/hermescontrol/data/tunnel/KnownHosts.kt` behaviour: `check -> Match | Unknown(fp) |
+  Changed{expected, presented}`; `accept_new` refuses to overwrite (a changed key
+  needs an explicit `forget` first); trust is per `host:port`. File `known_hosts`
+  in the config dir, one `[host]:port SHA256:<fp>` per line, atomic write 0600.
+  A malformed file is refused as a whole, never treated as empty.
+- **Not yet linked to profiles.** Profile linkage (`ssh_tunnel` per profile, in a
+  `tunnels.toml` sibling of `profiles.toml`) and the russh supervisor are the next
+  slice: `ConnectionProfile` has 12 struct literals across hermes-app, so the
+  linkage was kept out of this change.
