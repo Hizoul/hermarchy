@@ -9,8 +9,11 @@ Item {
 
     property string message: ""
     property bool showRetry: true
+    // Optional second action (empty = hidden), e.g. "New conversation".
+    property string actionText: ""
 
     signal retry()
+    signal action()
 
     implicitWidth: 280
     implicitHeight: 160
@@ -31,6 +34,13 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             text: qsTr("Retry")
             onClicked: root.retry()
+        }
+
+        HButton {
+            visible: root.actionText.length > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: root.actionText
+            onClicked: root.action()
         }
     }
 }

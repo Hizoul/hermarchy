@@ -154,6 +154,11 @@ Item {
             // The connect screen owns re-auth (T7); only a STALE chat
             // credential routes back there.
             onRetry: chat.errorAuthStale ? root.gotoConnect() : chat.reloadSessions()
+            // Another window owns the chat: a retry cannot succeed, so the
+            // error offers a new conversation instead.
+            showRetry: !chat.errorOffersNewChat
+            actionText: chat.errorOffersNewChat ? qsTr("New conversation") : ""
+            onAction: chat.newSession()
         }
 
         Label {

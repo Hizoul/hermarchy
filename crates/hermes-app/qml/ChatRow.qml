@@ -142,9 +142,14 @@ Item {
                 anchors.right: parent.right
                 anchors.top: userBox.bottom
                 anchors.topMargin: Theme.spaceXs
-                text: row.stamp
-                visible: row.stamp.length > 0
-                color: Theme.colorTextDim
+                // Failed dispatches say why the message is not a plain sent row.
+                readonly property bool failedDelivery: row.rowStatus === "uncertain"
+                    || row.rowStatus === "rejected"
+                text: row.rowStatus === "uncertain" ? qsTr("Not confirmed: may already be queued")
+                    : row.rowStatus === "rejected" ? qsTr("Not sent: chat open in another window")
+                    : row.stamp
+                visible: text.length > 0
+                color: failedDelivery ? Theme.colorError : Theme.colorTextDim
                 font.pixelSize: Theme.fontSmall
             }
         }

@@ -5618,3 +5618,14 @@ Traced against `../mobile` origin/main (dev lags it; release line is origin/main
 - Closing: `clarify.settled` (`prompt_id`, EventParser `clarify.settled` → `ClarifyExpire(settled = true)`) closes the request for good; `clarify.expire` and `request.cancel` do too. The desktop keeps a bounded closed-id set (`EngineState::closed_prompts`, 256) and drops any clarify whose server request id or request id is in it, so a replay never re-shows a card (mobile `settledClarifyIds`, #1779). A settled answer also closes the ids it answered (`ChatEngine::close_and_remove_prompt`).
 - Fixture: the offscreen fixture models the canonical gateway (batch = `clarify.lock` wire lines); `EngineConfig { legacy_clarify: true }` restores the pre-canonical shapes for legacy coverage.
 - Open: no live gateway was reachable from this sandbox, so the `t_a42750d4` check (single `{answer}` and the batch `clarify.lock` shape against a real v3.0.1 gateway) is NOT answered by live evidence here. The shapes above match the shipped mobile code and the contract snapshot.
+- **prompt.submit refusals — `SESSION_NOT_OWNED` / `SESSION_OWNER_UNCONFIRMED`.** A
+  refusal is a JSON-RPC error with a code in 4000..=4999 and a string
+  `error.data.reason`; only the string form counts (mobile `refusalReasonOf`).
+  `SESSION_NOT_OWNED` = another window owns the chat, so the message was not sent.
+  `SESSION_OWNER_UNCONFIRMED` = the owner did not confirm in time, so the message
+  may already be queued (uncertain). Desktop maps them in `classify_submit_error`
+  (chat_engine.rs). Traced in `../mobile` commits 7dd3dce1 and e5a3911b
+  (`ui/chat/ChatSendStore.kt`, `ui/chat/ChatViewModel.kt`). `prompt.cancel` and
+  `prompt.receipt` (mobile b79f32a4) have no call sites and no `admission_id` source
+  in the contract, so desktop does not use them; `session.interrupt` stays the only
+  cancel path (owner decision, card t_e2e60846).
