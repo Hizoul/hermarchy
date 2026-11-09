@@ -212,7 +212,7 @@ Item {
             // Card t_517f88be: the strip claims exactly its own rows. A Flow
             // reports no height until its delegates lay out, so the transcript
             // slot below it used to paint over the "Est. cost" line.
-            Layout.preferredHeight: visible ? childrenRect.height : 0
+            Layout.preferredHeight: visible ? implicitHeight : 0
             spacing: Theme.spaceSm
 
             Repeater {

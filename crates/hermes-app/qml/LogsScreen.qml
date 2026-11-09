@@ -153,6 +153,7 @@ Item {
             Repeater {
                 model: ["agent", "errors", "gateway"]
                 delegate: LogChip {
+                    required property var modelData
                     value: modelData
                     label: modelData === "agent" ? qsTr("Agent")
                          : modelData === "errors" ? qsTr("Errors") : qsTr("Gateway")
@@ -169,6 +170,7 @@ Item {
             Repeater {
                 model: ["ALL", "DEBUG", "INFO", "WARNING", "ERROR"]
                 delegate: LogChip {
+                    required property var modelData
                     value: modelData
                     label: modelData === "ALL" ? qsTr("All")
                          : modelData === "DEBUG" ? qsTr("Debug")
@@ -187,6 +189,7 @@ Item {
             Repeater {
                 model: ["all", "gateway", "agent", "tools", "cli", "cron"]
                 delegate: LogChip {
+                    required property var modelData
                     value: modelData
                     label: modelData === "all" ? qsTr("All")
                          : modelData === "gateway" ? qsTr("Gateway")
@@ -207,6 +210,7 @@ Item {
             Repeater {
                 model: ["50", "100", "200", "500"]
                 delegate: LogChip {
+                    required property var modelData
                     value: modelData
                     label: modelData
                     current: logs.filterLines

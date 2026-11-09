@@ -208,6 +208,7 @@ Item {
     // the drill-in detail owns it.
     Connections {
         target: drill.currentItem
+        ignoreUnknownSignals: true
         function onBackRequested() { root.popDetail() }
     }
 
