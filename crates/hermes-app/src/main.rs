@@ -40,6 +40,7 @@ mod providers;
 mod providers_bridge;
 mod qobjects;
 mod screenshot;
+mod send_queue;
 mod sessions;
 mod sessions_bridge;
 mod settings;

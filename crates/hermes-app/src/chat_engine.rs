@@ -486,6 +486,13 @@ impl ChatEngine {
         }));
     }
 
+    /// Composer Queue key: hold `text` until the running turn ends.
+    pub fn queue(&self, text: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::Queue {
+            text: text.to_owned(),
+        }));
+    }
+
     pub fn interrupt(&self) {
         let _ = self.ops.send(Inbox::Op(ChatOp::Interrupt));
     }
@@ -567,6 +574,7 @@ fn engine_task(
         creating: false,
         parked: Vec::new(),
         sending: false,
+        queue: crate::send_queue::SendQueue::default(),
         last_send_text: String::new(),
         last_send_at: 0,
         replay_busy: false,
@@ -606,6 +614,8 @@ struct EngineTask {
     parked: Vec<(String, String)>,
     /// A prompt delivery is outstanding.
     sending: bool,
+    /// Composer sends held while a turn runs (card t_aaa23a8e), per session.
+    queue: crate::send_queue::SendQueue,
     /// 0.5 s identical-submission suppression (mobile 3440-3443 mirror).
     last_send_text: String,
     last_send_at: i64,
@@ -666,8 +676,15 @@ impl EngineTask {
             });
         }
         while let Some(msg) = self.inbox.recv().await {
+            // A live interrupt closes the turn through the gateway's
+            // turn-end sentinel; the queue waits for that event (fixture
+            // mode has no sentinel, so it dispatches straight away).
+            let mut pump = true;
             match msg {
-                Inbox::Op(op) => self.handle_op(op).await,
+                Inbox::Op(op) => {
+                    pump = self.fixture || !matches!(op, ChatOp::Interrupt);
+                    self.handle_op(op).await;
+                }
                 Inbox::Incoming {
                     generation,
                     incoming,
@@ -698,6 +715,9 @@ impl EngineTask {
                     }
                 }
             }
+            if pump {
+                self.pump_queue().await;
+            }
             self.flush();
         }
         // The engine handle dropped; no snapshot consumer left.
@@ -714,7 +734,7 @@ impl EngineTask {
         self.dirty = false;
         let turning = self.turn_open();
         let snapshot = ChatSnapshot {
-            rows: self.state.rows.clone(),
+            rows: self.snapshot_rows(),
             active: !self.state.stored_id.is_empty(),
             stored_id: self.state.stored_id.clone(),
             title: self.state.title.clone(),
@@ -755,6 +775,7 @@ impl EngineTask {
         match op {
             ChatOp::Activate { profile_id } => self.activate(profile_id).await,
             ChatOp::Send { text, steer } => self.op_send(text, steer).await,
+            ChatOp::Queue { text } => self.op_queue(text).await,
             ChatOp::Interrupt => self.op_interrupt().await,
             ChatOp::NewSession => self.reset_for_new_session(),
             ChatOp::ResumeSession { session_id } => {
@@ -1053,6 +1074,63 @@ impl EngineTask {
         } else {
             self.deliver(text, row_id).await;
         }
+    }
+
+    /// Composer Queue key (card t_aaa23a8e). While a turn runs the text joins
+    /// the bound session's FIFO; it is shown as a pending row until
+    /// `pump_queue` sends it. Idle, slash and blank input take the Send path.
+    async fn op_queue(&mut self, text: String) {
+        if !self.turn_open() || text.trim_start().starts_with('/') || text.trim().is_empty() {
+            self.op_send(text, false).await;
+            return;
+        }
+        let session = self.state.stored_id.clone();
+        self.queue.push(&session, text);
+        self.mark_dirty();
+    }
+
+    /// Send the oldest queued message of the bound session once its turn is
+    /// over (and the gateway is usable). Runs after every inbox message, so
+    /// the head goes out as soon as the turn-end event closes the turn.
+    async fn pump_queue(&mut self) {
+        if self.turn_open() || !self.can_submit() {
+            return;
+        }
+        let session = self.state.stored_id.clone();
+        let Some(next) = self.queue.pop_front(&session) else {
+            return;
+        };
+        let mut writes = Vec::new();
+        let row_id = self.state.append_user_row(&mut writes, &next.text);
+        self.run_writes(writes);
+        self.mark_dirty();
+        if self.fixture {
+            self.spawn_fixture_turn();
+            return;
+        }
+        self.deliver(next.text, row_id).await;
+    }
+
+    /// Transcript rows plus the bound session's pending queued sends (user
+    /// rows with status `queued`; they persist only once they are sent).
+    fn snapshot_rows(&self) -> Vec<crate::chat::RowView> {
+        let mut rows = self.state.rows.clone();
+        rows.extend(
+            self.queue
+                .pending(&self.state.stored_id)
+                .map(|queued| crate::chat::RowView {
+                    id: format!("queued-{}", queued.id),
+                    kind: crate::chat::KIND_USER,
+                    text: crate::chat::escape_html(&queued.text),
+                    status: "queued",
+                    key: String::new(),
+                    code_blocks: Vec::new(),
+                    raw: queued.text.clone(),
+                    timestamp: 0,
+                    reasoning: String::new(),
+                }),
+        );
+        rows
     }
 
     /// Deliver a prompt: create the session when nothing is bound (+ park,
@@ -3066,6 +3144,50 @@ mod tests {
         assert!(
             !done.rows.iter().any(|r| r.status == "streaming"),
             "no stream row survives the completed turn"
+        );
+    }
+
+    /// Card t_aaa23a8e: a Queue send during a canned turn shows at once as a
+    /// pending `queued` row, and is sent (a user row + a second turn) once the
+    /// running turn has ended.
+    #[test]
+    fn fixture_queued_send_waits_for_the_turn_then_dispatches() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.active && s.can_submit, 5_000);
+        engine.send("check the system state", false);
+        wait_snapshot(&rx, |s| s.turning, 5_000);
+        engine.queue("second question");
+        let pending = wait_snapshot(
+            &rx,
+            |s| {
+                s.rows
+                    .iter()
+                    .any(|r| r.status == "queued" && r.raw == "second question")
+            },
+            5_000,
+        );
+        assert!(pending.turning, "the queue does not end the running turn");
+        assert_eq!(
+            pending.rows.iter().filter(|r| r.status == "queued").count(),
+            1
+        );
+        let done = wait_snapshot(
+            &rx,
+            |s| {
+                !s.rows.iter().any(|r| r.status == "queued")
+                    && s.rows
+                        .iter()
+                        .any(|r| r.kind == "user" && r.raw == "second question")
+                    && !s.turning
+            },
+            15_000,
+        );
+        assert_eq!(
+            done.rows.iter().filter(|r| r.kind == "user").count(),
+            2,
+            "the queued text was sent exactly once"
         );
     }
 
