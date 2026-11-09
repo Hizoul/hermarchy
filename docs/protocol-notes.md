@@ -5610,7 +5610,7 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
 Owner decisions Q1-Q4 are the recommended defaults (card comment 2026-11-07 11:17):
 TOFU with user-confirmed `SHA256:` fingerprint, changed key = hard refuse; key
 path (not key material) in the OS keyring; `russh`; password + key/passphrase.
-Plan: `docs/SSH-TUNNEL-PLAN.md`.
+Plan: `docs/ssh-tunnel-transport.md`.
 
 - **Tunnel config model (no secrets) — `crates/hermes-store/src/ssh_tunnel.rs`.**
   Port of mobile `app/src/main/java/com/m57/hermescontrol/data/tunnel/SshTunnelConfig.kt`

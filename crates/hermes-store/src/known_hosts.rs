@@ -1,6 +1,6 @@
 //! SSH host-key trust store for tunnel connections (card t_b17d54ec, phase 2).
 //!
-//! Policy (docs/SSH-TUNNEL-PLAN.md § 1, Q1 owner-approved): trust on first use
+//! Policy (docs/ssh-tunnel-transport.md § 1, Q1 owner-approved): trust on first use
 //! only after the user confirmed the `SHA256:` fingerprint.
 //! - [`KnownHosts::check`] returns `Match`, `Unknown(fp)` (prompt the user) or
 //!   `Changed { expected }` (hard refuse — never auto-replaced).

@@ -1,7 +1,7 @@
 //! SSH tunnel transport config (card t_b17d54ec, phase 1).
 //!
 //! Model port of mobile `data/tunnel/SshTunnelConfig.kt` (upstream 01515c49).
-//! Plan + decisions: `docs/SSH-TUNNEL-PLAN.md` (Q1–Q4 owner-approved defaults).
+//! Plan + decisions: `docs/ssh-tunnel-transport.md` (Q1–Q4 owner-approved defaults).
 //!
 //! Secrets policy: this struct carries NO secret material. Password and key
 //! passphrase live in the OS keyring (Q2); the config only records *which*
