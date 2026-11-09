@@ -91,6 +91,8 @@ fn main() {
                 "qml/settings/skills.qml",
                 // Card E3.10 plugins section:
                 "qml/settings/plugins.qml",
+                // Mobile #419 MCP servers section (t_48ed3eb9):
+                "qml/settings/mcp.qml",
                 // Card E3.5 keys section:
                 "qml/settings/keys.qml",
                 // Card Q8 desktop notifications (app-local switch, last row):
@@ -120,6 +122,7 @@ fn main() {
         "src/keys_bridge.rs",
         "src/skills_bridge.rs",
         "src/plugins_bridge.rs",
+        "src/mcp_bridge.rs",
         // Card Q8b: window urgency hint (QWindow::alert shim).
         "src/window_alert.rs",
     ]);

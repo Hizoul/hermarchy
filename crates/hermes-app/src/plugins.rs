@@ -674,15 +674,18 @@ struct DetailState {
 /// The per-profile WS auth recipe (cron/sessions `WireAuth` shape — a
 /// deliberate copy: the sibling engines keep theirs private).
 #[derive(Clone)]
-struct WireAuth {
-    endpoint: ServerEndpoint,
+pub(crate) struct WireAuth {
+    pub(crate) endpoint: ServerEndpoint,
     ticket: bool,
     token: Option<String>,
     cookie: Option<String>,
 }
 
 impl WireAuth {
-    fn from_profile(profile: &hermes_store::ConnectionProfile, secrets: &ProfileSecrets) -> Self {
+    pub(crate) fn from_profile(
+        profile: &hermes_store::ConnectionProfile,
+        secrets: &ProfileSecrets,
+    ) -> Self {
         let endpoint = ServerEndpoint::parse(&profile.base_url).unwrap_or_else(|_| {
             ServerEndpoint::parse("http://127.0.0.1:1").expect("fallback endpoint")
         });
@@ -694,7 +697,7 @@ impl WireAuth {
         }
     }
 
-    async fn acquire(&self) -> Result<Credential, CredentialError> {
+    pub(crate) async fn acquire(&self) -> Result<Credential, CredentialError> {
         if self.ticket {
             let Some(cookie) = self.cookie.clone().filter(|c| !c.trim().is_empty()) else {
                 return Err(CredentialError::AuthExpired(
@@ -1686,7 +1689,7 @@ impl EngineTask {
 }
 
 /// Build the REST client for a profile (config.rs ticket/token rules).
-async fn rest_client_for(auth: &WireAuth) -> Result<RestClient, String> {
+pub(crate) async fn rest_client_for(auth: &WireAuth) -> Result<RestClient, String> {
     if auth.ticket {
         let cookie = match auth.cookie.clone().filter(|c| !c.trim().is_empty()) {
             Some(cookie) => cookie,
