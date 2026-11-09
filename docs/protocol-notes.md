@@ -5604,3 +5604,16 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
   features of a history-action menu desktop does not have yet. Port them together
   with the item above, as one card, once the owner picks the action scope.
 
+
+## Team Gateway relay flags on messaging platforms (mobile v3.0.1, card t_140a7d33)
+
+- `GET api/messaging/platforms` rows carry three relay flags, `disabled_by_relay`,
+  `relay_fronted`, `relay_exclusive` (hermes-agent v0.23.0, mobile issue #461). Absent on older
+  backends, so they decode as `false`. Source: mobile `aa9014a3`,
+  `app/.../data/model/MessagingPlatform.kt`.
+- Chip precedence (mobile `ui/channels/components/RelayChip.kt`, `relayChipFor`): exclusive →
+  `ViaRelay`; else disabled_by_relay → `ManagedByRelay`; else fronted → `SharedBotOnly`; else `None`.
+  Desktop port: `crates/hermes-proto/src/rest/messaging.rs` (`relay_chip_for`). No UI yet.
+- Relay-exclusive switches the direct adapter off at every gateway start, so a `disabled` state on
+  such a row is the relay's decision, not a user setting. The future Channels card must not offer a
+  live toggle on `ViaRelay` rows.
