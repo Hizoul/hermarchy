@@ -157,6 +157,9 @@ Window {
     readonly property string overlay: argAfter("--overlay", 1)
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
+    // `--thinking` (chat only): capture the live turn indicator mid-turn,
+    // while the fixture's tool still runs.
+    readonly property bool thinkingWanted: Qt.application.arguments.indexOf("--thinking") >= 0
     // Card Q11: `--slash <text>` stages a composer prefix (e.g. "/") and
     // waits for the slash popup to open on it (chat only).
     readonly property string slashWanted: argAfter("--slash", 1)
@@ -236,8 +239,16 @@ Window {
                 return false
             if (!chatSent) {
                 chatSent = true
-                chat.send("check the system state")
+                // `--thinking`: the fixture holds its tool open (see
+                // FIXTURE_HOLD_MARKER) so the live indicator is on screen.
+                chat.send(thinkingWanted ? "hold the turn"
+                                         : "check the system state")
                 return false
+            }
+            if (thinkingWanted) {
+                lastState = "chat thinking turning=" + chat.turning
+                    + " label=" + chat.thinkingLabel
+                return chat.turning && chat.thinkingLabel.indexOf("Running ") === 0
             }
             lastState = "chat turn rows=" + chat.rowIds.length + " turning=" + chat.turning
             if (!(chat.rowIds.length >= 2 && !chat.turning))

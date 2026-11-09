@@ -80,6 +80,7 @@ pub mod qobject {
         #[qproperty(bool, can_submit, cxx_name = "canSubmit", READ, NOTIFY = chat_changed)]
         #[qproperty(bool, turning, READ, NOTIFY = chat_changed)]
         #[qproperty(QString, status_label, cxx_name = "statusLabel", READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, thinking_label, cxx_name = "thinkingLabel", READ, NOTIFY = chat_changed)]
         // ── error surface (stale flag drives the connect affordance) ──
         #[qproperty(QString, error, READ, NOTIFY = chat_changed)]
         #[qproperty(
@@ -416,6 +417,7 @@ pub struct ChatRust {
     can_submit: bool,
     turning: bool,
     status_label: QString,
+    thinking_label: QString,
     error: QString,
     error_auth_stale: bool,
     proc_ids: QStringList,
@@ -492,6 +494,7 @@ impl Default for ChatRust {
             can_submit: false,
             turning: false,
             status_label: QString::default(),
+            thinking_label: QString::default(),
             error: QString::default(),
             error_auth_stale: false,
             proc_ids: QStringList::default(),
@@ -581,6 +584,7 @@ impl qobject::Chat {
             rust.can_submit = snapshot.can_submit;
             rust.turning = snapshot.turning;
             rust.status_label = QString::from(snapshot.status_label.as_str());
+            rust.thinking_label = QString::from(snapshot.thinking_label.as_str());
             rust.error = QString::from(snapshot.error.as_str());
             rust.error_auth_stale = snapshot.error_auth_stale;
             // Processes panel (E1.3): the panel's own parallel set.
