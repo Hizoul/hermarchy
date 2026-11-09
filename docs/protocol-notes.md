@@ -5462,12 +5462,15 @@ or **N/A** (the surface does not exist on desktop; reason given).
   equivalent: a foreign host can neither receive the session nor feed it via
   `Set-Cookie`; a stored cookie from a host does not make it trusted (origin
   equality only). Covered by the same tests.
-- **a96f326e — loopback session token login — covered.** Mobile
-  `AuthLoginViewModel.kt` (#1687): gate-down with no embedded SPA token must offer
-  manual token entry (TOKEN_ONLY), not a dead end. Desktop `connect.rs` `probe_url`
-  already maps gate-down without an SPA token to mode `"all"`, which shows the token
-  field AND the basic fields (QML `probeTokenMode` / `probeBasicMode`), so the manual
-  token login works. No change made; the fallback is intentionally superset-shaped.
+- **a96f326e — loopback session token login — ported (mode aligned).** Mobile
+  `AuthLoginViewModel.kt` (#1687): gate-down (`auth_required: false`) must resolve to
+  TOKEN_ONLY, not the ALL placeholder, and the token is the sign-in. Desktop
+  `connect.rs` `open_gate_auth_mode()` now returns `"token"` for every gate-down
+  probe (an embedded SPA token still pre-fills the field). Previously desktop mapped
+  the no-SPA-token case to `"all"`, which also showed the basic/password fields; those
+  send `auth/password-login`, which an ungated dashboard does not accept, so the form
+  was a dead end. Test: `gate_down_without_spa_token_offers_token_login_only`
+  (`connect.rs`, wiremock). This supersedes the earlier "covered, no change" verdict.
 - **34a588d7 — read providers when a proxy gates /api/status with 401 — ported.**
   Mobile `ui/authlogin/GatewayAuth.kt` `probeGatewayAuth`. Desktop `RestClient::probe`:
   a 401 on `api/status` whose `api/auth/providers` lists providers returns a

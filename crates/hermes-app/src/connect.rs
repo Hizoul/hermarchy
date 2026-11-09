@@ -495,6 +495,15 @@ fn rest_error_to_ui(err: &RestError, ctx: ErrorCtx) -> UiError {
     }
 }
 
+/// Auth mode for a gate-down (loopback / `--insecure`) dashboard, mobile
+/// a96f326e: the session token is the sign-in. An embedded SPA token
+/// pre-fills the field; without one the user enters a token manually. The
+/// old "all" placeholder (token + basic fields, connecting as basic) sent a
+/// password login to an ungated dashboard that cannot accept it.
+fn open_gate_auth_mode() -> &'static str {
+    "token"
+}
+
 async fn probe_url(raw_url: &str) -> Result<(ProbePayload, ProbeState), UiError> {
     let endpoint = ServerEndpoint::parse(raw_url).map_err(|e| UiError::plain(e.to_string()))?;
     let client = RestClient::builder(endpoint.clone())
@@ -506,14 +515,9 @@ async fn probe_url(raw_url: &str) -> Result<(ProbePayload, ProbeState), UiError>
         .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Probe))?;
 
     let (gating, providers, suggested_token, auth_mode) = match &result.gate {
-        Gate::Open { spa_token } => match spa_token {
-            // TOKEN_ONLY: embedded SPA token pre-fills the token field.
-            Some(_) => (false, Vec::new(), spa_token.clone(), "token"),
-            // Mobile ALL placeholder: gate-down dashboard without an
-            // embedded token — token AND basic fields both show; connects
-            // like BASIC_AUTH.
-            None => (false, Vec::new(), None, "all"),
-        },
+        // Gate down: the token is the sign-in (mobile a96f326e). An embedded
+        // SPA token pre-fills it; otherwise the user types one.
+        Gate::Open { spa_token } => (false, Vec::new(), spa_token.clone(), open_gate_auth_mode()),
         Gate::Gated { providers } => {
             let list: Vec<ProviderView> = providers
                 .iter()
@@ -846,6 +850,36 @@ mod tests {
                 }),
             )
             .expect("seed profile");
+    }
+
+    /// Mobile a96f326e: a gate-down (loopback) dashboard without an embedded
+    /// SPA token must offer token sign-in only, never the basic/password form.
+    #[tokio::test]
+    async fn gate_down_without_spa_token_offers_token_login_only() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/status"))
+            .respond_with(
+                ResponseTemplate::new(200).set_body_json(
+                    serde_json::json!({ "auth_required": false, "version": "test" }),
+                ),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("<html>no token</html>"))
+            .mount(&server)
+            .await;
+
+        let (payload, state) = probe_url(&server.uri()).await.expect("probe");
+        assert_eq!(payload.gate_label, "open");
+        assert_eq!(payload.auth_mode, "token");
+        assert_eq!(payload.suggested_token, None);
+        assert!(!state.gating);
     }
 
     /// E4.7 follow-up regression: with saved profiles on disk, a fresh engine
