@@ -29,6 +29,8 @@ Item {
     // mobile #459: host image of a tool result ("" = none; tool rows only).
     readonly property string imagePath: chat.rowImagePaths[index] || ""
     readonly property var codeBlocks: JSON.parse(chat.rowCodeBlocks[index] || "[]")
+    // mobile #1696: resolved MEDIA: files of an agent row ([{url,name,image}]).
+    readonly property var mediaItems: JSON.parse(chat.rowMedia[index] || "[]")
     readonly property string stamp: {
         var ms = parseInt(chat.rowTimes[index], 10)
         return ms > 0 ? Qt.formatTime(new Date(ms), "HH:mm") : ""
@@ -234,6 +236,53 @@ Item {
                     ToolTip.visible: linkUnder.length > 0 && containsMouse
                     ToolTip.text: linkUnder
                     ToolTip.delay: 300
+                }
+            }
+
+            // mobile #1696: MEDIA: files of this row. Images render inline at
+            // the row width; every other file is a tappable chip that opens
+            // its gateway URL in the browser (like mobile ACTION_VIEW).
+            Repeater {
+                model: row.mediaItems
+                delegate: Item {
+                    id: mediaItem
+                    required property var modelData
+                    width: agentRoot.width
+                    height: modelData.image ? mediaImage.height : mediaChip.height
+
+                    Image {
+                        id: mediaImage
+                        visible: mediaItem.modelData.image && status !== Image.Error
+                        width: parent.width
+                        height: status === Image.Ready && sourceSize.width > 0
+                            ? Math.min(width * sourceSize.height / sourceSize.width, width * 0.75)
+                            : 0
+                        asynchronous: true
+                        fillMode: Image.PreserveAspectFit
+                        source: mediaItem.modelData.image ? mediaItem.modelData.url : ""
+                    }
+                    Rectangle {
+                        id: mediaChip
+                        visible: !mediaItem.modelData.image
+                        width: Math.min(parent.width, chipLabel.implicitWidth + 2 * Theme.spaceSm)
+                        height: chipLabel.implicitHeight + 2 * Theme.spaceXs
+                        color: Theme.colorSurfaceAlt
+                        border.width: Theme.borderWidth
+                        border.color: Theme.colorBorder
+                        radius: 0
+                        Text {
+                            id: chipLabel
+                            anchors.centerIn: parent
+                            text: mediaItem.modelData.name
+                            color: Theme.colorLink
+                            font.pixelSize: Theme.fontSmall
+                        }
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: Qt.openUrlExternally(mediaItem.modelData.url)
+                        }
+                    }
                 }
             }
 

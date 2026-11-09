@@ -58,6 +58,9 @@ pub mod qobject {
         #[qproperty(QStringList, row_reasonings, cxx_name = "rowReasonings", READ, NOTIFY = chat_changed)]
         // mobile #459: per-row host image path of a tool result ("" = none).
         #[qproperty(QStringList, row_image_paths, cxx_name = "rowImagePaths", READ, NOTIFY = chat_changed)]
+        // mobile #1696: per-row JSON array of resolved `MEDIA:` files
+        // ([{url,name,image}]; "[]" = none), parallel to rowIds.
+        #[qproperty(QStringList, row_media, cxx_name = "rowMedia", READ, NOTIFY = chat_changed)]
         #[qproperty(
             QStringList,
             row_statuses,
@@ -409,6 +412,7 @@ pub struct ChatRust {
     row_times: QStringList,
     row_reasonings: QStringList,
     row_image_paths: QStringList,
+    row_media: QStringList,
     row_statuses: QStringList,
     active: bool,
     stored_id: QString,
@@ -484,6 +488,7 @@ impl Default for ChatRust {
             row_times: QStringList::default(),
             row_reasonings: QStringList::default(),
             row_image_paths: QStringList::default(),
+            row_media: QStringList::default(),
             row_statuses: QStringList::default(),
             active: false,
             stored_id: QString::default(),
@@ -563,6 +568,10 @@ impl qobject::Chat {
             rust.row_times = qsl(snapshot.rows.iter().map(|r| r.timestamp.to_string()));
             rust.row_reasonings = qsl(snapshot.rows.iter().map(|r| r.reasoning.clone()));
             rust.row_image_paths = qsl(snapshot.rows.iter().map(|r| r.image_path.clone()));
+            rust.row_media = qsl(snapshot
+                .rows
+                .iter()
+                .map(|r| serde_json::to_string(&r.media).unwrap_or_else(|_| "[]".to_owned())));
             rust.active = snapshot.active;
             rust.stored_id = QString::from(snapshot.stored_id.as_str());
             rust.title = QString::from(snapshot.title.as_str());

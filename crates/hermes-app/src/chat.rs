@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use crate::chat_prompts::{
     PendingPrompt, approval_prompt, clarify_prompt, clarify_questions_from_push,
 };
+use crate::media::{self, MediaRef};
 use crate::usage::{UsageMeter, UsageSnapshot};
 
 // ── Transcript row view (bridge-mirroring types) ────────────────────────────
@@ -75,6 +76,44 @@ pub struct RowView {
     /// the row carries none. Derived from the persisted payload, so live and
     /// replayed rows agree.
     pub image_path: String,
+    /// mobile #1696: host files named by `MEDIA:` directives in a FINISHED
+    /// agent row (images inline, other files as chips). Empty for every other
+    /// row. Derived from the stored text, so live and replayed rows agree.
+    pub media: Vec<MediaRef>,
+}
+
+/// Agent-row view fields for a finished assistant text: markdown HTML plus
+/// the `MEDIA:` derivation (mobile `withHostMedia`). `plain` is the visible
+/// text the row shows and copies; the store keeps the raw text untouched.
+pub(crate) struct AgentRender {
+    pub html: String,
+    pub code_blocks: Vec<String>,
+    pub plain: String,
+    pub media: Vec<MediaRef>,
+}
+
+pub(crate) fn render_agent(raw: &str) -> AgentRender {
+    let (body, media) = match media::derive(raw) {
+        Some(derived) => (derived.text, derived.media),
+        None => (raw.to_owned(), Vec::new()),
+    };
+    let rendered = crate::markdown::render(&body);
+    AgentRender {
+        html: rendered.html,
+        code_blocks: rendered.code_blocks,
+        plain: body,
+        media,
+    }
+}
+
+/// Re-render an agent row as FINISHED (seal / complete). Streaming rows keep
+/// the raw text until sealed, so a half-typed `MEDIA:` never resolves early.
+fn finish_agent_view(row: &mut RowView, plain: &str) {
+    let agent = render_agent(plain);
+    row.text = agent.html;
+    row.code_blocks = agent.code_blocks;
+    row.raw = agent.plain;
+    row.media = agent.media;
 }
 
 impl RowView {
@@ -97,7 +136,14 @@ impl RowView {
             KIND_AGENT => message.completion_id.clone().unwrap_or_default(),
             _ => String::new(),
         };
-        let (text, code_blocks) = render_row(message);
+        let agent = (message.role == Role::Assistant).then(|| render_agent(&message.content));
+        let (text, code_blocks, raw, media) = match agent {
+            Some(agent) => (agent.html, agent.code_blocks, agent.plain, agent.media),
+            None => {
+                let (text, code_blocks) = render_row(message);
+                (text, code_blocks, message.content.clone(), Vec::new())
+            }
+        };
         let image_path = match message.role {
             Role::Tool => serde_json::from_str::<Value>(&message.content)
                 .ok()
@@ -112,7 +158,7 @@ impl RowView {
             status: row_status(message),
             key,
             code_blocks,
-            raw: message.content.clone(),
+            raw,
             timestamp: message.timestamp,
             reasoning: if kind == KIND_AGENT {
                 message.reasoning_text.clone()
@@ -120,6 +166,7 @@ impl RowView {
                 String::new()
             },
             image_path,
+            media,
         }
     }
 }
@@ -175,8 +222,8 @@ fn row_status(message: &Message) -> &'static str {
 pub(crate) fn render_row(message: &Message) -> (String, Vec<String>) {
     match message.role {
         Role::Assistant => {
-            let rendered = crate::markdown::render(&message.content);
-            (rendered.html, rendered.code_blocks)
+            let agent = render_agent(&message.content);
+            (agent.html, agent.code_blocks)
         }
         Role::Tool => {
             let name = message.tool_name.clone().unwrap_or_else(|| "tool".into());
@@ -833,6 +880,7 @@ impl EngineState {
         message.provenance = Provenance::LocalPending;
         self.rows.push(RowView {
             image_path: String::new(),
+            media: Vec::new(),
             id: id.clone(),
             kind: KIND_USER,
             text: escape_html(text),
@@ -864,6 +912,7 @@ impl EngineState {
         let id = new_row_id();
         self.rows.push(RowView {
             image_path: String::new(),
+            media: Vec::new(),
             id: id.clone(),
             kind: KIND_SYSTEM,
             text: escape_html(display),
@@ -895,6 +944,7 @@ impl EngineState {
         }
         if let Some(idx) = self.rows.iter().position(|r| r.id == stream.id) {
             self.rows[idx].status = "";
+            finish_agent_view(&mut self.rows[idx], &stream.plain);
         }
         let mut message = Message::new(
             stream.id.clone(),
@@ -923,6 +973,7 @@ impl EngineState {
         });
         if let Some(idx) = self.rows.iter().position(|r| r.id == stream.id) {
             self.rows[idx].status = "";
+            finish_agent_view(&mut self.rows[idx], &stream.plain);
         }
         let mut message = Message::new(
             stream.id.clone(),
@@ -964,6 +1015,7 @@ impl EngineState {
             }
             None => self.rows.push(RowView {
                 image_path: String::new(),
+                media: Vec::new(),
                 id: stream.id.clone(),
                 kind: KIND_AGENT,
                 text: rendered.html,
@@ -1083,6 +1135,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             });
             state.rows.push(RowView {
                 image_path: String::new(),
+                media: Vec::new(),
                 id,
                 kind: KIND_AGENT,
                 text: String::new(),
@@ -1164,6 +1217,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             });
             state.rows.push(RowView {
                 image_path: String::new(),
+                media: Vec::new(),
                 id: fresh_id,
                 kind: KIND_AGENT,
                 text: String::new(),
@@ -1192,6 +1246,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             message.is_streaming = true;
             state.rows.push(RowView {
                 image_path: String::new(),
+                media: Vec::new(),
                 id: row_id,
                 kind: KIND_TOOL,
                 text: format!("{display} · {STATUS_RUNNING}"),
@@ -1329,6 +1384,7 @@ fn seal_streamed_row(
 ) {
     if let Some(idx) = state.rows.iter().position(|r| r.id == stream.id) {
         state.rows[idx].status = "";
+        finish_agent_view(&mut state.rows[idx], &stream.plain);
     }
     let mut message = Message::new(
         stream.id.clone(),
@@ -1379,31 +1435,32 @@ fn reduce_complete(
         }
     } else {
         let row_id = stream.map(|s| s.id).unwrap_or_else(new_row_id);
-        let rendered = crate::markdown::render(&final_text);
         let row_reasoning = reasoning.clone().unwrap_or_else(|| state.reasoning.clone());
         match state.rows.iter_mut().find(|r| r.id == row_id) {
             Some(row) => {
-                row.text = rendered.html;
-                row.code_blocks = rendered.code_blocks;
-                row.raw = final_text.clone();
+                finish_agent_view(row, &final_text);
                 row.reasoning = row_reasoning.clone();
                 row.status = "";
                 if let Some(key) = completion_id {
                     row.key = key.clone();
                 }
             }
-            None => state.rows.push(RowView {
-                image_path: String::new(),
-                id: row_id.clone(),
-                kind: KIND_AGENT,
-                text: rendered.html,
-                status: "",
-                key: completion_id.clone().unwrap_or_default(),
-                code_blocks: rendered.code_blocks,
-                raw: final_text.clone(),
-                timestamp: now_ms(),
-                reasoning: row_reasoning,
-            }),
+            None => {
+                let agent = render_agent(&final_text);
+                state.rows.push(RowView {
+                    image_path: String::new(),
+                    media: agent.media,
+                    id: row_id.clone(),
+                    kind: KIND_AGENT,
+                    text: agent.html,
+                    status: "",
+                    key: completion_id.clone().unwrap_or_default(),
+                    code_blocks: agent.code_blocks,
+                    raw: agent.plain,
+                    timestamp: now_ms(),
+                    reasoning: row_reasoning,
+                })
+            }
         }
         let mut message = Message::new(
             row_id,
@@ -2065,5 +2122,109 @@ mod tests {
         assert_eq!(rows[1].tool_status, Some(ToolStatus::Completed));
         // The interrupt sentinel normalized to SYSTEM on the canonical path.
         assert_eq!(rows[2].role, Role::System);
+    }
+}
+
+#[cfg(test)]
+mod media_tests {
+    use super::*;
+
+    fn reducer_event(state: &mut EngineState, event: GatewayEvent) -> Vec<WriteAction> {
+        reduce(state, &TimedEvent { seq: None, event })
+    }
+
+    #[test]
+    fn replayed_agent_rows_resolve_media_and_keep_the_raw_store_text() {
+        let message = Message::new(
+            "m1".into(),
+            "s1".into(),
+            Role::Assistant,
+            "Chart ready.\nMEDIA: /srv/out/chart.png".into(),
+            0,
+        );
+        let row = RowView::from_message(&message);
+        assert_eq!(row.raw, "Chart ready.");
+        assert!(!row.text.contains("MEDIA"), "{}", row.text);
+        assert_eq!(row.media.len(), 1);
+        assert!(row.media[0].image);
+        assert_eq!(message.content, "Chart ready.\nMEDIA: /srv/out/chart.png");
+    }
+
+    #[test]
+    fn plain_agent_rows_carry_no_media() {
+        let message = Message::new(
+            "m2".into(),
+            "s1".into(),
+            Role::Assistant,
+            "hi **there**".into(),
+            0,
+        );
+        let row = RowView::from_message(&message);
+        assert!(row.media.is_empty());
+        assert_eq!(row.raw, "hi **there**");
+    }
+
+    #[test]
+    fn live_complete_resolves_media_and_persists_the_directive() {
+        let mut state = EngineState::default();
+        reducer_event(&mut state, GatewayEvent::MessageStart);
+        reducer_event(
+            &mut state,
+            GatewayEvent::Token {
+                text: "Report:\nMEDIA: /srv/report.pdf\n".into(),
+            },
+        );
+        // Streaming rows keep the raw text until sealed.
+        assert!(state.rows.iter().all(|r| r.media.is_empty()));
+        let writes = reducer_event(
+            &mut state,
+            GatewayEvent::MessageComplete {
+                text: "Report:\nMEDIA: /srv/report.pdf\n".into(),
+                reasoning: None,
+                completion_id: Some("c9".into()),
+                usage: None,
+            },
+        );
+        let persisted = writes
+            .iter()
+            .find_map(|w| match w {
+                WriteAction::Persist(m) if m.role == Role::Assistant => Some(m.clone()),
+                _ => None,
+            })
+            .expect("agent row persists");
+        assert!(persisted.content.contains("MEDIA: /srv/report.pdf"));
+        let view = state.rows.iter().find(|r| r.key == "c9").expect("view row");
+        assert_eq!(view.raw, "Report:");
+        assert!(!view.text.contains("MEDIA"), "{}", view.text);
+        assert_eq!(view.media.len(), 1);
+        assert!(!view.media[0].image);
+        assert_eq!(view.media[0].name, "report.pdf");
+    }
+
+    #[test]
+    fn sealed_partials_resolve_media_when_the_turn_moves_on() {
+        let mut state = EngineState::default();
+        reducer_event(&mut state, GatewayEvent::MessageStart);
+        reducer_event(
+            &mut state,
+            GatewayEvent::Token {
+                text: "Here it is.\nMEDIA: /tmp/shot.png".into(),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("t1".into()),
+                payload: json!({"command": "true"}),
+            },
+        );
+        let sealed = state
+            .rows
+            .iter()
+            .find(|r| r.kind == KIND_AGENT && r.raw == "Here it is.")
+            .expect("sealed partial row");
+        assert_eq!(sealed.media.len(), 1);
+        assert_eq!(sealed.media[0].path, "/tmp/shot.png");
     }
 }
