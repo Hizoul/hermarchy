@@ -14,18 +14,24 @@
 //!   build instead of wiping them.
 
 mod error;
+mod known_hosts;
 mod message;
 mod paths;
 mod profiles;
 mod schema;
 mod sessions;
+mod ssh_tunnel;
 mod store;
 
 pub use error::StoreError;
+pub use known_hosts::{
+    HostKeyCheck, KNOWN_HOSTS_FILE, KnownHosts, load as load_known_hosts, save as save_known_hosts,
+};
 pub use message::{Message, Provenance, Role, ToolStatus, canonical_message_order};
 pub use profiles::{ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, Profiles};
 pub use schema::LATEST_VERSION;
 pub use sessions::SessionRecord;
+pub use ssh_tunnel::{SshAuth, SshTunnelConfig};
 pub use store::{PageCursor, Store};
 
 #[cfg(test)]
