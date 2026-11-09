@@ -3473,18 +3473,18 @@ mod tests {
     #[test]
     fn wire_cancel_posts_to_the_cancel_path_and_surfaces_the_detail() {
         let rt = tokio::runtime::Runtime::new().expect("mock-setup runtime");
-        let server = rt.block_on(async {
-            let server = wiremock::MockServer::start().await;
-            wiremock::Mock::given(wiremock::matchers::method("GET"))
-                .and(wiremock::matchers::path("/"))
-                .respond_with(
-                    wiremock::ResponseTemplate::new(200)
-                        .set_body_string(r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-1";</script>"#),
-                )
-                .expect(1)
-                .mount(&server)
-                .await;
-            wiremock::Mock::given(wiremock::matchers::method("GET"))
+        let server =
+            rt.block_on(async {
+                let server = wiremock::MockServer::start().await;
+                wiremock::Mock::given(wiremock::matchers::method("GET"))
+                    .and(wiremock::matchers::path("/"))
+                    .respond_with(wiremock::ResponseTemplate::new(200).set_body_string(
+                        r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-1";</script>"#,
+                    ))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                wiremock::Mock::given(wiremock::matchers::method("GET"))
                 .and(wiremock::matchers::path("/api/cron/jobs"))
                 .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([
                     {"id": "j1", "name": "Nowcast", "schedule": "0 9 * * 1", "state": "scheduled"}
@@ -3492,18 +3492,23 @@ mod tests {
                 .expect(2)
                 .mount(&server)
                 .await;
-            wiremock::Mock::given(wiremock::matchers::method("POST"))
-                .and(wiremock::matchers::path("/api/cron/jobs/j1/cancel"))
-                .and(wiremock::matchers::header("authorization", "Bearer spa-tok-1"))
-                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
-                    "cancelled": false,
-                    "detail": "No run is in flight"
-                })))
-                .expect(1)
-                .mount(&server)
-                .await;
-            server
-        });
+                wiremock::Mock::given(wiremock::matchers::method("POST"))
+                    .and(wiremock::matchers::path("/api/cron/jobs/j1/cancel"))
+                    .and(wiremock::matchers::header(
+                        "authorization",
+                        "Bearer spa-tok-1",
+                    ))
+                    .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(
+                        serde_json::json!({
+                            "cancelled": false,
+                            "detail": "No run is in flight"
+                        }),
+                    ))
+                    .expect(1)
+                    .mount(&server)
+                    .await;
+                server
+            });
 
         let (ws_config, credential) = dead_ws_seam();
         let root = seed_mock_profile("cancel", "stored-fallback", &server.uri());
