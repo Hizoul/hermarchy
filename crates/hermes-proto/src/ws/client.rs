@@ -71,6 +71,12 @@ struct Inner {
     /// `declines_not_shown`, and NOT re-broadcast.
     capability_ids: Mutex<HashSet<RpcId>>,
     declines_not_shown: AtomicBool,
+    /// `canonical_clarify_batch` from the capability reply (mobile
+    /// `rpcChannel.canonicalClarifyBatch`): gates `clarify.lock` batches.
+    canonical_clarify_batch: AtomicBool,
+    /// `session_authority` from `gateway.ready` (mobile
+    /// `rpcChannel.sessionAuthority`): gates `prompt.submit.clarify_batch`.
+    session_authority: AtomicBool,
     gate: Mutex<DedupeGate>,
     queue: Mutex<VecDeque<QueuedFrame>>,
     profile: Mutex<Option<String>>,
@@ -347,6 +353,18 @@ impl WsClient {
         self.0.declines_not_shown.load(Ordering::SeqCst)
     }
 
+    /// True once this connection's capability reply advertised
+    /// `canonical_clarify_batch` (mobile `rpcChannel.canonicalClarifyBatch`).
+    pub fn canonical_clarify_batch(&self) -> bool {
+        self.0.canonical_clarify_batch.load(Ordering::SeqCst)
+    }
+
+    /// True once `gateway.ready` reported `session_authority` (mobile
+    /// `rpcChannel.sessionAuthority`).
+    pub fn session_authority(&self) -> bool {
+        self.0.session_authority.load(Ordering::SeqCst)
+    }
+
     /// Per-session event watermarks (observability; the live dedupe gate).
     pub fn seq_watermarks(&self) -> HashMap<String, i64> {
         self.0
@@ -374,6 +392,8 @@ fn build_inner(
         pending: Arc::new(PendingMap::default()),
         capability_ids: Mutex::new(HashSet::new()),
         declines_not_shown: AtomicBool::new(false),
+        canonical_clarify_batch: AtomicBool::new(false),
+        session_authority: AtomicBool::new(false),
         gate: Mutex::new(DedupeGate::default()),
         queue: Mutex::new(VecDeque::new()),
         profile: Mutex::new(None),
@@ -518,6 +538,8 @@ async fn on_disconnect(
         .unwrap_or_else(|e| e.into_inner())
         .clear();
     inner.declines_not_shown.store(false, Ordering::SeqCst);
+    inner.canonical_clarify_batch.store(false, Ordering::SeqCst);
+    inner.session_authority.store(false, Ordering::SeqCst);
     if clear_pending_messages {
         inner
             .queue
@@ -905,6 +927,12 @@ fn dispatch_response(inner: &Arc<Inner>, incoming: Incoming) {
                 if result.get("declines_not_shown") == Some(&Value::Bool(true)) {
                     inner.declines_not_shown.store(true, Ordering::SeqCst);
                 }
+                // Mobile `consumeCapabilityResponse`: the flag is replaced by
+                // each capability reply, not OR-ed.
+                inner.canonical_clarify_batch.store(
+                    result.get("canonical_clarify_batch") == Some(&Value::Bool(true)),
+                    Ordering::SeqCst,
+                );
                 return; // consumed, never broadcast
             }
             emit(
@@ -983,6 +1011,12 @@ fn dispatch_event(inner: &Arc<Inner>, incoming: Incoming, raw: &str) {
         }
     }
     if envelope.event_type.as_deref() == Some(GATEWAY_READY_EVENT) {
+        let authority = envelope
+            .payload
+            .as_ref()
+            .and_then(|payload| payload.get("session_authority"))
+            == Some(&Value::Bool(true));
+        inner.session_authority.store(authority, Ordering::SeqCst);
         let epoch = envelope
             .payload
             .as_ref()
@@ -1543,7 +1577,11 @@ mod tests {
                         "method": "event",
                         "params": {
                             "type": "gateway.ready",
-                            "payload": {"replay_epoch": "e1", "change_events": true},
+                            "payload": {
+                                "replay_epoch": "e1",
+                                "change_events": true,
+                                "session_authority": true,
+                            },
                         },
                     })
                     .to_string()
@@ -1559,9 +1597,12 @@ mod tests {
             tx.send(id.clone()).unwrap();
             stream
                 .send(WsMessage::Text(
-                    json!({"jsonrpc":"2.0","id": id, "result": {"declines_not_shown": true}})
-                        .to_string()
-                        .into(),
+                    json!({"jsonrpc":"2.0","id": id, "result": {
+                        "declines_not_shown": true,
+                        "canonical_clarify_batch": true,
+                    }})
+                    .to_string()
+                    .into(),
                 ))
                 .await
                 .unwrap();
@@ -1572,9 +1613,17 @@ mod tests {
         client.connect();
         wait_status(&client, ConnectionStatus::Connected).await;
 
-        // The capability reply is folded into the flag and NOT broadcast.
+        // The capability reply is folded into the flags and NOT broadcast.
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert!(client.declines_not_shown());
+        assert!(
+            client.canonical_clarify_batch(),
+            "clarify.lock batches are gated on this"
+        );
+        assert!(
+            client.session_authority(),
+            "prompt.submit.clarify_batch is gated on this"
+        );
         assert!(
             rx.try_recv().is_ok(),
             "server observed the capabilities frame"

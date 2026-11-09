@@ -108,6 +108,11 @@ pub struct PromptSubmitParams {
     /// does `queued.takeIf { it }` — an explicit `false` never hits the wire).
     #[serde(skip_serializing_if = "queue_hidden")]
     pub queued: Option<bool>,
+    /// Canonical batch clarify flag (mobile `PromptSubmitParams.clarifyBatch`):
+    /// serialized ONLY when true, and only on a session-authority gateway that
+    /// advertised `canonical_clarify_batch` (mobile `WsTransport.sendMessage`).
+    #[serde(default, skip_serializing_if = "clarify_batch_hidden")]
+    pub clarify_batch: Option<bool>,
 }
 
 /// skip predicate for `prompt.submit.queued` (mobile parity above).
@@ -115,18 +120,74 @@ fn queue_hidden(queued: &Option<bool>) -> bool {
     !matches!(queued, Some(true))
 }
 
+/// skip predicate for `prompt.submit.clarify_batch` (`true.takeIf { ... }`).
+fn clarify_batch_hidden(clarify_batch: &Option<bool>) -> bool {
+    !matches!(clarify_batch, Some(true))
+}
+
+/// `prompt.submit` is client-owned, like mobile's `GatewayContractTest`
+/// treats it: the static contract's `PromptSubmitParams` (additionalProperties
+/// false) does not list `clarify_batch`. The flag is sent only on a
+/// session-authority gateway that advertised `canonical_clarify_batch`, and
+/// that gateway accepts it (checked against real frames in mobile). So
+/// `clarify_batch` stays out of the static key table and of
+/// `all_fields_set`, and the drift test does not see it.
 impl ContractParams for PromptSubmitParams {
     fn all_fields_set() -> Self {
         Self {
             session_id: String::new(),
             text: String::new(),
             queued: Some(true),
+            clarify_batch: None,
         }
     }
 
     fn keys() -> &'static [(&'static str, bool)] {
         &[("session_id", true), ("text", false), ("queued", false)]
     }
+}
+
+/// `clarify.lock` params (mobile `ClarifyLockParams`): lock one answer of a
+/// batch clarify request. `answer` is sent as typed; the gateway keeps the
+/// batch editable until every question is locked.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClarifyLockParams {
+    pub request_id: String,
+    pub question_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+impl ContractParams for ClarifyLockParams {
+    fn all_fields_set() -> Self {
+        Self {
+            request_id: String::new(),
+            question_id: String::new(),
+            answer: Some(String::new()),
+            profile: Some(String::new()),
+        }
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[
+            ("request_id", true),
+            ("question_id", true),
+            ("answer", false),
+            ("profile", false),
+        ]
+    }
+}
+
+/// `clarify.lock` result (mobile `ClarifyLockResult`): `ok` accepted (with
+/// the questions still `remaining` when the batch is not settled yet),
+/// `expired` when the request ended on the gateway.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ClarifyLockResult {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<Vec<String>>,
 }
 
 /// `session.interrupt` params (mobile `SessionControl.kt`).
@@ -1725,12 +1786,14 @@ mod tests {
             session_id: "s".into(),
             text: "hi".into(),
             queued: None,
+            clarify_batch: None,
         };
         assert_eq!(wire(&p), json!({"session_id": "s", "text": "hi"}));
         let blank_serializes = PromptSubmitParams {
             session_id: "s".into(),
             text: String::new(),
             queued: None,
+            clarify_batch: None,
         };
         assert_eq!(
             wire(&blank_serializes),
@@ -1740,6 +1803,7 @@ mod tests {
             session_id: "s".into(),
             text: "x".into(),
             queued: Some(true),
+            clarify_batch: None,
         };
         assert_eq!(
             wire(&queued_flag_only_when_true),
@@ -1750,6 +1814,7 @@ mod tests {
             session_id: "s".into(),
             text: "x".into(),
             queued: Some(false),
+            clarify_batch: None,
         };
         assert_eq!(
             wire(&no_false_when_false),
@@ -2199,5 +2264,53 @@ mod tests {
             PluginsManageResult::default()
         );
         assert!(serde_json::to_value(PluginsManageParams::all_fields_set()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod clarify_lock_wire_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn clarify_lock_params_omit_unset_answer_and_profile() {
+        let lock = ClarifyLockParams {
+            request_id: "srv-1".into(),
+            question_id: "q1".into(),
+            answer: None,
+            profile: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&lock).unwrap(),
+            json!({"request_id": "srv-1", "question_id": "q1"})
+        );
+        let result: ClarifyLockResult =
+            serde_json::from_value(json!({"status": "ok", "remaining": ["q2"]})).unwrap();
+        assert_eq!(result.status, "ok");
+        assert_eq!(result.remaining, Some(vec!["q2".to_owned()]));
+    }
+
+    #[test]
+    fn prompt_submit_clarify_batch_is_sent_only_when_true() {
+        let plain = PromptSubmitParams {
+            session_id: "s".into(),
+            text: "hi".into(),
+            queued: None,
+            clarify_batch: None,
+        };
+        assert!(
+            serde_json::to_value(&plain)
+                .unwrap()
+                .get("clarify_batch")
+                .is_none()
+        );
+        let flagged = PromptSubmitParams {
+            clarify_batch: Some(true),
+            ..plain
+        };
+        assert_eq!(
+            serde_json::to_value(&flagged).unwrap()["clarify_batch"],
+            json!(true)
+        );
     }
 }

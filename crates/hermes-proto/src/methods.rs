@@ -154,7 +154,7 @@ use crate::rest::ModelOptionsResponse;
 
 use crate::params::{
     ApprovalPendingParams, ApprovalPendingResult, ApprovalReceivedParams, ApprovalReceivedResult,
-    ApprovalRespondParams, ApprovalRespondResult,
+    ApprovalRespondParams, ApprovalRespondResult, ClarifyLockParams, ClarifyLockResult,
 };
 use crate::params::{
     ClientCapabilitiesParams, ConfigGetParams, ConfigSetParams, CronManageParams, CronManageResult,
@@ -254,6 +254,7 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &APPROVAL_PENDING,
         &APPROVAL_RECEIVED,
         &APPROVAL_RESPOND,
+        &CLARIFY_LOCK,
     ]
 }
 
@@ -306,6 +307,8 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ApprovalReceivedParams::all_fields_set()).ok()?)
     } else if method == APPROVAL_RESPOND.name {
         Some(serde_json::to_value(ApprovalRespondParams::all_fields_set()).ok()?)
+    } else if method == CLARIFY_LOCK.name {
+        Some(serde_json::to_value(ClarifyLockParams::all_fields_set()).ok()?)
     } else {
         None
     }
@@ -370,6 +373,11 @@ pub const APPROVAL_RECEIVED: RpcMethod<ApprovalReceivedParams, ApprovalReceivedR
 /// (mobile `RpcMethods.APPROVAL_RESPOND`).
 pub const APPROVAL_RESPOND: RpcMethod<ApprovalRespondParams, ApprovalRespondResult> =
     RpcMethod::new("approval.respond");
+
+/// Lock one answer of a batch clarify request (mobile `RpcMethods.CLARIFY_LOCK`).
+/// Used only when the gateway advertised `canonical_clarify_batch`.
+pub const CLARIFY_LOCK: RpcMethod<ClarifyLockParams, ClarifyLockResult> =
+    RpcMethod::new("clarify.lock");
 
 /// Send-only marker for methods whose result is parsed by dedicated parsing
 /// code rather than a typed result struct (mobile: `JsonElement` passthrough).
