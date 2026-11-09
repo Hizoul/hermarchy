@@ -5618,3 +5618,12 @@ Traced against `../mobile` origin/main (dev lags it; release line is origin/main
 - Closing: `clarify.settled` (`prompt_id`, EventParser `clarify.settled` → `ClarifyExpire(settled = true)`) closes the request for good; `clarify.expire` and `request.cancel` do too. The desktop keeps a bounded closed-id set (`EngineState::closed_prompts`, 256) and drops any clarify whose server request id or request id is in it, so a replay never re-shows a card (mobile `settledClarifyIds`, #1779). A settled answer also closes the ids it answered (`ChatEngine::close_and_remove_prompt`).
 - Fixture: the offscreen fixture models the canonical gateway (batch = `clarify.lock` wire lines); `EngineConfig { legacy_clarify: true }` restores the pre-canonical shapes for legacy coverage.
 - Open: no live gateway was reachable from this sandbox, so the `t_a42750d4` check (single `{answer}` and the batch `clarify.lock` shape against a real v3.0.1 gateway) is NOT answered by live evidence here. The shapes above match the shipped mobile code and the contract snapshot.
+
+## Live subagent / background roster (mobile v3.0.1, card t_2ad6aca9, 2026-11-09)
+
+- Source: mobile `data/ws/SubagentRosterDecoder.kt` (decoder), `SessionLiveStatusSource.fetchLiveWorkRoster` (-32601 = unsupported), and the ChatViewModel call sites.
+- RPC: `subagent.roster` with `{}`; the result is `{sessions: [{session_id, subagents, background}]}`. `session_id` is the STORED id.
+- Desktop port: `crates/hermes-app/src/live_work.rs` (pure decoder, classifier, badge copy). Counts are integers. Missing, non-numeric or negative counts read as 0, and a float such as `2.0` also reads as 0. Rows without live work are dropped. A reply with no `sessions` array is "unknown", so the last good badges are kept.
+- Engine (`sessions.rs`): polled with the 30 s active-status backstop and on every list refresh. A valid reply replaces the whole map, so a conversation that empties clears its badge. A -32601 reply stops the polls until the next connect. Disconnect and auth-stale clear the map.
+- UI: session rows show a subagent pill and a background pill (`SessionsScreen.qml`, `rowSubagents` / `rowBackground`). Empty strings hide a pill.
+- Not done: no chat-header badge. The session row is the surface.
