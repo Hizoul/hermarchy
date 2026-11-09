@@ -167,6 +167,7 @@ use crate::params::{
     SessionListResult, SessionResumeParams, SessionResumeResult, SessionStatusResult,
     SessionUsageParams, SessionUsageResult,
 };
+use crate::params::{McpServersStatusParams, McpServersStatusResult};
 
 /// Start a fresh session (mobile `ChatViewModel.startSession`).
 pub const SESSION_CREATE: RpcMethod<SessionCreateParams, SessionCreateResult> =
@@ -249,6 +250,7 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &CRON_MANAGE,
         &MODEL_OPTIONS,
         &PLUGINS_MANAGE,
+        &MCP_SERVERS_STATUS,
         &INSIGHTS_GET,
         &SESSION_USAGE,
         &APPROVAL_PENDING,
@@ -296,6 +298,8 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ModelOptionsParams::all_fields_set()).ok()?)
     } else if method == PLUGINS_MANAGE.name {
         Some(serde_json::to_value(PluginsManageParams::all_fields_set()).ok()?)
+    } else if method == MCP_SERVERS_STATUS.name {
+        Some(serde_json::to_value(McpServersStatusParams::all_fields_set()).ok()?)
     } else if method == INSIGHTS_GET.name {
         Some(serde_json::to_value(InsightsGetParams::all_fields_set()).ok()?)
     } else if method == SESSION_USAGE.name {
@@ -340,6 +344,12 @@ pub const MODEL_OPTIONS: RpcMethod<ModelOptionsParams, ModelOptionsResponse> =
 /// profile (allowlist member, T3 rule) — the typed params carry NO profile.
 pub const PLUGINS_MANAGE: RpcMethod<PluginsManageParams, PluginsManageResult> =
     RpcMethod::new("plugins.manage");
+
+/// Cached runtime state per configured MCP server (fixture
+/// `mcp.servers.status`; mobile #419 `McpRuntimeStatusDecoder`). Never
+/// connects, probes, or starts auth. Profile-scoped: the WS layer injects it.
+pub const MCP_SERVERS_STATUS: RpcMethod<McpServersStatusParams, McpServersStatusResult> =
+    RpcMethod::new("mcp.servers.status");
 
 // ── Analytics + token usage (E4.1) ───────────────────────────────────────────
 
