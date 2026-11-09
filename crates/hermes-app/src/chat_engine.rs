@@ -45,8 +45,8 @@ use hermes_proto::params::{
 };
 use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
-    CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, WsAuthParam,
-    WsClient, WsConfig, WsIncoming,
+    CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, RpcCallError,
+    WsAuthParam, WsClient, WsConfig, WsIncoming,
 };
 use hermes_store::{
     ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, Provenance, SessionRecord,
@@ -724,6 +724,7 @@ impl EngineTask {
             status_label: self.state.status_label.clone(),
             error: self.state.error.clone(),
             error_auth_stale: self.state.error_auth_stale,
+            error_offers_new_chat: self.state.error == NOT_OWNED_ERROR_TEXT,
             sessions: self.sessions.clone(),
             processes: self.processes.clone(),
             proc_running_count: core::running_process_count(&self.processes),
@@ -1080,9 +1081,8 @@ impl EngineTask {
                 }
             }
             for (row_id, text) in std::mem::take(&mut self.parked) {
-                if !self.submit_prompt(&text, row_id.clone()).await {
-                    self.remove_live_row(&row_id).await;
-                }
+                let outcome = self.submit_prompt(&text, row_id.clone()).await;
+                self.settle_submit(&row_id, outcome).await;
             }
             return;
         }
@@ -1095,9 +1095,8 @@ impl EngineTask {
                 return;
             }
         }
-        if !self.submit_prompt(&text, row_id.clone()).await {
-            self.remove_live_row(&row_id).await;
-        }
+        let outcome = self.submit_prompt(&text, row_id.clone()).await;
+        self.settle_submit(&row_id, outcome).await;
     }
 
     /// `session.create {source:"desktop"}` with the 10 s guard.
@@ -1203,12 +1202,13 @@ impl EngineTask {
         self.mark_dirty();
     }
 
-    /// prompt.submit (30 s): ok → user-row binding; failure → error + the
-    /// caller removes the unconfirmed row.
-    async fn submit_prompt(&mut self, text: &str, row_id: String) -> bool {
+    /// prompt.submit (30 s): ok → user-row binding; failure → classified by
+    /// [`classify_submit_error`] and settled by the caller via
+    /// [`ChatEngine::settle_submit`].
+    async fn submit_prompt(&mut self, text: &str, row_id: String) -> SubmitOutcome {
         let Some(runtime) = self.active_runtime() else {
             self.fail_error("No active session is bound.");
-            return false;
+            return SubmitOutcome::Failed;
         };
         self.sending = true;
         self.mark_dirty();
@@ -1230,17 +1230,55 @@ impl EngineTask {
                     if let Some(row_key) = submitted.user_row_id {
                         self.bind_user_row(row_id, row_key).await;
                     }
-                    true
+                    SubmitOutcome::Accepted
                 }
                 Err(e) => {
                     self.fail_error(format!("prompt.submit decode failed: {e}"));
-                    false
+                    SubmitOutcome::Failed
                 }
             },
             Err(e) => {
-                self.fail_error(format!("prompt submit failed: {e}"));
-                false
+                let outcome = classify_submit_error(&e);
+                self.fail_error(submit_error_text(outcome, &e));
+                outcome
             }
+        }
+    }
+
+    /// Apply a failed dispatch to its unconfirmed user row (mobile
+    /// `markPendingSend` + `removeUnconfirmedBubble`, minimal form):
+    /// - `Failed`: the row is removed, as before.
+    /// - `Refused`: not sent. The row stays marked `rejected` for this view
+    ///   (its text stays copyable); the unconfirmed store row is dropped.
+    /// - `Uncertain`: may already be queued. The row stays marked `uncertain`
+    ///   and the store row is kept.
+    async fn settle_submit(&mut self, row_id: &str, outcome: SubmitOutcome) {
+        match outcome {
+            SubmitOutcome::Accepted | SubmitOutcome::Uncertain => {
+                if outcome == SubmitOutcome::Uncertain {
+                    self.set_row_status(row_id, core::STATUS_UNCERTAIN);
+                }
+            }
+            SubmitOutcome::Failed => self.remove_live_row(row_id).await,
+            SubmitOutcome::Refused => {
+                self.set_row_status(row_id, core::STATUS_REJECTED);
+                self.drop_unconfirmed_store_row(row_id).await;
+            }
+        }
+    }
+
+    fn set_row_status(&mut self, id: &str, status: &'static str) {
+        if let Some(row) = self.state.rows.iter_mut().find(|r| r.id == id) {
+            row.status = status;
+        }
+        self.mark_dirty();
+    }
+
+    async fn drop_unconfirmed_store_row(&self, id: &str) {
+        if let Some(store) = self.store.clone() {
+            let oid = id.to_owned();
+            let _ =
+                tokio::task::spawn_blocking(move || store.delete_unconfirmed_message(oid)).await;
         }
     }
 
@@ -2771,6 +2809,62 @@ impl EngineTask {
     }
 }
 
+/// Error-surface text for the another-window refusal. The snapshot keys the
+/// "New conversation" action on this exact text.
+const NOT_OWNED_ERROR_TEXT: &str = "This chat is open in another window, so this message was not sent. \
+     Start a new conversation to continue; the text stays in the transcript to copy.";
+const OWNER_UNCONFIRMED_ERROR_TEXT: &str = "Delivery not confirmed: the chat owner did not answer in time, \
+     so this message may already be queued. Check the transcript before sending it again.";
+
+/// Gateway refusal codes (mobile `ChatViewModel`: 4000..=4999 are refusals).
+const REFUSAL_CODE_MIN: i64 = 4000;
+const REFUSAL_CODE_MAX: i64 = 4999;
+/// Refusal reasons in `error.data.reason` (mobile `ChatSendStore.kt`).
+const REASON_SESSION_NOT_OWNED: &str = "SESSION_NOT_OWNED";
+const REASON_OWNER_UNCONFIRMED: &str = "SESSION_OWNER_UNCONFIRMED";
+
+/// Outcome of one `prompt.submit` attempt, settled onto its user row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SubmitOutcome {
+    Accepted,
+    /// Not delivered; the row is removed (the pre-existing behaviour).
+    Failed,
+    /// Refused because another window owns the chat: not sent.
+    Refused,
+    /// The owner did not confirm: may already be queued.
+    Uncertain,
+}
+
+/// The string `error.data.reason` of a gateway refusal (code 4000..=4999).
+/// Only a string-valued reason is part of the contract (mobile
+/// `refusalReasonOf`).
+fn refusal_reason(err: &RpcCallError) -> Option<&str> {
+    match err {
+        RpcCallError::Rpc(e) if (REFUSAL_CODE_MIN..=REFUSAL_CODE_MAX).contains(&e.code) => {
+            e.data.as_ref()?.get("reason")?.as_str()
+        }
+        _ => None,
+    }
+}
+
+/// Map a failed `prompt.submit` to its outcome. Timeouts, transport errors
+/// and other refusals keep the old remove-row behaviour.
+fn classify_submit_error(err: &RpcCallError) -> SubmitOutcome {
+    match refusal_reason(err) {
+        Some(REASON_SESSION_NOT_OWNED) => SubmitOutcome::Refused,
+        Some(REASON_OWNER_UNCONFIRMED) => SubmitOutcome::Uncertain,
+        _ => SubmitOutcome::Failed,
+    }
+}
+
+fn submit_error_text(outcome: SubmitOutcome, err: &RpcCallError) -> String {
+    match outcome {
+        SubmitOutcome::Refused => NOT_OWNED_ERROR_TEXT.to_owned(),
+        SubmitOutcome::Uncertain => OWNER_UNCONFIRMED_ERROR_TEXT.to_owned(),
+        SubmitOutcome::Accepted | SubmitOutcome::Failed => format!("prompt submit failed: {err}"),
+    }
+}
+
 /// The canned process registry (fixture mode): two running rows (one
 /// `session_scoped` — the possibly-forgotten cue) + one pre-exited row.
 /// Deterministic: the smoke + engine tests assert the exact derived shapes.
@@ -2936,6 +3030,61 @@ mod tests {
     use super::*;
 
     use hermes_store::Role;
+
+    fn rpc_failure(code: i64, data: Option<Value>) -> RpcCallError {
+        RpcCallError::Rpc(hermes_proto::jsonrpc2::RpcError {
+            code,
+            message: "refused".into(),
+            data,
+        })
+    }
+
+    /// Refusal classification follows mobile: a 4000..=4999 code with a
+    /// string `reason` decides; everything else keeps the old failure path.
+    #[test]
+    fn submit_errors_classify_by_refusal_reason() {
+        let not_owned = rpc_failure(4009, Some(json!({"reason": "SESSION_NOT_OWNED"})));
+        assert_eq!(classify_submit_error(&not_owned), SubmitOutcome::Refused);
+
+        let unconfirmed = rpc_failure(4010, Some(json!({"reason": "SESSION_OWNER_UNCONFIRMED"})));
+        assert_eq!(
+            classify_submit_error(&unconfirmed),
+            SubmitOutcome::Uncertain
+        );
+
+        // Same reason outside the refusal code range is not a refusal.
+        let wrong_code = rpc_failure(500, Some(json!({"reason": "SESSION_NOT_OWNED"})));
+        assert_eq!(classify_submit_error(&wrong_code), SubmitOutcome::Failed);
+
+        // A non-string reason is not part of the contract.
+        let object_reason = rpc_failure(4009, Some(json!({"reason": {"x": 1}})));
+        assert_eq!(classify_submit_error(&object_reason), SubmitOutcome::Failed);
+
+        let unknown_reason = rpc_failure(4009, Some(json!({"reason": "SOMETHING_ELSE"})));
+        assert_eq!(
+            classify_submit_error(&unknown_reason),
+            SubmitOutcome::Failed
+        );
+
+        // Client-side timeout (synthetic code -1) and transport loss.
+        let timeout = rpc_failure(-1, None);
+        assert_eq!(classify_submit_error(&timeout), SubmitOutcome::Failed);
+        let lost = RpcCallError::Disconnected("socket closed".into());
+        assert_eq!(classify_submit_error(&lost), SubmitOutcome::Failed);
+    }
+
+    #[test]
+    fn submit_error_text_names_the_refusal() {
+        let not_owned = rpc_failure(4009, Some(json!({"reason": "SESSION_NOT_OWNED"})));
+        assert_eq!(
+            submit_error_text(SubmitOutcome::Refused, &not_owned),
+            NOT_OWNED_ERROR_TEXT
+        );
+        let unconfirmed = rpc_failure(4010, Some(json!({"reason": "SESSION_OWNER_UNCONFIRMED"})));
+        let text = submit_error_text(SubmitOutcome::Uncertain, &unconfirmed);
+        assert!(text.starts_with("Delivery not confirmed"), "{text}");
+        assert!(text.contains("may already be queued"), "{text}");
+    }
 
     /// The handle builds hermetically (no config dirs touched, no work
     /// spawned) and the pump finds no snapshot before any op.
