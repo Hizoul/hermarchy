@@ -2971,6 +2971,19 @@ mod tests {
         assert_eq!(cron_to_human_readable("0 0 * * *"), "Every day at midnight");
     }
 
+    /// #1750 / mobile 219294e9: step intervals only read as "Every N" when
+    /// the step divides the period (60 minutes, 24 hours). Others keep the
+    /// schedule as written instead of a misleading "Every N" label.
+    #[test]
+    fn formatter_step_intervals_only_when_uniform() {
+        assert_eq!(cron_to_human_readable("*/20 * * * *"), "Every 20 minutes");
+        assert_eq!(cron_to_human_readable("0 */6 * * *"), "Every 6 hours");
+        assert_ne!(cron_to_human_readable("*/7 * * * *"), "Every 7 minutes");
+        assert_ne!(cron_to_human_readable("0 */7 * * *"), "Every 7 hours");
+        assert_ne!(cron_to_human_readable("*/59 * * * *"), "Every 59 minutes");
+        assert_ne!(cron_to_human_readable("0 */5 * * *"), "Every 5 hours");
+    }
+
     #[test]
     fn formatter_day_of_month_and_month() {
         assert_eq!(cron_to_human_readable("0 9 1 7 *"), "On July 1st at 09:00");
@@ -3452,6 +3465,64 @@ mod tests {
             8_000,
         );
         assert_eq!(snap.rows.len(), 2, "the canned response stands in for all");
+        rt.block_on(server.verify());
+    }
+
+    /// Mobile `stopCronJob` over the wire: POST `cancel` on the exact path,
+    /// the server's `detail` surfaces as the notice, and the list re-reads.
+    #[test]
+    fn wire_cancel_posts_to_the_cancel_path_and_surfaces_the_detail() {
+        let rt = tokio::runtime::Runtime::new().expect("mock-setup runtime");
+        let server = rt.block_on(async {
+            let server = wiremock::MockServer::start().await;
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/"))
+                .respond_with(
+                    wiremock::ResponseTemplate::new(200)
+                        .set_body_string(r#"<script>__HERMES_SESSION_TOKEN__ = "spa-tok-1";</script>"#),
+                )
+                .expect(1)
+                .mount(&server)
+                .await;
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/api/cron/jobs"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"id": "j1", "name": "Nowcast", "schedule": "0 9 * * 1", "state": "scheduled"}
+                ])))
+                .expect(2)
+                .mount(&server)
+                .await;
+            wiremock::Mock::given(wiremock::matchers::method("POST"))
+                .and(wiremock::matchers::path("/api/cron/jobs/j1/cancel"))
+                .and(wiremock::matchers::header("authorization", "Bearer spa-tok-1"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "cancelled": false,
+                    "detail": "No run is in flight"
+                })))
+                .expect(1)
+                .mount(&server)
+                .await;
+            server
+        });
+
+        let (ws_config, credential) = dead_ws_seam();
+        let root = seed_mock_profile("cancel", "stored-fallback", &server.uri());
+        let engine = CronEngine::with_config(CronEngineConfig {
+            profiles_dir: Some(root),
+            ws_config,
+            credential,
+        });
+        let rx = engine.receiver();
+        engine.activate("");
+        let _ = wait_snapshot(&rx, |s| s.rows.len() == 1 && s.refresh_seq >= 1, 5_000);
+
+        engine.cancel("j1");
+        let snap = wait_snapshot(
+            &rx,
+            |s| s.refresh_seq >= 2 && s.action_notice == "No run is in flight",
+            8_000,
+        );
+        assert!(snap.action_error.is_empty());
         rt.block_on(server.verify());
     }
 

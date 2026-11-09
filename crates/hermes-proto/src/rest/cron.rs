@@ -622,6 +622,35 @@ mod tests {
     }
 
     #[test]
+    fn run_in_flight_follows_live_then_latest_execution() {
+        let job = |live: Value, latest: Value| -> CronJob {
+            serde_json::from_value(serde_json::json!({
+                "id": "j", "live_execution": live, "latest_execution": latest,
+            }))
+            .unwrap()
+        };
+        let running = serde_json::json!({"status": "running"});
+        let claimed = serde_json::json!({"status": "Claimed"});
+        let done = serde_json::json!({"status": "completed"});
+        assert!(job(running, Value::Null).is_run_in_flight());
+        assert!(job(Value::Null, claimed).is_run_in_flight());
+        assert!(!job(Value::Null, done.clone()).is_run_in_flight());
+        assert!(!job(Value::Null, Value::Null).is_run_in_flight());
+        // A live execution object counts even without a recognised status.
+        assert!(job(serde_json::json!({}), done).is_run_in_flight());
+    }
+
+    #[test]
+    fn cancel_result_decodes_the_not_running_report() {
+        let r: CronCancelResult = serde_json::from_value(serde_json::json!({
+            "cancelled": false, "detail": "No run is in flight", "job_id": "j"
+        }))
+        .unwrap();
+        assert!(!r.cancelled);
+        assert_eq!(r.detail.as_deref(), Some("No run is in flight"));
+    }
+
+    #[test]
     fn missing_required_cron_job_fields_reject() {
         assert!(serde_json::from_value::<CronJob>(serde_json::json!({"name": "n"})).is_err());
         assert!(serde_json::from_value::<CronJob>(serde_json::json!({"id": "j"})).is_err());
