@@ -3960,10 +3960,12 @@ mod tests {
     /// null; grace outside 0..=1440 or non-numeric blocks the save.
     #[test]
     fn missed_run_policy_maps_to_the_wire() {
-        let mut editor = CronEditorState::default();
-        editor.timezone = "Europe/Amsterdam".to_owned();
-        editor.grace_minutes = "15".to_owned();
-        editor.catch_up = "skip".to_owned();
+        let editor = CronEditorState {
+            timezone: "Europe/Amsterdam".to_owned(),
+            grace_minutes: "15".to_owned(),
+            catch_up: "skip".to_owned(),
+            ..CronEditorState::default()
+        };
         let map = editor_updates_map(&editor);
         assert_eq!(map.get("timezone"), Some(&json!("Europe/Amsterdam")));
         assert_eq!(map.get("grace_minutes"), Some(&json!(15)));
@@ -3987,18 +3989,24 @@ mod tests {
             Some(&serde_json::Value::Null)
         );
 
-        let mut run = CronEditorState::default();
-        run.catch_up = "run".to_owned();
+        let run = CronEditorState {
+            catch_up: "run".to_owned(),
+            ..CronEditorState::default()
+        };
         assert_eq!(editor_updates_map(&run).get("catch_up"), Some(&json!(true)));
 
         for bad in ["-1", "1441", "1.5", "soon"] {
-            let mut e = CronEditorState::default();
-            e.grace_minutes = bad.to_owned();
+            let e = CronEditorState {
+                grace_minutes: bad.to_owned(),
+                ..CronEditorState::default()
+            };
             assert!(e.validate_grace().is_some(), "{bad} must block the save");
         }
         for ok in ["0", "1440", " 30 "] {
-            let mut e = CronEditorState::default();
-            e.grace_minutes = ok.to_owned();
+            let e = CronEditorState {
+                grace_minutes: ok.to_owned(),
+                ..CronEditorState::default()
+            };
             assert!(e.validate_grace().is_none(), "{ok} must pass");
         }
     }
