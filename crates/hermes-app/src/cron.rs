@@ -3930,11 +3930,14 @@ mod tests {
         assert_eq!(map.get("base_url"), Some(&Value::Null));
         assert_eq!(map.get("script"), Some(&Value::Null));
         assert_eq!(map.get("workdir"), Some(&Value::Null));
+        assert_eq!(map.get("timezone"), Some(&Value::Null));
+        assert_eq!(map.get("grace_minutes"), Some(&Value::Null));
+        assert_eq!(map.get("catch_up"), Some(&Value::Null));
         assert_eq!(map.get("no_agent"), Some(&json!(false)));
         assert_eq!(map.get("context_from"), Some(&Value::Null));
         assert_eq!(map.get("monitor_script"), Some(&Value::Null));
         assert_eq!(map.get("monitor_url"), Some(&Value::Null));
-        assert_eq!(map.len(), 13, "mobile sends NO enabled/repeat key");
+        assert_eq!(map.len(), 16, "mobile sends NO enabled/repeat key");
 
         // A filled editor: name rides; continuity on → ["self"]; skills
         // parse per line (trim + skip empties); enabled stays absent.
@@ -3950,6 +3953,45 @@ mod tests {
         assert_eq!(map.get("skills"), Some(&json!(["one", "two"])));
         assert_eq!(map.get("context_from"), Some(&json!(["self"])));
         assert_eq!(map.get("monitor_script"), Some(&json!("watch.sh")));
+    }
+
+    /// Mobile v0.22.6 missed-run policy: timezone / grace / catch_up ride the
+    /// PUT map and the create body; a blank grace or "default" catch-up is
+    /// null; grace outside 0..=1440 or non-numeric blocks the save.
+    #[test]
+    fn missed_run_policy_maps_to_the_wire() {
+        let mut editor = CronEditorState::default();
+        editor.timezone = "Europe/Amsterdam".to_owned();
+        editor.grace_minutes = "15".to_owned();
+        editor.catch_up = "skip".to_owned();
+        let map = editor_updates_map(&editor);
+        assert_eq!(map.get("timezone"), Some(&json!("Europe/Amsterdam")));
+        assert_eq!(map.get("grace_minutes"), Some(&json!(15)));
+        assert_eq!(map.get("catch_up"), Some(&json!(false)));
+        let wire = serde_json::to_value(editor_create_request(&editor)).unwrap();
+        assert_eq!(wire["timezone"], json!("Europe/Amsterdam"));
+        assert_eq!(wire["grace_minutes"], json!(15));
+        assert_eq!(wire["catch_up"], json!(false));
+
+        let blank = CronEditorState::default();
+        assert_eq!(editor_updates_map(&blank).get("grace_minutes"), Some(&Value::Null));
+        assert_eq!(editor_updates_map(&blank).get("catch_up"), Some(&Value::Null));
+        assert_eq!(editor_updates_map(&blank).get("timezone"), Some(&Value::Null));
+
+        let mut run = CronEditorState::default();
+        run.catch_up = "run".to_owned();
+        assert_eq!(editor_updates_map(&run).get("catch_up"), Some(&json!(true)));
+
+        for bad in ["-1", "1441", "1.5", "soon"] {
+            let mut e = CronEditorState::default();
+            e.grace_minutes = bad.to_owned();
+            assert!(e.validate_grace().is_some(), "{bad} must block the save");
+        }
+        for ok in ["0", "1440", " 30 "] {
+            let mut e = CronEditorState::default();
+            e.grace_minutes = ok.to_owned();
+            assert!(e.validate_grace().is_none(), "{ok} must pass");
+        }
     }
 
     #[test]
@@ -4238,6 +4280,9 @@ mod tests {
                 "base_url": null,
                 "script": null,
                 "workdir": null,
+                "timezone": null,
+                "grace_minutes": null,
+                "catch_up": null,
                 "no_agent": false,
                 "context_from": ["self"],
                 "monitor_script": null,
@@ -4531,6 +4576,9 @@ mod tests {
                     "base_url": null,
                     "script": null,
                     "workdir": null,
+                    "timezone": null,
+                    "grace_minutes": null,
+                    "catch_up": null,
                     "no_agent": false,
                     "context_from": ["self"],
                     "monitor_script": null,
