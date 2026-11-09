@@ -71,6 +71,10 @@ pub struct RowView {
     /// Q5: the row's reasoning trace (agent rows; "" otherwise) for the
     /// collapsed "Thinking…" expander.
     pub reasoning: String,
+    /// Host image a tool result produced or looked at (mobile #459); "" when
+    /// the row carries none. Derived from the persisted payload, so live and
+    /// replayed rows agree.
+    pub image_path: String,
 }
 
 impl RowView {
@@ -94,6 +98,13 @@ impl RowView {
             _ => String::new(),
         };
         let (text, code_blocks) = render_row(message);
+        let image_path = match message.role {
+            Role::Tool => serde_json::from_str::<Value>(&message.content)
+                .ok()
+                .and_then(|payload| tool_image_path(&payload))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
         RowView {
             id: message.id.clone(),
             kind,
@@ -108,8 +119,43 @@ impl RowView {
             } else {
                 String::new()
             },
+            image_path,
         }
     }
+}
+
+/// Image extensions a tool result may point at (lowercase, no dot).
+const TOOL_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+
+/// The host image path of a `tool.complete` payload (mobile #459): the
+/// top-level `image_path` (envelope metadata next to `result`), falling back
+/// to `result.image_path`. Only absolute paths to image files qualify — a
+/// generic `path`/`url` (read_file, directory listings) never renders.
+pub fn tool_image_path(payload: &Value) -> Option<String> {
+    let candidate = payload
+        .get("image_path")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            payload
+                .get("result")
+                .and_then(|r| r.get("image_path"))
+                .and_then(Value::as_str)
+        })?
+        .trim();
+    let bytes = candidate.as_bytes();
+    let is_windows_abs = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'/' | b'\\');
+    if !(candidate.starts_with('/') || is_windows_abs) {
+        return None;
+    }
+    let ext = candidate
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())?;
+    TOOL_IMAGE_EXTS
+        .contains(&ext.as_str())
+        .then(|| candidate.to_owned())
 }
 
 fn row_status(message: &Message) -> &'static str {
@@ -786,6 +832,7 @@ impl EngineState {
         );
         message.provenance = Provenance::LocalPending;
         self.rows.push(RowView {
+            image_path: String::new(),
             id: id.clone(),
             kind: KIND_USER,
             text: escape_html(text),
@@ -816,6 +863,7 @@ impl EngineState {
         self.noticed_once.push(key.to_owned());
         let id = new_row_id();
         self.rows.push(RowView {
+            image_path: String::new(),
             id: id.clone(),
             kind: KIND_SYSTEM,
             text: escape_html(display),
@@ -915,6 +963,7 @@ impl EngineState {
                 }
             }
             None => self.rows.push(RowView {
+                image_path: String::new(),
                 id: stream.id.clone(),
                 kind: KIND_AGENT,
                 text: rendered.html,
@@ -1033,6 +1082,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 plain: String::new(),
             });
             state.rows.push(RowView {
+                image_path: String::new(),
                 id,
                 kind: KIND_AGENT,
                 text: String::new(),
@@ -1113,6 +1163,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 plain: String::new(),
             });
             state.rows.push(RowView {
+                image_path: String::new(),
                 id: fresh_id,
                 kind: KIND_AGENT,
                 text: String::new(),
@@ -1140,6 +1191,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             message.tool_status = Some(ToolStatus::Running);
             message.is_streaming = true;
             state.rows.push(RowView {
+                image_path: String::new(),
                 id: row_id,
                 kind: KIND_TOOL,
                 text: format!("{display} · {STATUS_RUNNING}"),
@@ -1168,6 +1220,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             state.rows[idx].status = STATUS_COMPLETED;
             state.rows[idx].text = format!("{display} · {STATUS_COMPLETED}");
             state.rows[idx].raw = serde_json::to_string_pretty(payload).unwrap_or_default();
+            state.rows[idx].image_path = tool_image_path(payload).unwrap_or_default();
             if let Some(tool_id) = tool_id {
                 state.rows[idx].key = tool_id.clone();
             }
@@ -1340,6 +1393,7 @@ fn reduce_complete(
                 }
             }
             None => state.rows.push(RowView {
+                image_path: String::new(),
                 id: row_id.clone(),
                 kind: KIND_AGENT,
                 text: rendered.html,
@@ -1678,6 +1732,72 @@ mod tests {
             "#842 strip renders once"
         );
         assert!(state.sealed_orphans.is_empty());
+    }
+
+    #[test]
+    fn tool_image_path_accepts_only_absolute_image_files() {
+        // Top-level image_path (envelope metadata) qualifies.
+        assert_eq!(
+            tool_image_path(&json!({"image_path": "/tmp/shot.PNG"})).as_deref(),
+            Some("/tmp/shot.PNG")
+        );
+        // Fallback: result.image_path.
+        assert_eq!(
+            tool_image_path(&json!({"result": {"image_path": "/a/b.jpeg"}})).as_deref(),
+            Some("/a/b.jpeg")
+        );
+        assert_eq!(
+            tool_image_path(&json!({"image_path": "C:\\x\\y.webp"})).as_deref(),
+            Some("C:\\x\\y.webp")
+        );
+        // Relative, non-image, or generic path/url fields never render.
+        assert_eq!(tool_image_path(&json!({"image_path": "shot.png"})), None);
+        assert_eq!(
+            tool_image_path(&json!({"image_path": "/a/notes.txt"})),
+            None
+        );
+        assert_eq!(tool_image_path(&json!({"path": "/a/b.png"})), None);
+        assert_eq!(tool_image_path(&json!({"url": "https://x/y.png"})), None);
+        assert_eq!(tool_image_path(&json!({"image_path": ""})), None);
+    }
+
+    #[test]
+    fn replayed_tool_rows_carry_the_stored_image_path() {
+        let content = json!({"name": "vision", "image_path": "/srv/out/chart.gif"}).to_string();
+        let message = Message::new("m1".into(), "s1".into(), Role::Tool, content, 0);
+        assert_eq!(
+            RowView::from_message(&message).image_path,
+            "/srv/out/chart.gif"
+        );
+        let plain = Message::new("m2".into(), "s1".into(), Role::Tool, "{}".into(), 0);
+        assert_eq!(RowView::from_message(&plain).image_path, "");
+    }
+
+    #[test]
+    fn live_tool_complete_sets_the_row_image_path() {
+        let mut state = EngineState::default();
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolStart {
+                name: Some("vision_analyze".into()),
+                tool_id: Some("call-9".into()),
+                payload: json!({}),
+            },
+        );
+        reducer_event(
+            &mut state,
+            GatewayEvent::ToolComplete {
+                name: Some("vision_analyze".into()),
+                tool_id: Some("call-9".into()),
+                payload: json!({"result": {"ok": true}, "image_path": "/tmp/cap.png"}),
+            },
+        );
+        let tool = state
+            .rows
+            .iter()
+            .find(|r| r.kind == KIND_TOOL)
+            .expect("the tool row");
+        assert_eq!(tool.image_path, "/tmp/cap.png");
     }
 
     #[test]

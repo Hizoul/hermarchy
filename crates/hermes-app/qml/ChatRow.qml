@@ -26,6 +26,8 @@ Item {
     readonly property string plainText: chat.rowTexts[index]
     readonly property string raw: chat.rowRaws[index]
     readonly property string reasoning: chat.rowReasonings[index]
+    // mobile #459: host image of a tool result ("" = none; tool rows only).
+    readonly property string imagePath: chat.rowImagePaths[index] || ""
     readonly property var codeBlocks: JSON.parse(chat.rowCodeBlocks[index] || "[]")
     readonly property string stamp: {
         var ms = parseInt(chat.rowTimes[index], 10)
@@ -345,6 +347,23 @@ Item {
                             toolRoot.toggle()
                     }
                 }
+            }
+            // Host image a tool result produced or looked at (mobile #459).
+            // file:// URL built per path segment so spaces and '#' survive.
+            Image {
+                id: toolImage
+                visible: row.imagePath.length > 0 && status !== Image.Error
+                x: Theme.spaceMd
+                width: toolRoot.width - Theme.spaceMd
+                height: status === Image.Ready && sourceSize.width > 0
+                    ? Math.min(width * sourceSize.height / sourceSize.width, width * toolImage.maxAspect)
+                    : 0
+                property real maxAspect: 0.75
+                asynchronous: true
+                fillMode: Image.PreserveAspectFit
+                source: row.imagePath.length > 0
+                    ? "file://" + row.imagePath.split("/").map(encodeURIComponent).join("/")
+                    : ""
             }
             TextEdit {
                 id: detailEdit
