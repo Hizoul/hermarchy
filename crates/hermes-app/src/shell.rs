@@ -624,6 +624,7 @@ impl ShellRust {
             | ActionId::ChatRecallNext
             | ActionId::ChatEscape
             | ActionId::ChatInterrupt
+            | ActionId::ChatQueue
             | ActionId::ChatToggleProcesses
             | ActionId::PromptChoice1
             | ActionId::PromptChoice2
@@ -1213,6 +1214,7 @@ mod tests {
                 "chat.recall_next",
                 "chat.escape",
                 "chat.interrupt",
+                "chat.queue",
                 "chat.toggle_processes",
                 "chat.switch_prev",
                 "chat.switch_next",
@@ -1295,6 +1297,7 @@ mod tests {
                 "chat.send",
                 "chat.escape",
                 "chat.interrupt",
+                "chat.queue",
                 "chat.switch_prev",
                 "app.refresh",
             ]
@@ -1343,12 +1346,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 39 rows on the chat screen (Q7 added 8, Q8 one, Q11 four)
-        for _ in 0..39 {
+        let mut shell = shell_open(); // 40 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one)
+        for _ in 0..40 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 38);
-        for _ in 0..39 {
+        assert_eq!(shell.palette_index, 39);
+        for _ in 0..40 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -1667,6 +1670,11 @@ mod tests {
             press(&mut shell, qt::key_ascii(b'P'), CTRL | SHIFT, "P").1,
             chat("chat.toggle_processes")
         );
+        assert_eq!(
+            press(&mut shell, qt::KEY_RETURN, ALT, "\r").1,
+            chat("chat.queue"),
+            "Alt+Enter queues behind a running turn"
+        );
     }
 
     #[test]
@@ -1687,6 +1695,7 @@ mod tests {
             "chat.recall_next",
             "chat.escape",
             "chat.interrupt",
+            "chat.queue",
             "chat.toggle_processes",
             "chat.switch_prev",
             "chat.switch_next",

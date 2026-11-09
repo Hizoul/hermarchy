@@ -116,6 +116,7 @@ Desktop notifications have no key; toggle them from the palette.
 | `chat.recall_next` | Recall next message, or clear back to empty | `Down` |
 | `chat.escape` | Interrupt running turn, or leave the composer | `Esc` |
 | `chat.interrupt` | Interrupt running turn | `Ctrl+.` |
+| `chat.queue` | Queue message (sent when the turn ends) | `Alt+Enter` |
 | `chat.page_up` | Transcript: page up | `PgUp` |
 | `chat.page_down` | Transcript: page down | `PgDn` |
 | `chat.scroll_top` | Transcript: first message | `Ctrl+Home` |

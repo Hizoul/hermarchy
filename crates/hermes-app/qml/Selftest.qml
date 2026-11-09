@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,shell.screen_next,shell.screen_prev,app.zoom_in,app.zoom_out,app.zoom_reset,app.toggle_rail,app.toggle_desktop_notifications,app.settings,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,app.new_chat,chat.open_switcher,chat.slash_next,chat.slash_prev,chat.slash_accept,chat.slash_close,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.toggle_processes,chat.switch_prev,chat.switch_next,app.refresh",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,shell.screen_next,shell.screen_prev,app.zoom_in,app.zoom_out,app.zoom_reset,app.toggle_rail,app.toggle_desktop_notifications,app.settings,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,app.new_chat,chat.open_switcher,chat.slash_next,chat.slash_prev,chat.slash_accept,chat.slash_close,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.queue,chat.toggle_processes,chat.switch_prev,chat.switch_next,app.refresh",
                 "registry order before filtering (Q7: 8 shell rows added)")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -133,12 +133,12 @@ Item {
         // ── selection clamps at both ends; no rows keeps the palette sane ──
         function() {
             shell.handleKey(driver.keyQuestion, 0, "?")
-            for (var i = 0; i < 39; i++)
+            for (var i = 0; i < 40; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 38,
-                          "Down clamps at the last of 39 chat rows (Q7 table + Q8 toggle + Q11 slash popup)",
+            driver.expect(shell.paletteIndex === 39,
+                          "Down clamps at the last of 40 chat rows (Q7 table + Q8 toggle + Q11 slash popup + queue)",
                           shell.paletteIndex)
-            for (var j = 0; j < 38; j++)
+            for (var j = 0; j < 39; j++)
                 shell.handleKey(driver.keyUp, 0, "")
             driver.expect(shell.paletteIndex === 0,
                           "Up clamps back at the first row",

@@ -142,8 +142,9 @@ Item {
                 anchors.right: parent.right
                 anchors.top: userBox.bottom
                 anchors.topMargin: Theme.spaceXs
-                text: row.stamp
-                visible: row.stamp.length > 0
+                // Card t_aaa23a8e: a queued send is pending until its turn ends.
+                text: row.rowStatus === "queued" ? qsTr("Queued · sent when the turn ends") : row.stamp
+                visible: text.length > 0
                 color: Theme.colorTextDim
                 font.pixelSize: Theme.fontSmall
             }
