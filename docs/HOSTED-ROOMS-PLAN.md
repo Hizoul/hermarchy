@@ -11,7 +11,7 @@ state and discard of unsent messages), 91ec20ab / a63a830d (attention line).
 | --- | --- |
 | Wire types + typed descriptors for `groups.capabilities`, `groups.context`, `groups.discard`, `groups.attachment.upload`, `groups.attachment.download` | done, `crates/hermes-proto/src/hosted_rooms.rs`, `methods.rs` |
 | Capability gate (`hosted_rooms::gate`) | done, pure function, unit-tested |
-| Runtime probe on connect, per-connection flag | **not built** (needs the owner decision in §5 first) |
+| Runtime probe, per-connection flag (`WsClient::probe_hosted_rooms`, `WsClient::hosted_rooms`) | done, `crates/hermes-proto/src/ws/client.rs`; on demand, not automatic on connect |
 | Any hosted-room UI (list, state, log, send, context panel) | **not built**; desktop has no rooms surface today |
 | `groups.list / state / log / send / stop / retry / approve` typed descriptors | **not built**; only their names are in `REQUIRED_METHODS` |
 
@@ -45,6 +45,13 @@ Failure rules:
   asked for rooms.
 - The flag is per connection and resets on disconnect, like
   `canonical_clarify_batch` (`ws/client.rs`). Each reply replaces it.
+- Implemented as `WsClient::probe_hosted_rooms()` (async, on the live
+  connection) and `WsClient::hosted_rooms()` (sync read, starts closed). The
+  probe is on demand: nothing calls it on connect yet, so no extra frame is
+  sent at handshake. Outcomes: a decoded reply is gated; `-32601` or an
+  undecodable reply closes the gate; a transport error or other RPC error keeps
+  the previous value; a probe that finishes after the connection generation
+  changed is not stored.
 
 UI rule: **a hosted-room surface is shown only when `supported == true`.** When
 the gateway does not advertise groups, no rooms entry appears anywhere. Today
@@ -72,6 +79,12 @@ Their `Debug` output is redacted to a byte count. Do not log them.
 
 ## 4. Decisions made in this slice
 
+Slice 2 (runtime probe, per-connection flag). Owner decisions from the card
+comment (2026-11-09 22:07): discard is local-forget only (no `groups.discard`
+call), attachments are deferred (no upload/download wiring), and no rooms UI is
+built here. Those are recorded in §5 below.
+
+
 - **Profile is explicit, not WS-injected.** Mobile's `PROFILE_SCOPED_METHODS`
   (`WsMethods.kt`) does not list `groups.*`, and mobile sends `profile` itself.
   The typed params keep an optional `profile` field, and the WS layer must not
@@ -82,7 +95,11 @@ Their `Debug` output is redacted to a byte count. Do not log them.
   the attachment pair match the fixture exactly, so a later decision (§5) does
   not need a re-pin. Nothing calls them yet.
 
-## 5. Open product questions (owner)
+## 5. Product questions (owner)
+
+**Answered 2026-11-09:** 1a (local discard only), 2a (attachments deferred),
+3c (transport and gate here, UI in a later card). The options below are kept
+for the record.
 
 Needed before any UI or any caller for §3's "none" rows. Each is a `needs_input`
 block on the card.

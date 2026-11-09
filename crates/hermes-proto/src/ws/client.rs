@@ -29,8 +29,9 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
+use crate::hosted_rooms::{self, GroupsCapabilitiesParams, HostedRoomsCapabilities};
 use crate::jsonrpc2::{EVENT_NOTIFICATION_METHOD, Incoming, Request, RpcId};
-use crate::methods::{CLIENT_CAPABILITIES, GATEWAY_PING};
+use crate::methods::{CLIENT_CAPABILITIES, GATEWAY_PING, GROUPS_CAPABILITIES};
 use crate::params::ClientCapabilitiesParams;
 use crate::ws::channel::{PendingMap, decorate_profile};
 use crate::ws::config::{ConnectionStatus, WsConfig};
@@ -50,6 +51,8 @@ pub type ClientStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub const EVENT_LISTENER_BUFFER: usize = 2048;
 
 const GATEWAY_READY_EVENT: &str = "gateway.ready";
+/// JSON-RPC "method not found": the gateway does not implement the method.
+const METHOD_NOT_FOUND: i64 = -32601;
 const INTERNAL_SHAPE: &str = "classification guaranteed this member exists";
 
 /// An outbound frame queued while disconnected; replayed in order on the
@@ -77,6 +80,10 @@ struct Inner {
     /// `session_authority` from `gateway.ready` (mobile
     /// `rpcChannel.sessionAuthority`): gates `prompt.submit.clarify_batch`.
     session_authority: AtomicBool,
+    /// Hosted-room gate from this connection's `groups.capabilities` probe
+    /// (mobile `HermesHostedRoomsSource.capabilities`). Starts closed, reset on
+    /// disconnect, replaced by each probe made on the live connection.
+    hosted_rooms: Mutex<HostedRoomsCapabilities>,
     gate: Mutex<DedupeGate>,
     queue: Mutex<VecDeque<QueuedFrame>>,
     profile: Mutex<Option<String>>,
@@ -365,6 +372,50 @@ impl WsClient {
         self.0.session_authority.load(Ordering::SeqCst)
     }
 
+    /// Hosted-room gate as last decided on this connection. Closed until a
+    /// [`probe_hosted_rooms`](Self::probe_hosted_rooms) succeeds; closed again
+    /// on disconnect. Every flag is `false` while the gate is closed.
+    pub fn hosted_rooms(&self) -> HostedRoomsCapabilities {
+        *self
+            .0
+            .hosted_rooms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Runtime probe: `groups.capabilities` on the live connection, decided by
+    /// [`hosted_rooms::gate`]. Returns the new gate and stores it.
+    ///
+    /// - A reply that decodes is gated as-is.
+    /// - JSON-RPC `-32601` (method not found) and a reply that does not decode
+    ///   both mean "no hosted rooms": the gate closes.
+    /// - Any other failure (timeout, disconnect, other RPC error) keeps the
+    ///   previous gate, so a transient error never opens or hides anything.
+    /// - A probe whose connection generation changed while in flight (the
+    ///   socket dropped or reconnected) is not stored.
+    pub async fn probe_hosted_rooms(&self) -> HostedRoomsCapabilities {
+        let generation = self.0.generation.load(Ordering::SeqCst);
+        let params = GroupsCapabilitiesParams {
+            profile: self.active_profile(),
+        };
+        let decided = match self.call_typed(&GROUPS_CAPABILITIES, params).await {
+            Ok(wire) => hosted_rooms::gate(&wire),
+            Err(RpcCallError::Rpc(error)) if error.code == METHOD_NOT_FOUND => {
+                HostedRoomsCapabilities::UNSUPPORTED
+            }
+            Err(RpcCallError::Codec(_)) => HostedRoomsCapabilities::UNSUPPORTED,
+            Err(_) => return self.hosted_rooms(),
+        };
+        if generation == self.0.generation.load(Ordering::SeqCst) {
+            *self
+                .0
+                .hosted_rooms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = decided;
+        }
+        decided
+    }
+
     /// Per-session event watermarks (observability; the live dedupe gate).
     pub fn seq_watermarks(&self) -> HashMap<String, i64> {
         self.0
@@ -394,6 +445,7 @@ fn build_inner(
         declines_not_shown: AtomicBool::new(false),
         canonical_clarify_batch: AtomicBool::new(false),
         session_authority: AtomicBool::new(false),
+        hosted_rooms: Mutex::new(HostedRoomsCapabilities::UNSUPPORTED),
         gate: Mutex::new(DedupeGate::default()),
         queue: Mutex::new(VecDeque::new()),
         profile: Mutex::new(None),
@@ -540,6 +592,8 @@ async fn on_disconnect(
     inner.declines_not_shown.store(false, Ordering::SeqCst);
     inner.canonical_clarify_batch.store(false, Ordering::SeqCst);
     inner.session_authority.store(false, Ordering::SeqCst);
+    *inner.hosted_rooms.lock().unwrap_or_else(|e| e.into_inner()) =
+        HostedRoomsCapabilities::UNSUPPORTED;
     if clear_pending_messages {
         inner
             .queue
@@ -1632,6 +1686,104 @@ mod tests {
         recv_no_event(&mut events).await;
 
         client.disconnect(true);
+        server.await.unwrap();
+    }
+
+    fn advertised_groups() -> Value {
+        json!({
+            "protocol_version": 2,
+            "driver": true,
+            "features": ["idempotent_send", "monotonic_log", "room_identity"],
+            "methods": [
+                "groups.capabilities", "groups.list", "groups.state", "groups.send",
+                "groups.log", "groups.stop", "groups.retry", "groups.approve",
+                "groups.context"
+            ],
+            "max_log_limit": 200
+        })
+    }
+
+    /// Gateway that answers each `groups.capabilities` probe with the next
+    /// reply in `replies` (a result or an error object). Returns once all
+    /// replies are sent.
+    async fn serve_probes(
+        listener: TcpListener,
+        replies: Vec<Result<Value, Value>>,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            let mut stream = accept_ws(&listener).await;
+            for reply in replies {
+                loop {
+                    let frame = next_text(&mut stream).await;
+                    let incoming = Incoming::parse(&frame).unwrap();
+                    if incoming.method.as_deref() != Some("groups.capabilities") {
+                        continue; // client.capabilities etc.
+                    }
+                    let id = incoming.id.unwrap();
+                    let body = match reply.clone() {
+                        Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
+                        Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
+                    };
+                    stream
+                        .send(WsMessage::Text(body.to_string().into()))
+                        .await
+                        .unwrap();
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+    }
+
+    #[tokio::test]
+    async fn hosted_rooms_probe_opens_the_gate_only_when_advertised() {
+        let (listener, base) = bind_gateway().await;
+        let server = serve_probes(
+            listener,
+            vec![
+                Ok(advertised_groups()),
+                Err(json!({"code": -32601, "message": "Method not found"})),
+            ],
+        )
+        .await;
+        let client = spawn_client(&base);
+        client.connect();
+        wait_status(&client, ConnectionStatus::Connected).await;
+
+        assert_eq!(client.hosted_rooms(), HostedRoomsCapabilities::UNSUPPORTED);
+
+        let open = client.probe_hosted_rooms().await;
+        assert!(open.supported && open.driver && open.context);
+        assert!(!open.discard, "discard is not advertised");
+        assert_eq!(open.max_log_limit, 200);
+        assert_eq!(client.hosted_rooms(), open);
+
+        // -32601 on a later probe closes the gate again.
+        let closed = client.probe_hosted_rooms().await;
+        assert_eq!(closed, HostedRoomsCapabilities::UNSUPPORTED);
+        assert_eq!(client.hosted_rooms(), HostedRoomsCapabilities::UNSUPPORTED);
+
+        client.disconnect(true);
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn hosted_rooms_gate_resets_on_disconnect_and_closed_gateway_stays_hidden() {
+        let (listener, base) = bind_gateway().await;
+        let server = serve_probes(listener, vec![Ok(advertised_groups())]).await;
+        let client = spawn_client(&base);
+        client.connect();
+        wait_status(&client, ConnectionStatus::Connected).await;
+        assert!(client.probe_hosted_rooms().await.supported);
+
+        client.disconnect(true);
+        wait_status(&client, ConnectionStatus::Disconnected).await;
+        assert_eq!(client.hosted_rooms(), HostedRoomsCapabilities::UNSUPPORTED);
+        // Disconnected probe is a transport error: the closed gate is kept.
+        assert_eq!(
+            client.probe_hosted_rooms().await,
+            HostedRoomsCapabilities::UNSUPPORTED
+        );
         server.await.unwrap();
     }
 
