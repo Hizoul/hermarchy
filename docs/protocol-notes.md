@@ -5564,7 +5564,9 @@ Scope check against `mobile` origin/main. Each upstream item is either recorded
 as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
 `session.active_list` snapshot, flat list, search filter, read-only rows.
 
-- **ecc05152 (#1642) status kinds — partial.** Mobile source:
+- **ecc05152 (#1642) status kinds — partial, rest N/A (owner decision 2026-11-09).**
+  Desktop ships Running / Needs input only. The approval, clarify, done and failed
+  chips are N/A on desktop for now. Mobile source:
   `app/src/main/java/com/m57/hermescontrol/data/model/SessionLiveStatus.kt`
   (WORKING, WAITING, WAITING_APPROVAL, WAITING_CLARIFY, DONE, FAILED) and
   `ui/sessions/SessionLiveStatusReducer.kt`. Desktop keeps Running / Needs input
@@ -5575,8 +5577,8 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
   second connection never receives (see the sessions-engine notes above). DONE
   and FAILED derive from the shared-DB fields listed under 7166fa75, which desktop
   does not read. Revisit with a REST or event-fed source.
-- **7166fa75 (#1732) shared unread and activity badges — deferred, not
-  implemented.** Mobile source: `data/session/SessionSharedStatus.kt`,
+- **7166fa75 (#1732) shared unread and activity badges — N/A (owner decision 2026-11-09).**
+  Not implemented: no REST list fetch and no read-marker PATCH on desktop. Mobile source: `data/session/SessionSharedStatus.kt`,
   `data/session/SessionReadMarker.kt`, `data/model/SessionListResponse.kt`
   (`last_activity_at`, `last_activity_description`, `last_read_at`, `unread`).
   Those fields exist only on the REST `GET api/sessions` row. The desktop
@@ -5598,11 +5600,11 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
   (`session.title`, `session.archive`, `session.set_hidden`) if an action surface
   is added later.
 - **306aaff8 (#1633) scoped Undo for pin/archive, 7249078e prune archived chats,
-  85fe38eb archive toggle placement — deferred, not implemented.** Mobile sources:
+  85fe38eb archive toggle placement — N/A (owner decision 2026-11-09).** Mobile sources:
   `ui/sessions/SessionHistoryUndo.kt`, `HistoryActionSnackbarHost.kt`,
-  `SessionsScreen.kt`, `ui/sessions/components/SessionActionMenu.kt`. These are
-  features of a history-action menu desktop does not have yet. Port them together
-  with the item above, as one card, once the owner picks the action scope.
+  `SessionsScreen.kt`, `ui/sessions/components/SessionActionMenu.kt`. Desktop has no
+  history-row pin or archive action, so there is nothing to undo, prune or relocate.
+  Revisit only if a history-action menu is added.
 
 
 ## Canonical clarify (mobile v3.0.1, card t_9c6e0013, 2026-11-09)
