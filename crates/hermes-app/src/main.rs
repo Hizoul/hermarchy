@@ -51,6 +51,7 @@ mod shortcuts;
 mod skills;
 mod skills_bridge;
 mod slash;
+mod stream_gate;
 mod switcher;
 mod theme;
 mod toolsets;

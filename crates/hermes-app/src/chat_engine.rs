@@ -67,6 +67,7 @@ use crate::chat_prompts::{
     clarify_prompt, clarify_prompt_from_request, clarify_record, toggle_choice,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
+use crate::stream_gate::{Admission, StreamSegmentGate, stamp_of, turn_id_of};
 
 /// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
 pub const CREATE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -578,6 +579,7 @@ fn engine_task(
         fixture_turn: None,
         fixture_drop: false,
         clarify_inflight: HashSet::new(),
+        stream_gate: StreamSegmentGate::default(),
     }
 }
 
@@ -632,6 +634,9 @@ struct EngineTask {
     clarify_inflight: HashSet<String>,
     /// Q11: the slash-command catalog shared with the chat bridge.
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
+    /// Stamped stream dedupe (mobile StreamSegmentGate, #382): drops the
+    /// re-sent chunks of a reconnect or replay. Reset on profile wiring.
+    stream_gate: StreamSegmentGate,
 }
 
 impl EngineTask {
@@ -952,6 +957,8 @@ impl EngineTask {
     ) {
         let generation = self.generation + 1;
         self.generation = generation;
+        // Scope change: the dedupe history belongs to the previous profile.
+        self.stream_gate.reset();
         let ws = WsClient::spawn_boxed(ws_config, credential);
         // First connect of the fresh generation: spawn_boxed starts
         // DISCONNECTED on purpose (mobile parity — the explicit connect() is
@@ -2422,8 +2429,61 @@ impl EngineTask {
         let Some(event) = parse_gateway_event(&envelope) else {
             return; // untraced type: recorded MVP subset (ignored)
         };
+        let Some(event) = self.admit_stream_event(&envelope, event) else {
+            return; // re-sent chunk, or a quarantined turn's delta
+        };
         let seq = envelope.seq;
         self.apply_gateway_event(seq, event).await;
+    }
+
+    /// Stream dedupe at the application boundary (mobile
+    /// `StreamSegmentGate` call site): a re-sent or stale stream frame is
+    /// dropped, a trimmed replay keeps only its unseen tail, and a gap
+    /// quarantines the turn and resyncs the transcript. Non-stream events
+    /// pass unchanged.
+    fn admit_stream_event(
+        &mut self,
+        envelope: &EventEnvelope,
+        event: GatewayEvent,
+    ) -> Option<GatewayEvent> {
+        let session = envelope
+            .session_id
+            .clone()
+            .unwrap_or_else(|| self.state.runtime_id.clone());
+        let payload = envelope.payload.as_ref();
+        match event {
+            GatewayEvent::MessageStart => {
+                let turn = turn_id_of(payload);
+                match self.stream_gate.start(&session, turn.as_deref()) {
+                    Admission::Accept(()) => Some(GatewayEvent::MessageStart),
+                    Admission::Drop | Admission::Gap { .. } => None,
+                }
+            }
+            GatewayEvent::Token { text } => {
+                let stamp = stamp_of(payload);
+                match self.stream_gate.token(&session, stamp.as_ref(), &text) {
+                    Admission::Accept(tail) if tail.is_empty() && !text.is_empty() => None,
+                    Admission::Accept(tail) => Some(GatewayEvent::Token { text: tail }),
+                    Admission::Drop => None,
+                    Admission::Gap {
+                        expected_offset,
+                        incoming_offset,
+                    } => {
+                        self.schedule_resync(&format!(
+                            "streamed reply gap (expected offset {expected_offset}, got {incoming_offset})"
+                        ));
+                        None
+                    }
+                }
+            }
+            GatewayEvent::MessageComplete { .. } => {
+                if let Some(turn) = turn_id_of(payload) {
+                    self.stream_gate.complete(&session, &turn);
+                }
+                Some(event)
+            }
+            other => Some(other),
+        }
     }
 
     /// Q10: the desktop notice for a new approval (not a replay or a
@@ -2610,7 +2670,9 @@ impl EngineTask {
                     if seq.is_some_and(|s| s <= last) {
                         continue; // mobile replay watermark check
                     }
-                    if let Some(event) = parse_gateway_event(&envelope) {
+                    if let Some(event) = parse_gateway_event(&envelope)
+                        && let Some(event) = self.admit_stream_event(&envelope, event)
+                    {
                         let writes = core::reduce(&mut self.state, &TimedEvent { seq, event });
                         self.run_writes(writes);
                     }
