@@ -3974,9 +3974,18 @@ mod tests {
         assert_eq!(wire["catch_up"], json!(false));
 
         let blank = CronEditorState::default();
-        assert_eq!(editor_updates_map(&blank).get("grace_minutes"), Some(&Value::Null));
-        assert_eq!(editor_updates_map(&blank).get("catch_up"), Some(&Value::Null));
-        assert_eq!(editor_updates_map(&blank).get("timezone"), Some(&Value::Null));
+        assert_eq!(
+            editor_updates_map(&blank).get("grace_minutes"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            editor_updates_map(&blank).get("catch_up"),
+            Some(&Value::Null)
+        );
+        assert_eq!(
+            editor_updates_map(&blank).get("timezone"),
+            Some(&Value::Null)
+        );
 
         let mut run = CronEditorState::default();
         run.catch_up = "run".to_owned();
