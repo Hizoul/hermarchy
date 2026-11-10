@@ -158,6 +158,7 @@ Item {
                     || row.rowStatus === "rejected"
                 text: row.rowStatus === "uncertain" ? qsTr("Not confirmed: may already be queued")
                     : row.rowStatus === "rejected" ? qsTr("Not sent: chat open in another window")
+                    : row.rowStatus === "queued" ? qsTr("Queued · sent when the turn ends")
                     : row.stamp
                 visible: text.length > 0
                 color: failedDelivery ? Theme.colorError : Theme.colorTextDim

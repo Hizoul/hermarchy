@@ -73,6 +73,8 @@ pub enum ActionId {
     ChatRecallNext,
     ChatEscape,
     ChatInterrupt,
+    /// Card t_aaa23a8e: queue the composer text behind the running turn.
+    ChatQueue,
     ChatToggleProcesses,
     ChatSessionPrev,
     ChatSessionNext,
@@ -354,6 +356,10 @@ const KEYS_CTRL_L: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'L'), CTRL)];
 const KEYS_CTRL_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), CTRL)];
 const KEYS_CTRL_K: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'K'), CTRL)];
 const KEYS_CTRL_PERIOD: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'.'), CTRL)];
+const KEYS_ALT_ENTER: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_RETURN, ALT),
+    KeyCombo::key(qt::KEY_ENTER, ALT),
+];
 const KEYS_CTRL_SHIFT_P: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'P'), CTRL | qt::MOD_SHIFT)];
 const KEYS_ALT_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_UP, ALT)];
 const KEYS_ALT_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_DOWN, ALT)];
@@ -459,7 +465,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 89] = [
+pub static REGISTRY: [ShortcutAction; 90] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -1003,6 +1009,14 @@ pub static REGISTRY: [ShortcutAction; 89] = [
         scopes: &SCOPE_SCREEN_CHAT,
     },
     ShortcutAction {
+        id: "chat.queue",
+        action_id: ActionId::ChatQueue,
+        label: "Queue message (sent when the turn ends)",
+        sequence: "Alt+Enter",
+        keys: &KEYS_ALT_ENTER,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
         id: "chat.toggle_processes",
         action_id: ActionId::ChatToggleProcesses,
         label: "Toggle processes drawer",
@@ -1221,6 +1235,7 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::ChatRecallNext => "chat.recall_next",
         ActionId::ChatEscape => "chat.escape",
         ActionId::ChatInterrupt => "chat.interrupt",
+        ActionId::ChatQueue => "chat.queue",
         ActionId::ChatToggleProcesses => "chat.toggle_processes",
         ActionId::PromptChoice1 => "chat.prompt_choice_1",
         ActionId::PromptChoice2 => "chat.prompt_choice_2",
@@ -1842,7 +1857,7 @@ mod tests {
         let settings = listed_actions("settings");
         let analytics = listed_actions("analytics");
         // Q8 adds one palette-only Main action (desktop toggle) to every screen.
-        assert_eq!(chat.len(), 39); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle
+        assert_eq!(chat.len(), 40); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue
         assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
@@ -1958,6 +1973,7 @@ mod tests {
                 "chat.recall_next",
                 "chat.escape",
                 "chat.interrupt",
+                "chat.queue",
                 "chat.toggle_processes",
                 "chat.switch_prev",
                 "chat.switch_next",

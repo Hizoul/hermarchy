@@ -75,6 +75,17 @@ Item {
         composer.forceActiveFocus()
     }
 
+    // Card t_aaa23a8e: Queue key / button — hold the text until the running
+    // turn ends (chat.queue; idle, it is sent at once).
+    function queue() {
+        var text = composer.text.trim()
+        if (text.length === 0)
+            return
+        chat.queue(text)
+        composer.clear()
+        composer.forceActiveFocus()
+    }
+
     // Recall: the walk's text replaces the composer, caret at the end.
     function recall(text) {
         composer.text = text
@@ -311,10 +322,17 @@ Item {
                 draftKey: root.draftKey
                 restoringDraft: root.restoringDraft
                 placeholderText: chat.turning
-                                 ? qsTr("Steer the running turn… (Shift+Enter steer, Esc interrupts)")
+                                 ? qsTr("Steer the running turn… (Shift+Enter steer, Alt+Enter queue, Esc interrupts)")
                                  : chat.canSubmit
                                    ? qsTr("Message the agent… (Shift+Enter send, Enter newline)")
                                    : qsTr("Connect a dashboard to chat")
+            }
+            HButton {
+                visible: chat.turning
+                text: qsTr("Queue")
+                activeFocusOnTab: true
+                enabled: composer.text.trim().length > 0
+                onClicked: root.queue()
             }
             HButton {
                 visible: chat.turning
@@ -372,6 +390,11 @@ Item {
             case "chat.send":
                 if (composer.activeFocus)
                     root.submit()
+                break
+            case "chat.queue":
+                // Idle, the engine sends it at once (same as Send).
+                if (composer.activeFocus)
+                    root.queue()
                 break
             case "chat.recall_prev":
                 if (composer.activeFocus)

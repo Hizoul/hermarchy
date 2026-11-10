@@ -47,6 +47,10 @@ HTextArea {
             // chat.send). A plain Enter is not forwarded: the TextArea types
             // the newline natively.
             forward = true
+        } else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && (event.modifiers & Qt.AltModifier)) {
+            // Alt+Enter queues the draft behind the running turn (registry
+            // chat.queue). The TextArea would otherwise type a newline.
+            forward = true
         } else if (k === Qt.Key_Up || k === Qt.Key_Down) {
             // Recall from an empty composer, or keep walking a recalled
             // message; typed text keeps the caret keys.

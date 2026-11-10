@@ -256,6 +256,11 @@ pub mod qobject {
         #[qinvokable]
         fn send(self: Pin<&mut Self>, text: &QString);
 
+        /// Composer Queue key (card t_aaa23a8e): hold the text until the
+        /// running turn ends; idle, it is sent at once.
+        #[qinvokable]
+        fn queue(self: Pin<&mut Self>, text: &QString);
+
         /// Seal the streamed partial immediately, let the gateway's
         /// turn-end sentinel close the turn (fixture: canned sentinel).
         #[qinvokable]
@@ -740,6 +745,11 @@ impl qobject::Chat {
         };
         self.as_mut().chat_changed();
         saved
+    }
+
+    /// Composer Queue key (card t_aaa23a8e): hold the text until the turn ends.
+    pub fn queue(self: Pin<&mut Self>, text: &QString) {
+        self.as_ref().rust().engine.queue(&text.to_string());
     }
 
     pub fn send(mut self: Pin<&mut Self>, text: &QString) {

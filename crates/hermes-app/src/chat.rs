@@ -816,6 +816,12 @@ pub enum ChatOp {
         text: String,
         steer: bool,
     },
+    /// Composer Queue key (card t_aaa23a8e): `text` waits in the bound
+    /// session's FIFO while a turn runs and is sent when that turn ends.
+    /// Idle, slash lines and blank text take the Send path at once.
+    Queue {
+        text: String,
+    },
     Interrupt,
     NewSession,
     /// Session switch / restore (stored id).

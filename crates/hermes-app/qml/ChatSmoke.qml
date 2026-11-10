@@ -142,10 +142,16 @@ ApplicationWindow {
         id: sendShell
         property int calls: 0
         property int sends: 0
+        property int queues: 0
         function handleKey(key, mods, text) {
             calls += 1
             if (key === Qt.Key_Return && (mods & Qt.ShiftModifier)) {
                 sends += 1
+                return true
+            }
+            // Card t_aaa23a8e: Alt+Enter is the registry's chat.queue.
+            if (key === Qt.Key_Return && (mods & Qt.AltModifier)) {
+                queues += 1
                 return true
             }
             return false
@@ -201,6 +207,13 @@ ApplicationWindow {
         check(shiftText === "\n" && sendShell.sends === 1,
               "t_c127a985: Shift+Enter sends through the registry and types no newline",
               "text=[" + shiftText + "] sends=" + sendShell.sends)
+        // t_aaa23a8e: Alt+Enter is handed to the registry (the queue) and
+        // types no newline, so the draft text is unchanged.
+        keys.keyClick(Qt.Key_Return, Qt.AltModifier)
+        const altText = composerEnter.text
+        check(altText === "\n" && sendShell.queues === 1,
+              "t_aaa23a8e: Alt+Enter queues through the registry and types no newline",
+              "text=[" + altText + "] queues=" + sendShell.queues)
         driver.running = true
     }
 
