@@ -5773,3 +5773,41 @@ Traced against `../mobile` origin/main a63a830d. Plan and open questions: `docs/
   `prompt.receipt` (mobile b79f32a4) have no call sites and no `admission_id` source
   in the contract, so desktop does not use them; `session.interrupt` stays the only
   cancel path (owner decision, card t_e2e60846).
+## SSH tunnel transport (card t_b17d54ec, phases 1-2 — 2026-11-07)
+
+Owner decisions Q1-Q4 are the recommended defaults (card comment 2026-11-07 11:17):
+TOFU with user-confirmed `SHA256:` fingerprint, changed key = hard refuse; key
+path (not key material) in the OS keyring; `russh`; password + key/passphrase.
+Plan: `docs/ssh-tunnel-transport.md`.
+
+- **Tunnel config model (no secrets) — `crates/hermes-store/src/ssh_tunnel.rs`.**
+  Port of mobile `app/src/main/java/com/m57/hermescontrol/data/tunnel/SshTunnelConfig.kt`
+  (mobile commit 01515c49, present at `../mobile`; `git -C ../mobile show 01515c49`
+  lists it). Fields:
+  `ssh_host`, `ssh_port` (22), `username`, `remote_host` (127.0.0.1),
+  `remote_port` (9119), `auth` (`password` | `private_key{key_path}`). Passwords
+  and passphrases are never serialized here.
+- **Host-key trust file — `crates/hermes-store/src/known_hosts.rs`.** Mirrors mobile
+  `app/src/main/java/com/m57/hermescontrol/data/tunnel/KnownHosts.kt` (`entryKey(host, keyType)`,
+  `check(host, keyType, keyBase64)`, `without(host)`). Desktop behaviour:
+  `check(host, port, key_type, fp) -> Match | Unknown(fp) | Changed{expected, presented}`;
+  `accept_new(host, port, key_type, fp)` refuses to overwrite (a changed key needs an
+  explicit `forget` first); `forget(host, port)` drops every key type for that
+  `host:port`. Trust is per `(host, port, key_type)`, so a server offering both an
+  Ed25519 and an RSA host key keeps one entry per type, and a changed key of one type
+  leaves the other untouched. File `known_hosts` in the config dir, one
+  `[host]:port keytype SHA256:<fp>` per line (brackets only for hosts containing `:`),
+  atomic write 0600.
+- **Deliberate divergence (malformed trust file).** Mobile `KnownHosts.parse` skips
+  malformed lines (fewer than 3 fields, empty host/type/key). Desktop refuses the
+  whole file on any malformed line, and `load` surfaces the error instead of treating
+  the file as empty. A corrupt trust file must not silently weaken host-key checks.
+  Chosen for safety; it is a divergence, not a port.
+- **Other divergences from mobile.** Mobile stores the full base64 key; desktop
+  stores the `SHA256:` fingerprint, which is what the user confirms. Mobile identity
+  omits `:22`; desktop always writes `host:port`. Both are storage-format choices with
+  no effect on match semantics.
+- **Not yet linked to profiles.** Profile linkage (`ssh_tunnel` per profile, in a
+  `tunnels.toml` sibling of `profiles.toml`) and the russh supervisor are the next
+  slice: `ConnectionProfile` has 12 struct literals across hermes-app, so the
+  linkage was kept out of this change.
