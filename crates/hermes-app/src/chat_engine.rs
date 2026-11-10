@@ -72,6 +72,9 @@ use crate::media::{self, MediaAuth};
 use crate::stream_gate::{Admission, StreamSegmentGate, stamp_of, turn_id_of};
 
 /// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
+mod export;
+mod queue;
+
 pub const CREATE_TIMEOUT: Duration = Duration::from_secs(10);
 /// `prompt.submit` / steer / interrupt / resume timeouts (fast RPCs; the
 /// result is tiny — the actual output streams as events).
@@ -899,48 +902,6 @@ impl EngineTask {
         });
     }
 
-    /// Chat export (mobile `chat_menu_export_chat`): `session.export` for the
-    /// stored session, `format: md`, `redact: true`. Non-blocking, like the
-    /// usage read: the call runs on a spawned task and posts its result back.
-    fn request_export(&mut self) {
-        let stored = self.state.stored_id.clone();
-        if stored.is_empty() {
-            self.fail_error("Nothing to export yet: send a message first.");
-            return;
-        }
-        if self.fixture {
-            let file = chat_export::fixture_export();
-            let _ = self
-                .inbox_tx
-                .send(Inbox::Op(ChatOp::ExportFetched { result: Ok(file) }));
-            return;
-        }
-        let Some(ws) = self.ws().cloned() else {
-            self.fail_error("Connect to a dashboard first (Connect screen).");
-            return;
-        };
-        let inbox = self.inbox_tx.clone();
-        let params = chat_export::export_params(&stored);
-        tokio::spawn(async move {
-            let result = ws
-                .call(chat_export::EXPORT_METHOD, params)
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|raw| chat_export::parse_export(&raw));
-            let _ = inbox.send(Inbox::Op(ChatOp::ExportFetched { result }));
-        });
-    }
-
-    /// Apply a `session.export` result: a file waits for the bridge's save
-    /// dialog (next snapshot); a failure lands on the chat error line.
-    fn on_export_fetched(&mut self, result: Result<ExportFile, String>) {
-        match result {
-            Ok(file) => self.pending_export = Some(file),
-            Err(message) => self.state.error = message,
-        }
-        self.mark_dirty();
-    }
-
     /// Apply a `session.usage` request result. A result for a binding that
     /// has since changed (session switch / runtime re-resume) is dropped.
     /// Failure keeps the last merged values and flags the meter only.
@@ -1164,41 +1125,6 @@ impl EngineTask {
         } else {
             self.deliver(text, row_id).await;
         }
-    }
-
-    /// Composer Queue key (card t_aaa23a8e). While a turn runs the text joins
-    /// the bound session's FIFO; it is shown as a pending row until
-    /// `pump_queue` sends it. Idle, slash and blank input take the Send path.
-    async fn op_queue(&mut self, text: String) {
-        if !self.turn_open() || text.trim_start().starts_with('/') || text.trim().is_empty() {
-            self.op_send(text, false).await;
-            return;
-        }
-        let session = self.state.stored_id.clone();
-        self.queue.push(&session, text);
-        self.mark_dirty();
-    }
-
-    /// Send the oldest queued message of the bound session once its turn is
-    /// over (and the gateway is usable). Runs after every inbox message, so
-    /// the head goes out as soon as the turn-end event closes the turn.
-    async fn pump_queue(&mut self) {
-        if self.turn_open() || !self.can_submit() {
-            return;
-        }
-        let session = self.state.stored_id.clone();
-        let Some(next) = self.queue.pop_front(&session) else {
-            return;
-        };
-        let mut writes = Vec::new();
-        let row_id = self.state.append_user_row(&mut writes, &next.text);
-        self.run_writes(writes);
-        self.mark_dirty();
-        if self.fixture {
-            self.spawn_fixture_turn(next.text.contains(FIXTURE_HOLD_MARKER));
-            return;
-        }
-        self.deliver(next.text, row_id).await;
     }
 
     /// Transcript rows plus the bound session's pending queued sends (user
