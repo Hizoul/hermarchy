@@ -5931,3 +5931,20 @@ Desktop as built:
   send no `token` and the QML loader does not carry the session cookie, so their MEDIA
   files will not load (follow-up: fetch through the authenticated REST client). A directive
   with no valid absolute path leaves the text untouched (mobile `withHostMedia` early return).
+
+## Subagent roster badges (mobile v3.0.1 #387 — trace + as-built)
+
+- Method `subagent.roster`, no params (profile-scoped by the gateway).
+  Result `{sessions: [{session_id, subagents, background}]}`; `session_id` is
+  the STORED id (the sessions row key). Mobile source:
+  `mobile/app/src/main/java/com/m57/hermescontrol/data/ws/SubagentRosterDecoder.kt`
+  (upstream commit 2ae29083).
+- Decoder: rows without an id or with zero live work are dropped; a missing
+  `sessions` array is "unknown" (not "empty"); missing/junk counts are 0.
+- `-32601` (method not found) = gateway older than v0.22.6: stop asking on
+  this connection. Other failures keep the last good counts.
+- Desktop: `crates/hermes-app/src/live_work.rs` (decoder + badge copy), read by
+  the sessions engine on connect, on each refresh, and on the 30 s poll. The
+  map is replaced wholesale; a conversation that empties clears its badge.
+  Shown as neutral pills on the session row (sessions screen only).
+
