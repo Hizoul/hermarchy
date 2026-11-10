@@ -1651,24 +1651,12 @@ fn reduce_complete(
                     row.key = key.clone();
                 }
             }
-            None => state.rows.push(RowView {
-                image_path: String::new(),
-                detail: String::new(),
-                preview: String::new(),
-                id: row_id.clone(),
-                kind: KIND_AGENT,
-                text: rendered.html,
-                status: "",
-                key: completion_id.clone().unwrap_or_default(),
-                code_blocks: rendered.code_blocks,
-                raw: final_text.clone(),
-                timestamp: now_ms(),
-                reasoning: row_reasoning,
-            }),
             None => {
                 let agent = render_agent(&final_text);
                 state.rows.push(RowView {
                     image_path: String::new(),
+                    detail: String::new(),
+                    preview: String::new(),
                     media: agent.media,
                     id: row_id.clone(),
                     kind: KIND_AGENT,
@@ -2240,6 +2228,7 @@ mod tests {
             reasoning: String::new(),
             detail: String::new(),
             preview: String::new(),
+            media: Vec::new(),
         };
         let idle = vec![row(KIND_AGENT, "done", "")];
         assert_eq!(thinking_label(&idle, false), "");
