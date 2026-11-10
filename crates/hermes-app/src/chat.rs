@@ -2029,7 +2029,10 @@ mod tests {
         );
         // Relative, non-image, or generic path/url fields never render.
         assert_eq!(tool_image_path(&json!({"image_path": "shot.png"})), None);
-        assert_eq!(tool_image_path(&json!({"image_path": "/a/notes.txt"})), None);
+        assert_eq!(
+            tool_image_path(&json!({"image_path": "/a/notes.txt"})),
+            None
+        );
         assert_eq!(tool_image_path(&json!({"path": "/a/b.png"})), None);
         assert_eq!(tool_image_path(&json!({"url": "https://x/y.png"})), None);
         assert_eq!(tool_image_path(&json!({"image_path": ""})), None);
@@ -2039,7 +2042,10 @@ mod tests {
     fn replayed_tool_rows_carry_the_stored_image_path() {
         let content = json!({"name": "vision", "image_path": "/srv/out/chart.gif"}).to_string();
         let message = Message::new("m1".into(), "s1".into(), Role::Tool, content, 0);
-        assert_eq!(RowView::from_message(&message).image_path, "/srv/out/chart.gif");
+        assert_eq!(
+            RowView::from_message(&message).image_path,
+            "/srv/out/chart.gif"
+        );
         let plain = Message::new("m2".into(), "s1".into(), Role::Tool, "{}".into(), 0);
         assert_eq!(RowView::from_message(&plain).image_path, "");
     }

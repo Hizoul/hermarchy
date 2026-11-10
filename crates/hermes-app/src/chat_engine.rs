@@ -68,8 +68,8 @@ use crate::chat_prompts::{
     clarify_prompt, clarify_prompt_from_request, clarify_record, toggle_choice,
 };
 use crate::connect::AUTH_STALE_MESSAGE;
-use crate::stream_gate::{Admission, StreamSegmentGate, stamp_of, turn_id_of};
 use crate::media::{self, MediaAuth};
+use crate::stream_gate::{Admission, StreamSegmentGate, stamp_of, turn_id_of};
 
 /// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
 pub const CREATE_TIMEOUT: Duration = Duration::from_secs(10);
