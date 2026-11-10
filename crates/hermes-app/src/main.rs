@@ -28,6 +28,7 @@ mod kanban_events;
 mod kanban_nav;
 mod keys;
 mod keys_bridge;
+mod live_work;
 mod logs;
 mod logs_bridge;
 mod markdown;

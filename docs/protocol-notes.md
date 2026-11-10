@@ -5741,3 +5741,11 @@ desktop profile PIN lock above is the only app-lock surface.
   verified here (no live gateway in the worker sandbox).
 - `tool.generating` `{name}` (ToolGeneratingPayload) is still not handled by
   desktop; it only signals argument generation.
+## Live subagent / background roster (mobile v3.0.1, card t_2ad6aca9, 2026-11-09)
+
+- Source: mobile `data/ws/SubagentRosterDecoder.kt` (decoder), `SessionLiveStatusSource.fetchLiveWorkRoster` (-32601 = unsupported), and the ChatViewModel call sites.
+- RPC: `subagent.roster` with `{}`; the result is `{sessions: [{session_id, subagents, background}]}`. `session_id` is the STORED id.
+- Desktop port: `crates/hermes-app/src/live_work.rs` (pure decoder, classifier, badge copy). Counts are integers. Missing, non-numeric or negative counts read as 0, and a float such as `2.0` also reads as 0. Rows without live work are dropped. A reply with no `sessions` array is "unknown", so the last good badges are kept.
+- Engine (`sessions.rs`): polled with the 30 s active-status backstop and on every list refresh. A valid reply replaces the whole map, so a conversation that empties clears its badge. A -32601 reply stops the polls until the next connect. Disconnect and auth-stale clear the map.
+- UI: session rows show a subagent pill and a background pill (`SessionsScreen.qml`, `rowSubagents` / `rowBackground`). Empty strings hide a pill.
+- Not done: no chat-header badge. The session row is the surface.
