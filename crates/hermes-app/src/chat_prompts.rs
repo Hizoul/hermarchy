@@ -422,36 +422,13 @@ impl PendingPrompt {
     }
 }
 
-/// Cap for `EngineState::settled_clarify_ids` (mobile `SettledClarifyIds`
-/// capacity: 256 ids cover every replay a live session can still deliver).
-pub const SETTLED_CLARIFY_CAP: usize = 256;
-
-/// The request ids that identify a clarify prompt; none for an approval.
-fn clarify_request_ids(prompt: &PendingPrompt) -> impl Iterator<Item = String> + '_ {
-    let is_clarify = matches!(prompt.kind, PromptKind::Clarify(_));
-    is_clarify
-        .then(|| {
-            prompt
-                .request_id
-                .iter()
-                .chain(prompt.server_request_id.iter())
-                .cloned()
-        })
-        .into_iter()
-        .flatten()
-}
-
 impl EngineState {
     /// Add an incoming prompt, deduped like mobile `handleApprovalRequest`:
     /// a match on `server_request_id` OR `request_id` is the same prompt. A
     /// match that carries a server request id upgrades the existing card in
     /// place (the next answer goes to that JSON-RPC request); any other match
-    /// is a duplicate and changes nothing. A clarify replay of a settled
-    /// request is a duplicate too (card #1779).
+    /// is a duplicate and changes nothing.
     pub fn upsert_prompt(&mut self, incoming: PendingPrompt) -> PromptOutcome {
-        if self.is_settled_clarify(&incoming) {
-            return PromptOutcome::Duplicate;
-        }
         let matched = self.matching_prompt(&incoming);
         let Some(idx) = matched else {
             self.prompts.push(incoming);
@@ -488,76 +465,27 @@ impl EngineState {
         self.prompts.iter().find(|p| p.id == id)
     }
 
-    /// Remove one prompt by local id. Returns whether it was pending. An
-    /// answered clarify's request id is settled so a replay cannot re-show it
-    /// (card #1779).
+    /// Remove one prompt by local id. Returns whether it was pending.
     pub fn remove_prompt(&mut self, id: &str) -> bool {
         let before = self.prompts.len();
-        let settled: Vec<String> = self
-            .prompts
-            .iter()
-            .filter(|p| p.id == id)
-            .flat_map(clarify_request_ids)
-            .collect();
         self.prompts.retain(|p| p.id != id);
-        self.settle_clarify(settled);
         self.prompts.len() != before
     }
 
     /// `request.cancel`: the gateway dropped a server request.
     pub fn remove_prompts_for_server_request(&mut self, server_request_id: &str) {
-        let settled: Vec<String> = self
-            .prompts
-            .iter()
-            .filter(|p| p.server_request_id.as_deref() == Some(server_request_id))
-            .flat_map(clarify_request_ids)
-            .collect();
         self.prompts
             .retain(|p| p.server_request_id.as_deref() != Some(server_request_id));
-        self.settle_clarify(settled);
     }
 
     /// `clarify.expire` (mobile `onClarifyExpire`): an unset id clears every
-    /// clarify; otherwise only the clarify with that request id. The expired
-    /// id is settled even when no card is showing, so a late replay of it
-    /// stays hidden (card #1779).
+    /// clarify; otherwise only the clarify with that request id.
     pub fn expire_clarify(&mut self, request_id: Option<&str>) {
-        let settled: Vec<String> = self
-            .prompts
-            .iter()
-            .filter(|p| match (&p.kind, request_id) {
-                (PromptKind::Clarify(_), None) => true,
-                (PromptKind::Clarify(_), Some(rid)) => p.request_id.as_deref() == Some(rid),
-                (PromptKind::Approval(_), _) => false,
-            })
-            .flat_map(clarify_request_ids)
-            .chain(request_id.map(str::to_owned))
-            .collect();
         self.prompts.retain(|p| match (&p.kind, request_id) {
             (PromptKind::Clarify(_), None) => false,
             (PromptKind::Clarify(_), Some(rid)) => p.request_id.as_deref() != Some(rid),
             (PromptKind::Approval(_), _) => true,
         });
-        self.settle_clarify(settled);
-    }
-
-    /// Card #1779: remember settled clarify request ids (bounded, oldest out).
-    pub fn settle_clarify(&mut self, ids: impl IntoIterator<Item = String>) {
-        for id in ids {
-            self.settled_clarify_ids.retain(|known| *known != id);
-            self.settled_clarify_ids.push(id);
-        }
-        let excess = self
-            .settled_clarify_ids
-            .len()
-            .saturating_sub(SETTLED_CLARIFY_CAP);
-        self.settled_clarify_ids.drain(..excess);
-    }
-
-    /// True when an incoming clarify is a replay of one already settled.
-    fn is_settled_clarify(&self, incoming: &PendingPrompt) -> bool {
-        matches!(incoming.kind, PromptKind::Clarify(_))
-            && clarify_request_ids(incoming).any(|id| self.settled_clarify_ids.contains(&id))
     }
 
     /// `approval.cancelled` (card Q10): the gateway dropped these approval
@@ -665,39 +593,6 @@ mod prompt_tests {
             runtime_id: "rt".into(),
             ..EngineState::default()
         }
-    }
-
-    /// Card #1779: an answered clarify whose request is replayed by the
-    /// gateway stays gone; a different clarify still shows.
-    #[test]
-    fn answered_clarify_does_not_come_back_on_replay() {
-        let mut state = state_with_runtime();
-        let questions: Vec<ClarifyQuestion> = vec![
-            serde_json::from_value(serde_json::json!({"qid": "q1", "question": "Which?"})).unwrap(),
-        ];
-        let prompt = |srv: &str, req: &str| {
-            clarify_prompt(Some(srv.to_owned()), Some(req.to_owned()), &questions, None)
-                .expect("a clarify with questions")
-        };
-        assert!(matches!(
-            state.upsert_prompt(prompt("srv-1", "c-1")),
-            PromptOutcome::Added
-        ));
-        let id = state.prompts[0].id.clone();
-        assert!(state.remove_prompt(&id), "answered");
-        assert!(
-            matches!(
-                state.upsert_prompt(prompt("srv-1", "c-1")),
-                PromptOutcome::Duplicate
-            ),
-            "a replay of the answered request is dropped"
-        );
-        assert!(state.prompts.is_empty());
-        assert!(matches!(
-            state.upsert_prompt(prompt("srv-2", "c-2")),
-            PromptOutcome::Added
-        ));
-        assert_eq!(state.prompts.len(), 1);
     }
 
     #[test]
