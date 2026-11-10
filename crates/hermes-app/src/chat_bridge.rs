@@ -93,6 +93,13 @@ pub mod qobject {
             READ,
             NOTIFY = chat_changed
         )]
+        #[qproperty(
+            bool,
+            error_offers_new_chat,
+            cxx_name = "errorOffersNewChat",
+            READ,
+            NOTIFY = chat_changed
+        )]
         // ── processes panel (E1.3): the panel's OWN parallel set — separate
         // from the transcript row* vectors (locked architecture; the two
         // lists can never collide). All notify through the shared
@@ -424,6 +431,7 @@ pub struct ChatRust {
     thinking_label: QString,
     error: QString,
     error_auth_stale: bool,
+    error_offers_new_chat: bool,
     proc_ids: QStringList,
     proc_titles: QStringList,
     proc_statuses: QStringList,
@@ -502,6 +510,7 @@ impl Default for ChatRust {
             thinking_label: QString::default(),
             error: QString::default(),
             error_auth_stale: false,
+            error_offers_new_chat: false,
             proc_ids: QStringList::default(),
             proc_titles: QStringList::default(),
             proc_statuses: QStringList::default(),
@@ -599,6 +608,7 @@ impl qobject::Chat {
             rust.thinking_label = QString::from(snapshot.thinking_label.as_str());
             rust.error = QString::from(snapshot.error.as_str());
             rust.error_auth_stale = snapshot.error_auth_stale;
+            rust.error_offers_new_chat = snapshot.error_offers_new_chat;
             // Processes panel (E1.3): the panel's own parallel set.
             rust.proc_ids = qsl(snapshot.processes.iter().map(|p| p.process_id.clone()));
             rust.proc_titles = qsl(snapshot.processes.iter().map(|p| p.title.clone()));

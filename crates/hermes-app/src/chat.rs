@@ -44,6 +44,12 @@ pub const STATUS_STREAMING: &str = "streaming";
 pub const STATUS_RUNNING: &str = "running";
 pub const STATUS_COMPLETED: &str = "completed";
 pub const STATUS_FAILED: &str = "failed";
+/// User row whose `prompt.submit` failed with an unconfirmed owner refusal
+/// (`SESSION_OWNER_UNCONFIRMED`): it may already be queued on the server.
+pub const STATUS_UNCERTAIN: &str = "uncertain";
+/// User row refused because another window owns the chat (`SESSION_NOT_OWNED`):
+/// it was not sent; the row stays visible so its text can be copied.
+pub const STATUS_REJECTED: &str = "rejected";
 
 /// One transcript row as the bridge model renders it. `text` is ALREADY
 /// rendered for the view (RichText HTML for agent rows, escaped plain text
@@ -674,6 +680,9 @@ pub struct ChatSnapshot {
     /// True when the last failure was a stale credential (T4 typed message;
     /// the connect screen owns re-auth).
     pub error_auth_stale: bool,
+    /// True when the error is the another-window refusal: the error surface
+    /// offers a new conversation.
+    pub error_offers_new_chat: bool,
     pub sessions: Vec<SessionEntry>,
     // ── processes panel (E1.3) — the panel's OWN data, pre-rendered ──
     pub processes: Vec<ProcessView>,

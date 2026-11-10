@@ -5762,3 +5762,14 @@ Traced against `../mobile` origin/main a63a830d. Plan and open questions: `docs/
 - Mobile's "discard unsent messages" (927f5daa, `ui/bots/group/HostedRoomsController.kt` `cancelPendingSend`) sends no RPC. `groups.discard` has no mobile caller (`git grep` of `app/src` on origin/main). Product question open: see the plan doc §5.
 - `groups.attachment.upload|download` have no mobile caller on origin/main (`git grep` of `app/src`). The contract sets no byte or type limit. Product question open: see the plan doc §5.
 - Attachment bytes (`RoomAttachmentBytes.data_base64`, `GroupsAttachmentUploadParams.data_base64`) are redacted in `Debug` on desktop.
+- **prompt.submit refusals — `SESSION_NOT_OWNED` / `SESSION_OWNER_UNCONFIRMED`.** A
+  refusal is a JSON-RPC error with a code in 4000..=4999 and a string
+  `error.data.reason`; only the string form counts (mobile `refusalReasonOf`).
+  `SESSION_NOT_OWNED` = another window owns the chat, so the message was not sent.
+  `SESSION_OWNER_UNCONFIRMED` = the owner did not confirm in time, so the message
+  may already be queued (uncertain). Desktop maps them in `classify_submit_error`
+  (chat_engine.rs). Traced in `../mobile` commits 7dd3dce1 and e5a3911b
+  (`ui/chat/ChatSendStore.kt`, `ui/chat/ChatViewModel.kt`). `prompt.cancel` and
+  `prompt.receipt` (mobile b79f32a4) have no call sites and no `admission_id` source
+  in the contract, so desktop does not use them; `session.interrupt` stays the only
+  cancel path (owner decision, card t_e2e60846).
