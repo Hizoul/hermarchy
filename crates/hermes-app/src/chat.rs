@@ -2006,6 +2006,8 @@ mod tests {
             raw: String::new(),
             timestamp: 0,
             reasoning: String::new(),
+            detail: String::new(),
+            preview: String::new(),
         };
         let idle = vec![row(KIND_AGENT, "done", "")];
         assert_eq!(thinking_label(&idle, false), "");
