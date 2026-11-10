@@ -146,6 +146,24 @@ pub(crate) fn render_row(message: &Message) -> (String, Vec<String>) {
 
 // ── Pure presentation helpers ───────────────────────────────────────────────
 
+/// Label for the live turn indicator. Empty while no turn is open; "Running
+/// <tool>…" while a tool row is running (the tool name is the row text's
+/// part before " · "); otherwise "Thinking…".
+pub fn thinking_label(rows: &[RowView], turning: bool) -> String {
+    if !turning {
+        return String::new();
+    }
+    rows.iter()
+        .rev()
+        .find(|r| r.kind == KIND_TOOL && r.status == STATUS_RUNNING)
+        .map(|r| {
+            let name = r.text.split(" · ").next().unwrap_or("tool").trim();
+            let name = if name.is_empty() { "tool" } else { name };
+            format!("Running {name}…")
+        })
+        .unwrap_or_else(|| "Thinking…".to_owned())
+}
+
 /// Escape a plain string for Qt RichText consumption (paragraph lines).
 pub fn escape_html(src: &str) -> String {
     let mut out = String::with_capacity(src.len());
@@ -595,6 +613,8 @@ pub struct ChatSnapshot {
     pub turning: bool,
     /// Transient live status (compaction); cleared by ready/turn-end events.
     pub status_label: String,
+    /// The turn indicator's label (see [`thinking_label`]); "" when idle.
+    pub thinking_label: String,
     pub error: String,
     /// True when the last failure was a stale credential (T4 typed message;
     /// the connect screen owns re-auth).
@@ -1794,6 +1814,32 @@ mod tests {
                     && m.content.contains("interrupted"))
         ));
         assert!(state.streaming.is_none(), "the turn closed");
+    }
+
+    #[test]
+    fn thinking_label_follows_turn_and_running_tool() {
+        let row = |kind: &'static str, text: &str, status: &'static str| RowView {
+            id: String::new(),
+            kind,
+            text: text.to_owned(),
+            status,
+            key: String::new(),
+            code_blocks: Vec::new(),
+            raw: String::new(),
+            timestamp: 0,
+            reasoning: String::new(),
+        };
+        let idle = vec![row(KIND_AGENT, "done", "")];
+        assert_eq!(thinking_label(&idle, false), "");
+        assert_eq!(thinking_label(&idle, true), "Thinking…");
+        let running = vec![
+            row(KIND_TOOL, "terminal · completed", STATUS_COMPLETED),
+            row(KIND_TOOL, "bash · running", STATUS_RUNNING),
+        ];
+        assert_eq!(thinking_label(&running, true), "Running bash…");
+        assert_eq!(thinking_label(&running, false), "");
+        let done = vec![row(KIND_TOOL, "bash · completed", STATUS_COMPLETED)];
+        assert_eq!(thinking_label(&done, true), "Thinking…");
     }
 
     #[test]

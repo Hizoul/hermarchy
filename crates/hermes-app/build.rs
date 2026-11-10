@@ -46,6 +46,8 @@ fn main() {
                 "qml/ChatScreen.qml",
                 // Card t_3db2cca7 composer (key policy; ChatScreen + chatsmoke):
                 "qml/ChatComposer.qml",
+                // Live turn indicator ("Thinking…" / "Running <tool>…") above the transcript:
+                "qml/ThinkingIndicator.qml",
                 "qml/ChatSmoke.qml",
                 // Card Q5 transcript view (shared by ChatScreen + chatsmoke):
                 "qml/ChatTranscript.qml",

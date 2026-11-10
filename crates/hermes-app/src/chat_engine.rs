@@ -727,6 +727,7 @@ impl EngineTask {
             can_submit: self.can_submit(),
             turning,
             status_label: self.state.status_label.clone(),
+            thinking_label: crate::chat::thinking_label(&self.state.rows, turning),
             error: self.state.error.clone(),
             error_auth_stale: self.state.error_auth_stale,
             sessions: self.sessions.clone(),
@@ -1051,7 +1052,9 @@ impl EngineTask {
         self.mark_dirty();
         if self.fixture {
             if !steer {
-                self.spawn_fixture_turn();
+                // "hold the turn" (chat screenshot --thinking): the canned tool
+                // never completes, so the indicator's running state stays on screen.
+                self.spawn_fixture_turn(text.contains(FIXTURE_HOLD_MARKER));
             }
             return;
         }
@@ -2810,8 +2813,8 @@ impl EngineTask {
         self.mark_dirty();
     }
 
-    fn spawn_fixture_turn(&mut self) {
-        let sequence = fixture_turn_sequence();
+    fn spawn_fixture_turn(&mut self, hold: bool) {
+        let sequence = fixture_turn_sequence(hold);
         let tx = self.fixture_tx.clone();
         self.fixture_turn = Some(tokio::spawn(async move {
             for (delay, event) in sequence {
@@ -2947,7 +2950,17 @@ uptime && df -h /\n\
 /// Deterministic canned fixture turn: stream an interim narration, run a
 /// tool, then complete with the FULL text (which repeats the sealed
 /// narration) — pinning the #842 strip — plus usage stats.
-fn fixture_turn_sequence() -> Vec<(Duration, GatewayEvent)> {
+/// Prompt text that holds the canned turn open on its running tool.
+pub const FIXTURE_HOLD_MARKER: &str = "hold the turn";
+
+fn fixture_turn_sequence(hold: bool) -> Vec<(Duration, GatewayEvent)> {
+    // The tool's completion waits this long when holding (fixture only; an
+    // interrupt aborts the task).
+    let tool_done = if hold {
+        Duration::from_secs(600)
+    } else {
+        Duration::from_millis(45)
+    };
     let narration = "I'll check the system state for you.\n";
     vec![
         (Duration::from_millis(30), GatewayEvent::MessageStart),
@@ -2966,7 +2979,7 @@ fn fixture_turn_sequence() -> Vec<(Duration, GatewayEvent)> {
             },
         ),
         (
-            Duration::from_millis(45),
+            tool_done,
             GatewayEvent::ToolComplete {
                 name: Some("bash".into()),
                 tool_id: Some("fx-tool-1".into()),

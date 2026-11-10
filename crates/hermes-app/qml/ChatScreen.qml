@@ -166,6 +166,16 @@ Item {
             font.pixelSize: Theme.fontSmall
         }
 
+        // Live turn indicator: pulses while a turn is open and hides when it
+        // ends (the Timer inside stops with visible). Compaction status wins.
+        ThinkingIndicator {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            visible: chat.turning && chat.statusLabel.length === 0
+            label: chat.thinkingLabel
+        }
+
         // ── token meter (E4.6): read-only strip fed by session.usage. A
         // failed usage read shows its own note here and nothing elsewhere.
         Flow {
