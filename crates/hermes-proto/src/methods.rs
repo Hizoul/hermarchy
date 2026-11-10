@@ -150,6 +150,11 @@ impl<P: ContractParams, R> ContractMethodMeta for RpcMethod<P, R> {
 // ── Method constants (mobile `RpcMethods` MVP subset) ────────────────────────
 // Each is a single-source (name, P, R) truth used by clients and the drift test.
 
+use crate::hosted_rooms::{
+    GroupsAttachmentDownloadParams, GroupsAttachmentUploadParams, GroupsCapabilitiesParams,
+    GroupsCapabilitiesResult, GroupsContextParams, GroupsContextResult, GroupsDiscardParams,
+    GroupsDiscardResult, RoomAttachment, RoomAttachmentBytes,
+};
 use crate::rest::ModelOptionsResponse;
 
 use crate::params::{
@@ -255,6 +260,11 @@ pub fn typed_methods() -> Vec<&'static dyn ContractMethodMeta> {
         &APPROVAL_RECEIVED,
         &APPROVAL_RESPOND,
         &CLARIFY_LOCK,
+        &GROUPS_CAPABILITIES,
+        &GROUPS_CONTEXT,
+        &GROUPS_DISCARD,
+        &GROUPS_ATTACHMENT_UPLOAD,
+        &GROUPS_ATTACHMENT_DOWNLOAD,
     ]
 }
 
@@ -309,6 +319,16 @@ pub fn sample_params(method: &str) -> Option<serde_json::Value> {
         Some(serde_json::to_value(ApprovalRespondParams::all_fields_set()).ok()?)
     } else if method == CLARIFY_LOCK.name {
         Some(serde_json::to_value(ClarifyLockParams::all_fields_set()).ok()?)
+    } else if method == GROUPS_CAPABILITIES.name {
+        Some(serde_json::to_value(GroupsCapabilitiesParams::all_fields_set()).ok()?)
+    } else if method == GROUPS_CONTEXT.name {
+        Some(serde_json::to_value(GroupsContextParams::all_fields_set()).ok()?)
+    } else if method == GROUPS_DISCARD.name {
+        Some(serde_json::to_value(GroupsDiscardParams::all_fields_set()).ok()?)
+    } else if method == GROUPS_ATTACHMENT_UPLOAD.name {
+        Some(serde_json::to_value(GroupsAttachmentUploadParams::all_fields_set()).ok()?)
+    } else if method == GROUPS_ATTACHMENT_DOWNLOAD.name {
+        Some(serde_json::to_value(GroupsAttachmentDownloadParams::all_fields_set()).ok()?)
     } else {
         None
     }
@@ -378,6 +398,27 @@ pub const APPROVAL_RESPOND: RpcMethod<ApprovalRespondParams, ApprovalRespondResu
 /// Used only when the gateway advertised `canonical_clarify_batch`.
 pub const CLARIFY_LOCK: RpcMethod<ClarifyLockParams, ClarifyLockResult> =
     RpcMethod::new("clarify.lock");
+
+// ── Hosted rooms (groups.*, t_ebf81ef4) ──────────────────────────────────────
+
+/// Probe the hosted-room surface; the gate lives in `hosted_rooms::gate`
+/// (mobile `RpcMethods.GROUPS_CAPABILITIES`).
+pub const GROUPS_CAPABILITIES: RpcMethod<GroupsCapabilitiesParams, GroupsCapabilitiesResult> =
+    RpcMethod::new("groups.capabilities");
+/// Save the shared room purpose/notes/routing (mobile `RpcMethods.GROUPS_CONTEXT`).
+pub const GROUPS_CONTEXT: RpcMethod<GroupsContextParams, GroupsContextResult> =
+    RpcMethod::new("groups.context");
+/// Withdraw one member's room task (contract-only: no mobile caller yet).
+pub const GROUPS_DISCARD: RpcMethod<GroupsDiscardParams, GroupsDiscardResult> =
+    RpcMethod::new("groups.discard");
+/// Upload one attachment (contract-only: no mobile caller yet).
+pub const GROUPS_ATTACHMENT_UPLOAD: RpcMethod<GroupsAttachmentUploadParams, RoomAttachment> =
+    RpcMethod::new("groups.attachment.upload");
+/// Download one attachment's bytes (contract-only: no mobile caller yet).
+pub const GROUPS_ATTACHMENT_DOWNLOAD: RpcMethod<
+    GroupsAttachmentDownloadParams,
+    RoomAttachmentBytes,
+> = RpcMethod::new("groups.attachment.download");
 
 /// Send-only marker for methods whose result is parsed by dedicated parsing
 /// code rather than a typed result struct (mobile: `JsonElement` passthrough).

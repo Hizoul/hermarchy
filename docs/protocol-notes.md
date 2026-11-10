@@ -5751,3 +5751,14 @@ desktop profile PIN lock above is the only app-lock surface.
 - Engine (`sessions.rs`): polled with the 30 s active-status backstop and on every list refresh. A valid reply replaces the whole map, so a conversation that empties clears its badge. A -32601 reply stops the polls until the next connect. Disconnect and auth-stale clear the map.
 - UI: session rows show a subagent pill and a background pill (`SessionsScreen.qml`, `rowSubagents` / `rowBackground`). Empty strings hide a pill.
 - Not done: no chat-header badge. The session row is the surface.
+## Hosted rooms (groups.*, card t_ebf81ef4, 2026-11-09)
+
+Traced against `../mobile` origin/main a63a830d. Plan and open questions: `docs/HOSTED-ROOMS-PLAN.md`.
+
+- Capability gate: `groups.capabilities {profile}` is open only with `protocol_version == 2`, every name in `REQUIRED_METHODS`, the features `idempotent_send`, `monotonic_log`, `room_identity`, and `max_log_limit > 0`. Mobile: `data/ws/HostedRoomsSource.kt` `capabilities()`, `REQUIRED_METHODS`, `REQUIRED_FEATURES`. Desktop: `hermes-proto/src/hosted_rooms.rs` `gate()`.
+- `-32601` on the probe means no hosted rooms (mobile `HostedRoomsSource.capabilities`). Desktop treats it as `HostedRoomsCapabilities::UNSUPPORTED`.
+- `groups.*` is NOT in mobile's `PROFILE_SCOPED_METHODS` (`data/ws/WsMethods.kt`). Mobile sends `profile` explicitly; desktop does too and the WS layer must not inject it.
+- `groups.context` routing fields are omitted when unset, so the server keeps its current routing (mobile `data/ws/contract/HostedRooms.kt` `HostedContextParams`).
+- Mobile's "discard unsent messages" (927f5daa, `ui/bots/group/HostedRoomsController.kt` `cancelPendingSend`) sends no RPC. `groups.discard` has no mobile caller (`git grep` of `app/src` on origin/main). Product question open: see the plan doc §5.
+- `groups.attachment.upload|download` have no mobile caller on origin/main (`git grep` of `app/src`). The contract sets no byte or type limit. Product question open: see the plan doc §5.
+- Attachment bytes (`RoomAttachmentBytes.data_base64`, `GroupsAttachmentUploadParams.data_base64`) are redacted in `Debug` on desktop.

@@ -11,6 +11,7 @@
 pub const CRATE_NAME: &str = "hermes-proto";
 
 pub mod contract;
+pub mod hosted_rooms;
 pub mod jsonrpc2;
 pub mod methods;
 pub mod params;
