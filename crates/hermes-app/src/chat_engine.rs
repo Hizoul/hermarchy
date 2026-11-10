@@ -2970,12 +2970,15 @@ fn fixture_turn_sequence(hold: bool) -> Vec<(Duration, GatewayEvent)> {
                 text: narration.to_owned(),
             },
         ),
+        // Three commands in one turn: each gets its own tool block with its
+        // command as the detail line; the middle one streams a live preview
+        // (tool.progress) before it completes.
         (
             Duration::from_millis(10),
             GatewayEvent::ToolStart {
                 name: Some("bash".into()),
                 tool_id: Some("fx-tool-1".into()),
-                payload: json!({"command": "true"}),
+                payload: json!({"context": "uptime", "args": {"command": "uptime"}}),
             },
         ),
         (
@@ -2983,6 +2986,45 @@ fn fixture_turn_sequence(hold: bool) -> Vec<(Duration, GatewayEvent)> {
             GatewayEvent::ToolComplete {
                 name: Some("bash".into()),
                 tool_id: Some("fx-tool-1".into()),
+                payload: json!({"exit": 0, "result_text": " 12:00:01 up 3 days, load average: 0.42"}),
+            },
+        ),
+        (
+            Duration::from_millis(10),
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("fx-tool-2".into()),
+                payload: json!({"context": "df -h /", "args": {"command": "df -h /"}}),
+            },
+        ),
+        (
+            Duration::from_millis(20),
+            GatewayEvent::ToolProgress {
+                tool_id: Some("fx-tool-2".into()),
+                preview: Some("Filesystem  Size  Used Avail Use% Mounted on\n/dev/sda1   220G   88G  120G  43% /".into()),
+            },
+        ),
+        (
+            Duration::from_millis(30),
+            GatewayEvent::ToolComplete {
+                name: Some("bash".into()),
+                tool_id: Some("fx-tool-2".into()),
+                payload: json!({"exit": 0}),
+            },
+        ),
+        (
+            Duration::from_millis(10),
+            GatewayEvent::ToolStart {
+                name: Some("bash".into()),
+                tool_id: Some("fx-tool-3".into()),
+                payload: json!({"context": "systemctl is-active api db", "args": {"command": "systemctl is-active api db"}}),
+            },
+        ),
+        (
+            Duration::from_millis(40),
+            GatewayEvent::ToolComplete {
+                name: Some("bash".into()),
+                tool_id: Some("fx-tool-3".into()),
                 payload: json!({"exit": 0}),
             },
         ),
