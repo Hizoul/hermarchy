@@ -28,6 +28,8 @@ Item {
     readonly property string reasoning: chat.rowReasonings[index]
     // Tool rows: the command, or the live tail while the call runs.
     readonly property string detail: chat.rowDetails[index]
+    // mobile #459: host image of a tool result ("" = none; tool rows only).
+    readonly property string imagePath: chat.rowImagePaths[index] || ""
     readonly property var codeBlocks: JSON.parse(chat.rowCodeBlocks[index] || "[]")
     readonly property string stamp: {
         var ms = parseInt(chat.rowTimes[index], 10)
@@ -307,7 +309,7 @@ Item {
                 id: toolBlock
                 y: Theme.spaceXs
                 width: parent.width
-                height: toolHead.height + toolDetail.height + detailEdit.height + Theme.spaceXs
+                height: toolHead.height + toolDetail.height + toolImage.height + detailEdit.height + Theme.spaceXs
                 color: Theme.colorSurface
                 border.width: Theme.borderWidth
                 border.color: Theme.colorBorder
@@ -392,11 +394,29 @@ Item {
                     font.family: Theme.fontMonoFamily
                     font.pixelSize: Theme.fontSmall
                 }
+                // Host image a tool result produced or looked at (mobile #459).
+                // file:// URL built per path segment so spaces and '#' survive.
+                Image {
+                    id: toolImage
+                    visible: row.imagePath.length > 0 && status !== Image.Error
+                    x: Theme.spaceMd
+                    y: toolDetail.y + toolDetail.height
+                    width: parent.width - 2 * Theme.spaceMd
+                    height: status === Image.Ready && sourceSize.width > 0
+                        ? Math.min(width * sourceSize.height / sourceSize.width, width * toolImage.maxAspect)
+                        : 0
+                    property real maxAspect: 0.75
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectFit
+                    source: row.imagePath.length > 0
+                        ? "file://" + row.imagePath.split("/").map(encodeURIComponent).join("/")
+                        : ""
+                }
                 TextEdit {
                     id: detailEdit
                     visible: toolRoot.open
                     x: Theme.spaceMd
-                    y: toolDetail.y + toolDetail.height
+                    y: toolImage.y + toolImage.height
                     width: parent.width - 2 * Theme.spaceMd
                     height: visible ? contentHeight : 0
                     readOnly: true

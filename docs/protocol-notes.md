@@ -5906,3 +5906,10 @@ Desktop as built:
   JSON boolean `value` (`parseDaybreakConfigValue`, strings accepted defensively). Desktop
   `model.rs op_set_daybreak` sends the same shape. Refused writes re-assert the switch from the confirmed
   `daybreakEnabled` on the next model push (`settings/model.qml` Connections).
+- **1788396d — tool.complete top-level `image_path` (#459) — ported.** `image_path`
+  sits next to `result` in the `tool.complete` envelope, not inside it. Mobile
+  merges it into the result (`../mobile/app/src/main/java/com/m57/hermescontrol/ui/chat/ToolResultParser.kt`)
+  and only accepts absolute image-extension paths (`tool/ToolViewBuilder.kt`).
+  Desktop: `chat.rs::tool_image_path` (top-level first, `result.image_path` fallback),
+  stored on `RowView.image_path` for live completion and replayed tool rows, rendered
+  by `ChatRow.qml` as a `file://` image. MEDIA: directives are tracked separately (t_698ad908).

@@ -57,6 +57,8 @@ pub mod qobject {
         #[qproperty(QStringList, row_raws, cxx_name = "rowRaws", READ, NOTIFY = chat_changed)]
         #[qproperty(QStringList, row_times, cxx_name = "rowTimes", READ, NOTIFY = chat_changed)]
         #[qproperty(QStringList, row_reasonings, cxx_name = "rowReasonings", READ, NOTIFY = chat_changed)]
+        // mobile #459: per-row host image path of a tool result ("" = none).
+        #[qproperty(QStringList, row_image_paths, cxx_name = "rowImagePaths", READ, NOTIFY = chat_changed)]
         // Tool rows: the command (or, while running, the live preview line);
         // "" for other rows. Computed in Rust so QML stays a dumb view.
         #[qproperty(QStringList, row_details, cxx_name = "rowDetails", READ, NOTIFY = chat_changed)]
@@ -442,6 +444,7 @@ pub struct ChatRust {
     row_raws: QStringList,
     row_times: QStringList,
     row_reasonings: QStringList,
+    row_image_paths: QStringList,
     row_details: QStringList,
     row_statuses: QStringList,
     active: bool,
@@ -523,6 +526,7 @@ impl Default for ChatRust {
             row_raws: QStringList::default(),
             row_times: QStringList::default(),
             row_reasonings: QStringList::default(),
+            row_image_paths: QStringList::default(),
             row_details: QStringList::default(),
             row_statuses: QStringList::default(),
             active: false,
@@ -613,6 +617,7 @@ impl qobject::Chat {
             rust.row_raws = qsl(snapshot.rows.iter().map(|r| r.raw.clone()));
             rust.row_times = qsl(snapshot.rows.iter().map(|r| r.timestamp.to_string()));
             rust.row_reasonings = qsl(snapshot.rows.iter().map(|r| r.reasoning.clone()));
+            rust.row_image_paths = qsl(snapshot.rows.iter().map(|r| r.image_path.clone()));
             rust.row_details = qsl(snapshot.rows.iter().map(|r| {
                 if r.status == crate::chat::STATUS_RUNNING && !r.preview.is_empty() {
                     r.preview.clone()
