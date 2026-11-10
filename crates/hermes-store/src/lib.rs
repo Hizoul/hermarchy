@@ -13,16 +13,27 @@
 //! - `PRAGMA user_version` migrations, refusing databases newer than this
 //!   build instead of wiping them.
 
+mod device_prefs;
 mod error;
 mod message;
 mod paths;
+mod profile_lock;
 mod profiles;
 mod schema;
 mod sessions;
 mod store;
 
+pub use device_prefs::{
+    DEFAULT_AGENT_NAME, DEFAULT_PROFILE_ID, DEVICE_PREFS_FILE, DevicePrefs, MAX_AGENT_NAME_LENGTH,
+    agent_key, default_agent_label,
+};
 pub use error::StoreError;
 pub use message::{Message, Provenance, Role, ToolStatus, canonical_message_order};
+pub use profile_lock::{
+    EnableError, HASH_ITERATIONS, LOCKOUT_MS, MAX_ATTEMPTS, MAX_PIN_LENGTH, MIN_PIN_LENGTH,
+    PROFILE_LOCK_FILE, ProfileLock, ProfileLockPolicy, ProfileLockTarget, UnlockResult,
+    is_valid_pin,
+};
 pub use profiles::{ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, Profiles};
 pub use schema::LATEST_VERSION;
 pub use sessions::SessionRecord;

@@ -438,7 +438,7 @@ fn validate(profile: &ConnectionProfile) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn parse_doc<T: for<'de> Deserialize<'de>>(
+pub(crate) fn parse_doc<T: for<'de> Deserialize<'de>>(
     path: &Path,
     file: &'static str,
 ) -> Result<T, StoreError> {
@@ -451,21 +451,21 @@ fn parse_doc<T: for<'de> Deserialize<'de>>(
 }
 
 /// Re-harden an existing file to 0600 at open time (repair loose perms).
-fn harden(path: &Path) -> Result<(), StoreError> {
+pub(crate) fn harden(path: &Path) -> Result<(), StoreError> {
     if path.exists() {
         set_mode(path, 0o600)?;
     }
     Ok(())
 }
 
-fn set_mode(path: &Path, mode: u32) -> Result<(), StoreError> {
+pub(crate) fn set_mode(path: &Path, mode: u32) -> Result<(), StoreError> {
     let mut perms = std::fs::metadata(path)?.permissions();
     perms.set_mode(mode);
     std::fs::set_permissions(path, perms).map_err(StoreError::Io)
 }
 
 /// Atomic file write: temp file (0600, fsync) → rename over target → fsync dir.
-fn atomic_write(path: &Path, body: &[u8]) -> Result<(), StoreError> {
+pub(crate) fn atomic_write(path: &Path, body: &[u8]) -> Result<(), StoreError> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let tmp = path.with_extension("tmp-new");

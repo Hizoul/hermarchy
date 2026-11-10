@@ -8,6 +8,9 @@ description = "Local persistence (rusqlite): chat history store from the mobile 
 rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.9"
+pbkdf2 = "0.12"
+sha2 = "0.10"
+getrandom = "0.3"
 
 [dev-dependencies]
 hermes-proto = { path = "../hermes-proto" }
