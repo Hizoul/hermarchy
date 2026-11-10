@@ -5913,3 +5913,21 @@ Desktop as built:
   Desktop: `chat.rs::tool_image_path` (top-level first, `result.image_path` fallback),
   stored on `RowView.image_path` for live completion and replayed tool rows, rendered
   by `ChatRow.qml` as a `file://` image. MEDIA: directives are tracked separately (t_698ad908).
+- **ee6d051d — resolve MEDIA: directives on every transcript path (#1696 / #724) — ported.**
+  Mobile: `ui/chat/HostMediaExtractor.kt` (matcher + strip), `ui/chat/HostMediaAttachments.kt`
+  (`withHostMedia`, one derivation for live seal/complete, REST and the Room cache),
+  `data/remote/GatewayFileClient.kt` (`/api/files/download`, `/api/files/stream` for
+  audio/video, `?path=` + `&token=` unless gated). Desktop: `crates/hermes-app/src/media.rs`
+  (scanner, strip, `derive`, `download_url`, `resolve_urls`) and `chat.rs::render_agent`.
+  Derivation runs on finished agent text only (sealed partials, completion, replay), never
+  while streaming, so a half-typed directive never resolves. The store keeps the raw text
+  (desktop's analogue of mobile `persistedContent`), so every reload re-derives. Visible
+  text is the stripped text; `RowView.raw` (copy source) is stripped too. Files publish on
+  `RowView.media`, URLs filled by the engine at snapshot time (`ChatSnapshot`), and are
+  published to QML as `rowMedia` JSON (`[{url,name,image}]`). Images render inline
+  (`ChatRow.qml`, width-capped); other files are chips that open the URL externally.
+  Divergences: no `contentOffset` (desktop renders attachments below the text, not inline
+  at the directive position); audio/video are chips, not players; gated/ticket profiles
+  send no `token` and the QML loader does not carry the session cookie, so their MEDIA
+  files will not load (follow-up: fetch through the authenticated REST client). A directive
+  with no valid absolute path leaves the text untouched (mobile `withHostMedia` early return).

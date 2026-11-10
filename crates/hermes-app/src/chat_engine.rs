@@ -69,6 +69,7 @@ use crate::chat_prompts::{
 };
 use crate::connect::AUTH_STALE_MESSAGE;
 use crate::stream_gate::{Admission, StreamSegmentGate, stamp_of, turn_id_of};
+use crate::media::{self, MediaAuth};
 
 /// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
 pub const CREATE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -186,6 +187,19 @@ impl WireAuth {
             ticket: profile.auth_mode == ProfileAuthMode::Ticket,
             token: secrets.token.clone(),
             cookie: secrets.session_cookie.clone(),
+        }
+    }
+
+    /// Gateway file-URL context: the dashboard token in token mode only (a
+    /// gated profile authenticates by cookie, which the file URL never carries).
+    pub fn media(&self) -> MediaAuth {
+        MediaAuth {
+            endpoint: self.endpoint.clone(),
+            token: if self.ticket {
+                None
+            } else {
+                self.token.clone()
+            },
         }
     }
 
@@ -579,6 +593,7 @@ fn engine_task(
         replay_busy: false,
         pending_restore: false,
         dirty: true,
+        media_auth: None,
         processes: Vec::new(),
         fixture_processes: None,
         stop_seq: 0,
@@ -622,6 +637,10 @@ struct EngineTask {
     /// The activate-time restore consumed.
     pending_restore: bool,
     dirty: bool,
+    /// Gateway file-URL context of the current production connection (mobile
+    /// `gatewayMediaUrl`); None for fixtures and the test seam, so `MEDIA:`
+    /// files publish no URL there — mobile drops unresolvable directives.
+    media_auth: Option<MediaAuth>,
     // ── processes panel (E1.3): loop-owned, NOT reducer state ──
     /// The panel rows of the last `process.list` snapshot (view-ready).
     processes: Vec<ProcessView>,
@@ -727,8 +746,18 @@ impl EngineTask {
         }
         self.dirty = false;
         let turning = self.turn_open();
+        let media_auth = self.media_auth.as_ref();
         let snapshot = ChatSnapshot {
-            rows: self.state.rows.clone(),
+            rows: self
+                .state
+                .rows
+                .iter()
+                .map(|row| {
+                    let mut row = row.clone();
+                    row.media = media::resolve_urls(&row.media, media_auth);
+                    row
+                })
+                .collect(),
             active: !self.state.stored_id.is_empty(),
             stored_id: self.state.stored_id.clone(),
             title: self.state.title.clone(),
@@ -999,6 +1028,7 @@ impl EngineTask {
             .expect("profiles opened")
             .secrets_for(&profile.id);
         let auth = WireAuth::from_profile(&profile, &secrets);
+        self.media_auth = Some(auth.media());
         let ws_config = WsConfig::new(auth.endpoint.to_string());
         let credential: Box<dyn CredentialSource> =
             Box::new(CallbackSource::new(move |_generation| {

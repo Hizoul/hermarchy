@@ -62,6 +62,9 @@ pub mod qobject {
         // Tool rows: the command (or, while running, the live preview line);
         // "" for other rows. Computed in Rust so QML stays a dumb view.
         #[qproperty(QStringList, row_details, cxx_name = "rowDetails", READ, NOTIFY = chat_changed)]
+        // mobile #1696: per-row JSON array of resolved `MEDIA:` files
+        // ([{url,name,image}]; "[]" = none), parallel to rowIds.
+        #[qproperty(QStringList, row_media, cxx_name = "rowMedia", READ, NOTIFY = chat_changed)]
         #[qproperty(
             QStringList,
             row_statuses,
@@ -446,6 +449,7 @@ pub struct ChatRust {
     row_reasonings: QStringList,
     row_image_paths: QStringList,
     row_details: QStringList,
+    row_media: QStringList,
     row_statuses: QStringList,
     active: bool,
     stored_id: QString,
@@ -528,6 +532,7 @@ impl Default for ChatRust {
             row_reasonings: QStringList::default(),
             row_image_paths: QStringList::default(),
             row_details: QStringList::default(),
+            row_media: QStringList::default(),
             row_statuses: QStringList::default(),
             active: false,
             stored_id: QString::default(),
@@ -625,6 +630,10 @@ impl qobject::Chat {
                     r.detail.clone()
                 }
             }));
+            rust.row_media = qsl(snapshot
+                .rows
+                .iter()
+                .map(|r| serde_json::to_string(&r.media).unwrap_or_else(|_| "[]".to_owned())));
             rust.active = snapshot.active;
             rust.stored_id = QString::from(snapshot.stored_id.as_str());
             rust.title = QString::from(snapshot.title.as_str());
