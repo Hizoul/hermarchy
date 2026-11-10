@@ -13,6 +13,7 @@
 
 use crate::config;
 use crate::keys;
+use crate::mcp;
 use crate::model;
 use crate::plugins;
 use crate::providers;
@@ -54,6 +55,10 @@ pub const CHECKS: &[SmokeCheck] = &[
     SmokeCheck {
         name: "plugins section: derivations, REST/WS bodies, consent + remove gates",
         run: plugins::smoke_check,
+    },
+    SmokeCheck {
+        name: "mcp section: runtime evidence rule, config/runtime merge, card wire row",
+        run: mcp::smoke_check,
     },
 ];
 

@@ -50,6 +50,8 @@ pub const PROFILE_SCOPED_METHODS: &[&str] = &[
     "projects.set_primary",
     "projects.discover_repos",
     "plugins.manage",
+    // MCP runtime rows (mobile WsMethods.kt allowlist, #419)
+    "mcp.servers.status",
     // per-profile config readers (completeness, mobile parity)
     "pet.info",
     "pet.info.meta",

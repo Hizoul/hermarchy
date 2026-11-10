@@ -365,6 +365,44 @@ fn ops_profile_scope_matches_the_mobile_allowlist() {
     }
 }
 
+// ── t_48ed3eb9: mcp.servers.status (mobile #419) ───────────────────────────
+
+#[test]
+fn mcp_servers_status_is_profile_injected_with_no_typed_profile_field() {
+    // Mobile WsMethods.kt allowlist carries mcp.servers.status; the WS layer
+    // injects the profile, so the typed (empty) params must not serialize one.
+    assert!(
+        hermes_proto::ws::PROFILE_SCOPED_METHODS.contains(&"mcp.servers.status"),
+        "mcp.servers.status must stay profile-scoped (mobile WsMethods.kt allowlist)"
+    );
+    let raw = hermes_proto::methods::sample_params("mcp.servers.status")
+        .expect("mcp.servers.status params sample");
+    assert_eq!(raw, serde_json::json!({}), "no typed members on the wire");
+}
+
+#[test]
+fn mcp_servers_status_result_decodes_the_fixture_row_shape() {
+    use hermes_proto::params::McpServersStatusResult;
+    let result: McpServersStatusResult = serde_json::from_value(serde_json::json!({
+        "servers": [
+            {"name": "docs", "transport": "http", "tools": 3, "connected": true,
+             "disabled": false, "status": "connected", "source": "config"},
+            {"name": "ledger", "transport": "stdio", "tools": 0, "connected": false,
+             "disabled": false, "status": "failed", "source": "plugin",
+             "plugin": "ledger", "needs_auth": true}
+        ],
+        "checked_at": 1794211200
+    }))
+    .expect("decode");
+    assert_eq!(result.servers.len(), 2);
+    assert!(
+        !result.servers[0].needs_auth,
+        "absent needs_auth reads false"
+    );
+    assert!(result.servers[1].needs_auth);
+    assert_eq!(result.checked_at, Some(1794211200));
+}
+
 // ── E3.3: plugins.manage + skills/plugins pin-only set ──────────────────────
 
 /// E3.3 plugins subset (typed `plugins.manage`).

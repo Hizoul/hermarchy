@@ -31,6 +31,7 @@ pub mod cron;
 pub mod endpoint;
 pub mod kanban;
 pub mod messaging;
+pub mod mcp;
 pub mod model;
 pub mod plugins;
 pub mod skills;
@@ -62,6 +63,7 @@ pub use kanban::{
     TaskLinks, TaskProgress, TaskWarnings, UpdateTaskBody, UpdateTaskResponse, WorkerLog,
 };
 pub use messaging::{MessagingPlatform, MessagingPlatformResponse, RelayChip, relay_chip_for};
+pub use mcp::{McpServerRow, McpServersResponse};
 pub use model::{
     ActiveProfileResponse, AuxiliaryModelsResponse, AuxiliaryTaskAssignment, MainModelAssignment,
     MoaConfigPreset, MoaConfigResponse, MoaModelSlot, ModelAssignmentRequest,

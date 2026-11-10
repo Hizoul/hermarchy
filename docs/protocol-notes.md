@@ -5811,3 +5811,38 @@ Plan: `docs/ssh-tunnel-transport.md`.
   `tunnels.toml` sibling of `profiles.toml`) and the russh supervisor are the next
   slice: `ConnectionProfile` has 12 struct literals across hermes-app, so the
   linkage was kept out of this change.
+## MCP servers section — runtime status + needs_auth (mobile v3.0.1 #419, card t_48ed3eb9, 2026-11-09)
+
+Mobile source: `f1b13702` (#419, merged as #1774) on `origin/main`.
+- `app/.../data/ws/McpRuntimeStatusDecoder.kt`: `mcp.servers.status` reply
+  `{servers: [...], checked_at}`; rows keyed by name; `needs_auth` missing reads
+  false; a reply without a `servers` array decodes to null (no evidence).
+- `app/.../ui/mcp/McpJsonParser.kt` `McpHealthStatus.resolveForServer`: a runtime
+  row is authoritative. `needs_auth` → sign-in; connected → healthy; `disabled`,
+  `connecting`, `failed` → their own state; `configured`/`lazy` (never probed) →
+  not connected, never an error. No row → legacy inference (desktop: Disabled
+  when config-disabled, else Unknown; never Connected).
+- `app/.../data/ws/WsMethods.kt`: `mcp.servers.status` is in the
+  `PROFILE_SCOPED_METHODS` allowlist, so the WS layer injects `profile`; the typed
+  params carry no `profile` member (drift test `mcp_servers_status_*`).
+- `app/.../data/remote/HermesApiService.kt:574` `GET api/mcp/servers`; model
+  `data/model/McpServer.kt`. Desktop decodes only the card fields (name, transport,
+  enabled, status, error, auth, tools, source, plugin). `url`, `command`, `args`,
+  `env`, `headers` are not decoded.
+
+Desktop as built:
+- Settings section `mcp` ("MCP"), registry row between `plugins` and `providers`
+  (owner decision A, 2026-11-09). Page `qml/settings/mcp.qml`; engine
+  `crates/hermes-app/src/mcp.rs`; bridge `mcp_bridge.rs`; REST
+  `hermes-proto/src/rest/mcp.rs`; WS typed descriptor `MCP_SERVERS_STATUS`
+  (`hermes-proto/src/methods.rs`, result in `params.rs`).
+- Merge: config list (REST) + runtime rows (WS) by name. Config order is kept;
+  runtime-only rows are appended. A failed runtime read clears the runtime
+  evidence (no stale "connected"); the list still shows configured state and a
+  warning line.
+- Read-only. Add, test, delete, OAuth sign-in and the `mcp.servers.oauth.*`
+  flow are follow-up cards. The needs_auth marker is shown; the in-app sign-in
+  affordance is not.
+- Not ported: mobile's "plugin-owned servers are read-only" disabled button
+  (no button exists yet); mobile's `McpServerTestResponse` health test results
+  (no test action on desktop yet).

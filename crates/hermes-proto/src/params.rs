@@ -1670,6 +1670,64 @@ impl ClarifyAnswer {
     }
 }
 
+// ── MCP runtime status (mobile #419) ─────────────────────────────────────────
+
+/// `mcp.servers.status` params (fixture `ProfileParams`): no typed members.
+/// The WS layer injects the active profile (`PROFILE_SCOPED_METHODS`), so no
+/// `profile` key is declared here.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpServersStatusParams {}
+
+impl ContractParams for McpServersStatusParams {
+    fn all_fields_set() -> Self {
+        Self {}
+    }
+
+    fn keys() -> &'static [(&'static str, bool)] {
+        &[]
+    }
+}
+
+/// One `mcp.servers.status` row (fixture `McpServerRuntimeRow`): the backend's
+/// cached runtime view of one configured server. Tolerant reader: only the
+/// fields the screen reads are typed; a missing key takes its default, and a
+/// row without a name is skipped by the app.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpServerRuntimeRow {
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub tools: i64,
+    #[serde(default)]
+    pub connected: bool,
+    #[serde(default)]
+    pub disabled: bool,
+    /// One of connected | disabled | connecting | failed | lazy | configured
+    /// (fixture `McpRuntimeStatus`). Kept as text so an unknown future value
+    /// degrades to "unknown" instead of failing the whole reply.
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub plugin: Option<String>,
+    /// The backend parked the server on a rejected OAuth credential. Older
+    /// backends omit it, so a missing key reads as `false`.
+    #[serde(default)]
+    pub needs_auth: bool,
+}
+
+/// `mcp.servers.status` result (fixture `McpServersStatusResult`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct McpServersStatusResult {
+    #[serde(default)]
+    pub servers: Vec<McpServerRuntimeRow>,
+    #[serde(default)]
+    pub checked_at: Option<i64>,
+}
+
 #[cfg(test)]
 mod approval_clarify_tests {
     use super::*;

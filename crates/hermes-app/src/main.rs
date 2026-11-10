@@ -32,6 +32,8 @@ mod live_work;
 mod logs;
 mod logs_bridge;
 mod markdown;
+mod mcp;
+mod mcp_bridge;
 mod model;
 mod model_bridge;
 mod notify;
