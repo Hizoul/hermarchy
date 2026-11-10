@@ -692,6 +692,10 @@ pub struct ChatSnapshot {
     pub prompts: Vec<PendingPrompt>,
     // ── token meter (E4.6): the header strip's OWN pre-formatted rows ──
     pub usage: UsageMeter,
+    /// A finished chat export, set on exactly one snapshot (the flush that
+    /// follows the result). The bridge drains every snapshot, so it never
+    /// misses it even when a newer snapshot coalesces over it.
+    pub export: Option<crate::chat_export::ExportFile>,
 }
 
 impl ChatSnapshot {
@@ -746,6 +750,14 @@ pub enum ChatOp {
     UsageFetched {
         runtime_id: String,
         usage: Option<Box<SessionUsageResult>>,
+    },
+    /// Chat menu "Export": export the stored session (mobile
+    /// `chat_menu_export_chat`). The result comes back as `ExportFetched`.
+    ExportSession,
+    /// A `session.export` result (or its failure text), posted by the
+    /// request task. Success is saved by the bridge after a file dialog.
+    ExportFetched {
+        result: Result<crate::chat_export::ExportFile, String>,
     },
     /// Answer a pending approval by choice (card Q9). The choice must be one
     /// the prompt offers; otherwise the prompt is left alone.

@@ -12,6 +12,7 @@
 // lists), and unsent text is kept per session (chat bridge drafts).
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 import com.m57.rustyhermes 1.0
@@ -139,6 +140,14 @@ Item {
                 text: qsTr("Processes")
                 activeFocusOnTab: true
                 onClicked: root.processesOpen = true
+            }
+            // Chat export (mobile chat menu "Export"): session.export as
+            // markdown, saved to a file the user picks.
+            HButton {
+                text: qsTr("Export")
+                enabled: chat.storedId.length > 0
+                activeFocusOnTab: true
+                onClicked: chat.exportSession()
             }
             Label {
                 text: chat.gatewayLabel
@@ -305,6 +314,26 @@ Item {
                 onClicked: root.submit()
             }
         }
+    }
+
+    // Chat export: the bridge has a finished export waiting; the save dialog
+    // starts at its suggested file and hands the chosen URL back. Cancelling
+    // drops the waiting export.
+    Connections {
+        target: chat
+        function onExportReady() {
+            exportDialog.currentFile = chat.exportUrl
+            exportDialog.open()
+        }
+    }
+
+    FileDialog {
+        id: exportDialog
+        title: qsTr("Export chat")
+        fileMode: FileDialog.SaveFile
+        nameFilters: [qsTr("Markdown (*.md)"), qsTr("All files (*)")]
+        onAccepted: chat.saveExport(selectedFile.toString())
+        onRejected: chat.saveExport("")
     }
 
     // Registry shortcut `chat.focus_composer` (T6) — the composer takes focus.

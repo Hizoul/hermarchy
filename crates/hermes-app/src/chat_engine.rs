@@ -30,6 +30,7 @@ use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::chat_export::{self, ExportFile};
 use crate::slash::{self, Local, Route};
 use hermes_proto::jsonrpc2::EventEnvelope;
 use hermes_proto::methods::{
@@ -505,6 +506,11 @@ impl ChatEngine {
         let _ = self.ops.send(Inbox::Op(ChatOp::ReloadSessions));
     }
 
+    /// Chat menu "Export": request the stored session as a markdown file.
+    pub fn export_session(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::ExportSession));
+    }
+
     pub fn start_fixture(&self) {
         let _ = self.ops.send(Inbox::Op(ChatOp::StartFixture));
     }
@@ -580,6 +586,7 @@ fn engine_task(
         fixture_drop: false,
         clarify_inflight: HashSet::new(),
         stream_gate: StreamSegmentGate::default(),
+        pending_export: None,
     }
 }
 
@@ -632,6 +639,8 @@ struct EngineTask {
     /// Prompt ids with a canonical batch (`clarify.lock` run) in flight: a
     /// second submit for the same card is ignored (mobile single-flight).
     clarify_inflight: HashSet<String>,
+    /// Chat export result waiting for the next snapshot flush (one-shot).
+    pending_export: Option<ExportFile>,
     /// Q11: the slash-command catalog shared with the chat bridge.
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
     /// Stamped stream dedupe (mobile StreamSegmentGate, #382): drops the
@@ -736,6 +745,7 @@ impl EngineTask {
             proc_running_count: core::running_process_count(&self.processes),
             prompts: self.state.prompts.clone(),
             usage: crate::usage::meter(self.state.usage.as_ref(), self.state.usage_unavailable),
+            export: self.pending_export.take(),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -778,6 +788,8 @@ impl EngineTask {
             ChatOp::KillProcess { process_id } => self.op_kill_process(process_id).await,
             ChatOp::StopAllProcesses => self.op_stop_all().await,
             ChatOp::UsageFetched { runtime_id, usage } => self.on_usage_fetched(runtime_id, usage),
+            ChatOp::ExportSession => self.request_export(),
+            ChatOp::ExportFetched { result } => self.on_export_fetched(result),
             ChatOp::AnswerApproval { prompt_id, choice } => {
                 self.op_answer_approval(prompt_id, choice).await
             }
@@ -840,6 +852,48 @@ impl EngineTask {
                 .map(Box::new);
             let _ = inbox.send(Inbox::Op(ChatOp::UsageFetched { runtime_id, usage }));
         });
+    }
+
+    /// Chat export (mobile `chat_menu_export_chat`): `session.export` for the
+    /// stored session, `format: md`, `redact: true`. Non-blocking, like the
+    /// usage read: the call runs on a spawned task and posts its result back.
+    fn request_export(&mut self) {
+        let stored = self.state.stored_id.clone();
+        if stored.is_empty() {
+            self.fail_error("Nothing to export yet: send a message first.");
+            return;
+        }
+        if self.fixture {
+            let file = chat_export::fixture_export();
+            let _ = self
+                .inbox_tx
+                .send(Inbox::Op(ChatOp::ExportFetched { result: Ok(file) }));
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            self.fail_error("Connect to a dashboard first (Connect screen).");
+            return;
+        };
+        let inbox = self.inbox_tx.clone();
+        let params = chat_export::export_params(&stored);
+        tokio::spawn(async move {
+            let result = ws
+                .call(chat_export::EXPORT_METHOD, params)
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|raw| chat_export::parse_export(&raw));
+            let _ = inbox.send(Inbox::Op(ChatOp::ExportFetched { result }));
+        });
+    }
+
+    /// Apply a `session.export` result: a file waits for the bridge's save
+    /// dialog (next snapshot); a failure lands on the chat error line.
+    fn on_export_fetched(&mut self, result: Result<ExportFile, String>) {
+        match result {
+            Ok(file) => self.pending_export = Some(file),
+            Err(message) => self.state.error = message,
+        }
+        self.mark_dirty();
     }
 
     /// Apply a `session.usage` request result. A result for a binding that
@@ -3455,6 +3509,31 @@ mod tests {
         let sessions = reopened.list_sessions().expect("registry");
         assert!(sessions.iter().any(|s| s.session_id == "fx-stored"));
         std::fs::remove_dir_all(root).ok();
+    }
+
+    /// Chat export (fixture): one request yields the canned file exactly once
+    /// (the snapshot that carries it is the only one that has it).
+    #[test]
+    fn export_session_delivers_the_file_once() {
+        let engine = ChatEngine::with_config(EngineConfig::default());
+        let rx = engine.receiver();
+        engine.start_fixture();
+        wait_snapshot(&rx, |s| s.active && s.can_submit, 5_000);
+        engine.export_session();
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut found = Vec::new();
+        while std::time::Instant::now() < deadline && found.is_empty() {
+            {
+                let guard = rx.lock().expect("rx mutex");
+                while let Ok(mut snapshot) = guard.try_recv() {
+                    if let Some(file) = snapshot.export.take() {
+                        found.push(file);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(found, vec![chat_export::fixture_export()]);
     }
 
     /// A duplicate submission within the 0.5 s window (mobile 3440-3443)

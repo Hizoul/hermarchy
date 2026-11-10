@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::chat::ChatSnapshot;
 use crate::chat_engine::ChatEngine;
+use crate::chat_export::{self, ExportFile};
 use crate::drafts::{DraftStore, default_drafts_path};
 
 /// Chatsmoke verdict statics — consumed by main.rs after the event loop
@@ -189,6 +190,9 @@ pub mod qobject {
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
+        // ── chat export: the save dialog's starting file URL (folder +
+        // the gateway's suggested name). Empty when no export is waiting.
+        #[qproperty(QString, export_url, cxx_name = "exportUrl", READ, NOTIFY = chat_changed)]
         // ── Q6 session switcher + composer: the bridge's own parallel data.
         // session_updated: epoch-ms strings parallel to sessionIds (the
         // switcher's relative times). composer_recalled: the Up/Down history
@@ -213,6 +217,25 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "chatsmokeFinish"]
         fn chatsmoke_finish(self: Pin<&mut Self>);
+
+        /// A finished export is waiting: QML opens the save dialog at
+        /// `exportUrl`, then calls `saveExport` with the chosen file.
+        #[qsignal]
+        #[cxx_name = "exportReady"]
+        fn export_ready(self: Pin<&mut Self>);
+
+        /// Chat menu "Export": request `session.export` for the active
+        /// session. The result arrives as `exportReady`.
+        #[qinvokable]
+        #[cxx_name = "exportSession"]
+        fn export_session(self: Pin<&mut Self>);
+
+        /// Write the waiting export to `url` (a `file://` URL from the
+        /// dialog). An empty url drops the export (dialog cancelled).
+        /// Returns true when the file was written.
+        #[qinvokable]
+        #[cxx_name = "saveExport"]
+        fn save_export(self: Pin<&mut Self>, url: &QString) -> bool;
 
         /// Snapshot pump: drains engine snapshots onto the properties (the
         /// main.qml Timer calls it; all Qt mutations stay on the GUI thread).
@@ -454,6 +477,7 @@ pub struct ChatRust {
     usage_labels: QStringList,
     usage_values: QStringList,
     usage_unavailable: bool,
+    export_url: QString,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
     engine: ChatEngine,
@@ -469,6 +493,8 @@ pub struct ChatRust {
     recall_back: Option<usize>,
     /// Q6: per-session composer drafts (persisted unless smoke/screenshot).
     drafts: DraftStore,
+    /// Chat export waiting for the save dialog (not a Qt property).
+    pending_export: Option<ExportFile>,
 }
 
 impl Default for ChatRust {
@@ -531,6 +557,8 @@ impl Default for ChatRust {
             usage_labels: QStringList::default(),
             usage_values: QStringList::default(),
             usage_unavailable: false,
+            export_url: QString::default(),
+            pending_export: None,
             chatsmoke,
             engine,
             engine_rx,
@@ -555,12 +583,18 @@ impl qobject::Chat {
             let rx = self.as_ref().rust().engine_rx.clone();
             let guard = rx.lock().expect("chat engine receiver mutex poisoned");
             let mut last: Option<ChatSnapshot> = None;
-            while let Ok(snapshot) = guard.try_recv() {
+            let mut exported: Option<ExportFile> = None;
+            while let Ok(mut snapshot) = guard.try_recv() {
+                // An export rides exactly one snapshot: keep it even when a
+                // newer snapshot coalesces over it.
+                if let Some(file) = snapshot.export.take() {
+                    exported = Some(file);
+                }
                 last = Some(snapshot);
             }
-            last
+            last.map(|snapshot| (snapshot, exported))
         };
-        let Some(snapshot) = newest else {
+        let Some((snapshot, exported)) = newest else {
             return;
         };
         let gateway_label = snapshot.gateway_label;
@@ -646,7 +680,46 @@ impl qobject::Chat {
             rust.usage_values = qsl(snapshot.usage.rows.iter().map(|(_, value)| value.clone()));
             rust.usage_unavailable = snapshot.usage.unavailable;
         });
+        if let Some(file) = exported {
+            let url = chat_export::path_to_file_url(
+                &chat_export::default_export_dir(home_dir().as_deref()).join(&file.filename),
+            );
+            self.as_mut().rust_mut().get_mut().pending_export = Some(file);
+            self.as_mut()
+                .rust_set(|rust| rust.export_url = QString::from(url.as_str()));
+            self.as_mut().export_ready();
+        }
         self.as_mut().chat_changed();
+    }
+
+    /// Chat menu "Export" (mobile `chat_menu_export_chat`).
+    pub fn export_session(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.export_session();
+        self.as_mut().chat_changed();
+    }
+
+    /// Save the waiting export to the dialog's file. Failures land on the
+    /// chat error line, like the other chat failures.
+    pub fn save_export(mut self: Pin<&mut Self>, url: &QString) -> bool {
+        let Some(file) = self.as_mut().rust_mut().get_mut().pending_export.take() else {
+            return false;
+        };
+        let url = url.to_string();
+        if url.is_empty() {
+            return false;
+        }
+        let path = chat_export::path_from_file_url(&url);
+        let saved = match chat_export::write_export(&path, &file.content) {
+            Ok(()) => true,
+            Err(e) => {
+                let message = format!("Could not save the chat export: {e}");
+                self.as_mut()
+                    .rust_set(|rust| rust.error = QString::from(message.as_str()));
+                false
+            }
+        };
+        self.as_mut().chat_changed();
+        saved
     }
 
     pub fn send(mut self: Pin<&mut Self>, text: &QString) {
@@ -974,6 +1047,11 @@ impl ChatRust {
         self.recall_back = None;
         self.composer_recalled = false;
     }
+}
+
+/// Home folder from `$HOME` (the export dialog's starting folder).
+fn home_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME").map(std::path::PathBuf::from)
 }
 
 fn prompt_kind_label(kind: &crate::chat_prompts::PromptKind) -> &'static str {

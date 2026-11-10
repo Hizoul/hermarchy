@@ -5846,3 +5846,14 @@ Desktop as built:
 - Not ported: mobile's "plugin-owned servers are read-only" disabled button
   (no button exists yet); mobile's `McpServerTestResponse` health test results
   (no test action on desktop yet).
+- **334ebb92 — `session.export` chat export (#1656) — ported.** Mobile
+  `app/.../ui/chat/ChatScreen.kt` (`chat_menu_export_chat`) calls `session.export`
+  with `{session_id, format: "md", redact: true}` and shares the result's
+  `content` (fallback `file`) as text; mobile `data/ws/contract/SessionExport.kt`
+  holds the params/result. Desktop keeps the same request, takes `content`
+  verbatim, and writes it to a file the user picks (default name = the
+  result's `filename`, basename only). It has no `file` fallback because a
+  server-side path cannot be read locally. `session.export` is in
+  `PROFILE_SCOPED_METHODS` (mobile `WsMethods.PROFILE_SCOPED_METHODS`).
+  Desktop code: `hermes-app/src/chat_export.rs`, `chat_engine.rs` (`request_export`),
+  `chat_bridge.rs` (`exportSession`, `saveExport`, `exportReady`).
