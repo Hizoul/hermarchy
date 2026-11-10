@@ -331,8 +331,10 @@ fn fixture_full_turn_reduces_and_persists_rows() {
         "user row persists (persist-then-send)"
     );
     assert!(
-        messages.iter().any(|m| m.role == Role::Assistant
-            && m.content == "I'll check the system state for you.\n"),
+        messages
+            .iter()
+            .any(|m| m.role == Role::Assistant
+                && m.content == "I'll check the system state for you.\n"),
         "the sealed narration persists"
     );
     assert!(
@@ -811,9 +813,7 @@ fn live_e2e_processes_spawn_kill_stopall() {
         |s| {
             s.rows
                 .iter()
-                .filter(|r| {
-                    r.kind == "agent" && r.text.contains("spawned") && r.status.is_empty()
-                })
+                .filter(|r| r.kind == "agent" && r.text.contains("spawned") && r.status.is_empty())
                 .count()
                 >= 2
         },
@@ -1019,10 +1019,7 @@ fn fixture_ops_position(line: &str) -> Option<usize> {
     fixture_ops_snapshot().iter().position(|op| op == line)
 }
 
-fn find_proc<'snap>(
-    snapshot: &'snap ChatSnapshot,
-    process_id: &str,
-) -> Option<&'snap ProcessView> {
+fn find_proc<'snap>(snapshot: &'snap ChatSnapshot, process_id: &str) -> Option<&'snap ProcessView> {
     snapshot
         .processes
         .iter()
@@ -1098,8 +1095,7 @@ fn fixture_prompts_answer_and_remove_through_the_wire_log() {
     engine.answer_approval("fx-approval-1", "once");
     let after_approval = wait_snapshot(&rx, |s| s.prompts.len() == 2, 5_000);
     assert_eq!(after_approval.prompts[0].id, "fx-clarify-1");
-    let approval_body =
-        json!({"id": "fx-approval-1", "result": {"choice": "once", "all": false}});
+    let approval_body = json!({"id": "fx-approval-1", "result": {"choice": "once", "all": false}});
     assert!(fixture_ops_contains(&format!(
         "server.respond {approval_body}"
     )));
@@ -1572,8 +1568,7 @@ fn slash_lines_route_locally_or_to_the_gateway_and_never_prompt() {
         &rx,
         |s| {
             s.rows.iter().any(|r| {
-                r.kind == "system"
-                    && r.text == "Unknown command /bogus — type / to see commands"
+                r.kind == "system" && r.text == "Unknown command /bogus — type / to see commands"
             })
         },
         5_000,
