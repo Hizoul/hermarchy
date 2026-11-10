@@ -16,6 +16,7 @@ mod chat_bridge;
 mod chat_engine;
 mod chat_export;
 mod chat_prompts;
+mod chat_rows;
 mod chrome;
 mod config;
 mod config_bridge;
