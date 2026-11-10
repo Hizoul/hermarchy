@@ -52,6 +52,13 @@ pub enum Notice {
         title: String,
         task_id: String,
     },
+    /// Card #1598: a kanban task on the selected board finished. Gated by the
+    /// Kanban alerts switch (#1657), not by the chat/approval switch.
+    KanbanCompleted {
+        board: String,
+        title: String,
+        task_id: String,
+    },
     /// Q10: a dangerous command waits for an approval (the window is not
     /// active). `command` is the redacted command, empty when omitted.
     ApprovalNeeded {
@@ -70,7 +77,8 @@ impl Notice {
             | Notice::TurnError { session_key, .. }
             | Notice::ApprovalNeeded { session_key, .. }
             | Notice::ClarifyNeeded { session_key, .. } => chat_target(session_key),
-            Notice::KanbanBlocked { board, task_id, .. } => {
+            Notice::KanbanBlocked { board, task_id, .. }
+            | Notice::KanbanCompleted { board, task_id, .. } => {
                 if task_id.is_empty() {
                     Target::Window
                 } else {
@@ -91,6 +99,9 @@ impl Notice {
                 format!("chat:{session_key}")
             }
             Notice::KanbanBlocked { board, .. } => format!("kanban:{board}"),
+            Notice::KanbanCompleted { board, task_id, .. } => {
+                format!("kanban-done:{board}:{task_id}")
+            }
             Notice::ApprovalNeeded { session_key, .. } => format!("approval:{session_key}"),
             Notice::ClarifyNeeded { session_key, .. } => format!("clarify:{session_key}"),
         }
@@ -274,6 +285,10 @@ pub fn decide(
             summary: format!("Kanban: {title} needs input"),
             body: String::new(),
         },
+        Notice::KanbanCompleted { title, .. } => Message {
+            summary: format!("Kanban: {title} done"),
+            body: String::new(),
+        },
         // Q10: the summary is the fixed copy the owner asked for; the body
         // is the command itself (not markdown: whitespace collapsed, cut).
         Notice::ClarifyNeeded { count, .. } => Message {
@@ -306,6 +321,7 @@ fn summary_for(title: &str) -> String {
 pub struct Gate {
     window_active: AtomicBool,
     enabled: AtomicBool,
+    kanban_enabled: AtomicBool,
     limiter: Mutex<RateLimiter>,
 }
 
@@ -316,6 +332,7 @@ impl Gate {
         Self {
             window_active: AtomicBool::new(true),
             enabled: AtomicBool::new(true),
+            kanban_enabled: AtomicBool::new(true),
             limiter: Mutex::new(RateLimiter::default()),
         }
     }
@@ -332,9 +349,22 @@ impl Gate {
         self.enabled.load(Ordering::SeqCst)
     }
 
+    /// Card #1657: the Kanban alerts switch. Off silences the kanban notices
+    /// (blocked and completed) only; chat and approval notices keep firing.
+    pub fn set_kanban_enabled(&self, enabled: bool) {
+        self.kanban_enabled.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn kanban_enabled(&self) -> bool {
+        self.kanban_enabled.load(Ordering::SeqCst)
+    }
+
     /// Decide and, when it passes, return the message. Pure apart from the
     /// atomics and the limiter lock.
     pub fn check(&self, notice: &Notice, now: Instant) -> Option<Message> {
+        if is_kanban(notice) && !self.kanban_enabled() {
+            return None;
+        }
         let mut limiter = self.limiter.lock().ok()?;
         decide(
             notice,
@@ -344,6 +374,14 @@ impl Gate {
             now,
         )
     }
+}
+
+/// True for the kanban notices (governed by the Kanban alerts switch).
+pub fn is_kanban(notice: &Notice) -> bool {
+    matches!(
+        notice,
+        Notice::KanbanBlocked { .. } | Notice::KanbanCompleted { .. }
+    )
 }
 
 impl Default for Gate {
@@ -567,6 +605,52 @@ mod tests {
                 t0
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn kanban_alerts_switch_silences_only_kanban_notices() {
+        let gate = Gate::new();
+        let t0 = Instant::now();
+        gate.set_window_active(false);
+        let kanban_done = Notice::KanbanCompleted {
+            board: "b".into(),
+            title: "Ship".into(),
+            task_id: "t_9".into(),
+        };
+        assert!(gate.kanban_enabled());
+        assert!(gate.check(&kanban_done, t0).is_some());
+        gate.set_kanban_enabled(false);
+        assert!(!gate.kanban_enabled());
+        assert!(gate.check(&kanban_done, t0).is_none(), "kanban silenced");
+        let blocked = Notice::KanbanBlocked {
+            board: "b".into(),
+            title: "Ask".into(),
+            task_id: "t_8".into(),
+        };
+        assert!(gate.check(&blocked, t0).is_none(), "blocked silenced too");
+        assert!(
+            gate.check(&done("Chat", "a"), t0).is_some(),
+            "chat notices keep firing"
+        );
+    }
+
+    #[test]
+    fn completed_notice_names_the_task_and_targets_it() {
+        let n = Notice::KanbanCompleted {
+            board: "b".into(),
+            title: "Ship".into(),
+            task_id: "t_9".into(),
+        };
+        let msg = decide(&n, false, true, &mut RateLimiter::default(), Instant::now())
+            .expect("a finished task notifies");
+        assert_eq!(msg.summary, "Kanban: Ship done");
+        assert_eq!(
+            n.target(),
+            Target::Kanban {
+                board: "b".into(),
+                task_id: "t_9".into()
+            }
         );
     }
 

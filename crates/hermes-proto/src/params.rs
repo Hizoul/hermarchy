@@ -1163,6 +1163,63 @@ impl PluginSettingFieldType {
         &["string", "number", "boolean", "enum", "secret", "json"];
 }
 
+/// One plugin the unattended `update_all` sweep touched (mobile
+/// `PluginUpdateAllRow`). `status == "needs_review"` means the update
+/// widened a pin or failed the caution scan and waits for the plugin's own
+/// update flow; nothing is accepted on the user's behalf.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginUpdateAllRow {
+    pub name: String,
+    pub status: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+/// One installed plugin the sweep left alone, with the backend's reason
+/// (mobile `PluginUpdateAllSkip`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginUpdateAllSkip {
+    pub name: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+/// `plugins.manage {action: "update_all"}` result (mobile
+/// `PluginUpdateAllResult`). Tolerant reader: every key defaults.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct PluginUpdateAllResult {
+    #[serde(default)]
+    pub results: Vec<PluginUpdateAllRow>,
+    #[serde(default)]
+    pub skipped: Vec<PluginUpdateAllSkip>,
+    #[serde(default)]
+    pub current: i64,
+}
+
+/// `plugins.manage {action: "auto_update"}` state (mobile
+/// `PluginAutoUpdateState`): the profile's `plugins.auto_apply` switch and
+/// the check cadence in hours (the backend default is 24).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginAutoUpdateState {
+    #[serde(default, rename = "auto_apply")]
+    pub auto_apply: bool,
+    #[serde(default = "default_check_hours")]
+    pub check_hours: i64,
+}
+
+fn default_check_hours() -> i64 {
+    24
+}
+
+impl Default for PluginAutoUpdateState {
+    fn default() -> Self {
+        Self {
+            auto_apply: false,
+            check_hours: default_check_hours(),
+        }
+    }
+}
+
 /// `plugins.manage` result (fixture `PluginsManageResult`,
 /// `additionalProperties: false`, NO required keys — `{}` legal, the
 /// tolerant pass-through the card mandates). Reader is exactly the fields
@@ -2219,6 +2276,37 @@ mod tests {
                 .is_err(),
             "untyped fixture actions must not silently decode to a default verb"
         );
+    }
+
+    #[test]
+    fn plugin_update_all_and_auto_update_read_tolerantly() {
+        // Full sweep reply: the mobile field names, snake_case on the wire.
+        let sweep: PluginUpdateAllResult = serde_json::from_value(serde_json::json!({
+            "results": [
+                {"name": "a", "status": "updated", "detail": "1.1"},
+                {"name": "b", "status": "needs_review"}
+            ],
+            "skipped": [{"name": "c", "reason": "pinned"}],
+            "current": 4
+        }))
+        .unwrap();
+        assert_eq!(sweep.results.len(), 2);
+        assert_eq!(sweep.results[1].status, "needs_review");
+        assert_eq!(sweep.results[1].detail, "", "detail defaults");
+        assert_eq!(sweep.skipped[0].reason, "pinned");
+        assert_eq!(sweep.current, 4);
+        // `{}` is legal: every key defaults.
+        let empty: PluginUpdateAllResult = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(empty, PluginUpdateAllResult::default());
+        // Auto-update: `auto_apply` is the wire key; `check_hours` defaults to 24.
+        let state: PluginAutoUpdateState =
+            serde_json::from_value(serde_json::json!({"auto_apply": true})).unwrap();
+        assert!(state.auto_apply);
+        assert_eq!(state.check_hours, 24);
+        let explicit: PluginAutoUpdateState =
+            serde_json::from_value(serde_json::json!({"auto_apply": false, "check_hours": 6}))
+                .unwrap();
+        assert_eq!(explicit.check_hours, 6);
     }
 
     #[test]

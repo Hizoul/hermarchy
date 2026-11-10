@@ -38,6 +38,29 @@ pub struct Skill {
     pub pinned: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_files: Option<Vec<String>>,
+    /// Lock against agent edits (mobile `Skill.locked`, #385). Absent on
+    /// gateways that predate the lock: callers treat `None` as unlocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+}
+
+/// `PUT api/skills/lock` body (mobile `LockSkillRequest` field-for-field).
+/// `profile` is never populated by the desktop: the REST client is already
+/// bound to the active profile, so the field stays for gateways that read it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockSkillRequest {
+    pub name: String,
+    pub locked: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+}
+
+/// `PUT api/skills/lock` response (mobile `LockSkillResponse`): all required.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockSkillResponse {
+    pub ok: bool,
+    pub name: String,
+    pub locked: bool,
 }
 
 /// One hub skill in search results / featured lists / the scan preview
@@ -226,6 +249,19 @@ impl RestClient {
             message: e.to_string(),
         })?;
         self.request_unit(reqwest::Method::PUT, "api/skills/toggle", &[], Some(body))
+            .await
+    }
+
+    /// `PUT api/skills/lock` (mobile `Response<LockSkillResponse>`). The
+    /// caller checks `ok` and that `name` matches before trusting `locked`.
+    pub async fn lock_skill(
+        &self,
+        request: LockSkillRequest,
+    ) -> Result<LockSkillResponse, RestError> {
+        let body = serde_json::to_value(&request).map_err(|e| RestError::Decode {
+            message: e.to_string(),
+        })?;
+        self.request_json(reqwest::Method::PUT, "api/skills/lock", &[], Some(body))
             .await
     }
 
@@ -513,5 +549,38 @@ mod tests {
         // no encodeDefaults-skip on it — identifier is a REQUIRED ctor arg).
         let empty: Value = serde_json::to_value(SkillHubInstallRequest::default()).unwrap();
         assert_eq!(empty, serde_json::json!({"identifier": ""}));
+    }
+
+    #[test]
+    fn lock_skill_wire_shapes_match_mobile() {
+        // Request: `profile` omitted when unset (mobile sends it only when known).
+        let req = serde_json::to_value(LockSkillRequest {
+            name: "nowcast".into(),
+            locked: true,
+            profile: None,
+        })
+        .unwrap();
+        assert_eq!(req, serde_json::json!({"name": "nowcast", "locked": true}));
+        // Response: all three keys required; a missing `locked` is a decode error.
+        let resp: LockSkillResponse = serde_json::from_value(
+            serde_json::json!({"ok": true, "name": "nowcast", "locked": true}),
+        )
+        .unwrap();
+        assert!(resp.ok && resp.locked);
+        assert!(
+            serde_json::from_value::<LockSkillResponse>(
+                serde_json::json!({"ok": true, "name": "nowcast"})
+            )
+            .is_err()
+        );
+        // The list row: `locked` absent reads as None (pre-lock gateways).
+        let row: Skill =
+            serde_json::from_value(serde_json::json!({"name": "a", "enabled": true})).unwrap();
+        assert_eq!(row.locked, None);
+        let locked: Skill = serde_json::from_value(
+            serde_json::json!({"name": "a", "enabled": true, "locked": true}),
+        )
+        .unwrap();
+        assert_eq!(locked.locked, Some(true));
     }
 }

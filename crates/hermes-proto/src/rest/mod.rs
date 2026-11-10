@@ -79,10 +79,10 @@ pub use plugins::{
     PluginVisibilityRequest, PluginsHubProviders, PluginsHubResponse, ProviderOption,
 };
 pub use skills::{
-    HubSkill, SaveSkillContentRequest, Skill, SkillContentResponse, SkillHubInstallRequest,
-    SkillHubInstalledEntry, SkillHubPreviewResponse, SkillHubSearchResponse, SkillHubSource,
-    SkillHubSourcesResponse, SkillHubUninstallRequest, SkillScanFinding, SkillScanResponse,
-    ToggleSkillRequest,
+    HubSkill, LockSkillRequest, LockSkillResponse, SaveSkillContentRequest, Skill,
+    SkillContentResponse, SkillHubInstallRequest, SkillHubInstalledEntry, SkillHubPreviewResponse,
+    SkillHubSearchResponse, SkillHubSource, SkillHubSourcesResponse, SkillHubUninstallRequest,
+    SkillScanFinding, SkillScanResponse, ToggleSkillRequest,
 };
 
 /// Non-interactive service credential provider; never a sign-in option

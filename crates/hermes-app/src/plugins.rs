@@ -24,8 +24,9 @@ use std::sync::{Arc, Mutex};
 
 use hermes_proto::methods::PLUGINS_MANAGE;
 use hermes_proto::params::{
-    AgentPluginRow, PluginServerRow, PluginSettingField, PluginSettingFieldType, PluginsAction,
-    PluginsManageParams, PluginsManageResult,
+    AgentPluginRow, PluginAutoUpdateState, PluginServerRow, PluginSettingField,
+    PluginSettingFieldType, PluginUpdateAllResult, PluginsAction, PluginsManageParams,
+    PluginsManageResult,
 };
 use hermes_proto::rest::{
     AgentPluginInstallBody, AuthMode, DashboardPluginMeta, EnvVarUpdate, PluginCatalogEntry,
@@ -292,7 +293,45 @@ pub fn manage_settings_params(key: &str, values: Map<String, Value>) -> PluginsM
     }
 }
 
-/// `plugins.manage` `{action: "remove", name}` (mobile `PluginRemovalRepository`).
+/// `plugins.manage {action: "update_all"}` params (untyped on purpose: the
+/// fixture `PluginsAction` enum does not list `update_all`; see
+/// `docs/protocol-notes.md`, Plugins update-all).
+pub fn manage_update_all_params() -> Value {
+    serde_json::json!({ "action": "update_all" })
+}
+
+/// `plugins.manage {action: "auto_update"}`: a read when `enable` is None,
+/// otherwise the write with `enable`. Untyped for the same fixture reason.
+pub fn manage_auto_update_params(enable: Option<bool>) -> Value {
+    match enable {
+        Some(enable) => serde_json::json!({ "action": "auto_update", "enable": enable }),
+        None => serde_json::json!({ "action": "auto_update" }),
+    }
+}
+
+/// The one-line toast after an `update_all` sweep (mobile
+/// `PluginsViewModel` update-all summary).
+pub fn update_all_summary(sweep: &PluginUpdateAllResult) -> String {
+    let review = sweep
+        .results
+        .iter()
+        .filter(|r| r.status == "needs_review")
+        .count();
+    let updated = sweep.results.len() - review;
+    let mut parts = vec![format!("{updated} updated")];
+    if review > 0 {
+        parts.push(format!("{review} need review"));
+    }
+    if !sweep.skipped.is_empty() {
+        parts.push(format!("{} skipped", sweep.skipped.len()));
+    }
+    if sweep.current > 0 {
+        parts.push(format!("{} already current", sweep.current));
+    }
+    format!("Update all: {}", parts.join(", "))
+}
+
+/// `plugins.manage {action: "remove", name}` (mobile `PluginRemovalRepository`).
 pub fn manage_remove_params(name: &str) -> PluginsManageParams {
     PluginsManageParams {
         action: PluginsAction::Remove,
@@ -410,6 +449,14 @@ pub struct PluginsSnapshot {
     pub error_auth_stale: bool,
     pub toast: String,
     pub busy_row: String,
+    /// `update_all` sweep in flight (the Update-all button is disabled).
+    pub update_all_busy: bool,
+    /// `plugins.auto_apply` write in flight.
+    pub auto_update_busy: bool,
+    /// The profile's auto-update switch (`plugins.manage auto_update`).
+    pub auto_apply: bool,
+    /// The check cadence in hours (`check_hours`).
+    pub check_hours: i64,
     pub install_busy: bool,
     /// Bumps once per successful URL install — the QML clears its field on change.
     pub install_done_seq: u64,
@@ -470,6 +517,12 @@ pub enum PluginsOp {
         name: String,
     },
     ConfirmRemove,
+    /// Card #1783: unattended update of every plugin the backend plan moves.
+    UpdateAll,
+    /// Card #1783: write the profile's `plugins.auto_apply` switch.
+    SetAutoUpdate {
+        enable: bool,
+    },
     CancelRemove,
     SetMemoryProvider {
         name: String,
@@ -612,6 +665,14 @@ impl PluginsEngine {
 
     pub fn confirm_remove(&self) {
         self.send(PluginsOp::ConfirmRemove);
+    }
+
+    pub fn update_all(&self) {
+        self.send(PluginsOp::UpdateAll);
+    }
+
+    pub fn set_auto_update(&self, enable: bool) {
+        self.send(PluginsOp::SetAutoUpdate { enable });
     }
 
     pub fn cancel_remove(&self) {
@@ -798,6 +859,10 @@ struct EngineTask {
     error_auth_stale: bool,
     toast: String,
     busy_row: String,
+    update_all_busy: bool,
+    auto_update_busy: bool,
+    auto_apply: bool,
+    check_hours: i64,
     install_busy: bool,
     install_done_seq: u64,
     providers_busy: bool,
@@ -842,6 +907,10 @@ impl EngineTask {
             error_auth_stale: false,
             toast: String::new(),
             busy_row: String::new(),
+            update_all_busy: false,
+            auto_update_busy: false,
+            auto_apply: false,
+            check_hours: 24,
             install_busy: false,
             install_done_seq: 0,
             providers_busy: false,
@@ -912,6 +981,10 @@ impl EngineTask {
             error_auth_stale: self.error_auth_stale,
             toast: self.toast.clone(),
             busy_row: self.busy_row.clone(),
+            update_all_busy: self.update_all_busy,
+            auto_update_busy: self.auto_update_busy,
+            auto_apply: self.auto_apply,
+            check_hours: self.check_hours,
             install_busy: self.install_busy,
             install_done_seq: self.install_done_seq,
             providers_busy: self.providers_busy,
@@ -1050,6 +1123,8 @@ impl EngineTask {
                 self.dirty = true;
             }
             PluginsOp::ConfirmRemove => self.op_confirm_remove().await,
+            PluginsOp::UpdateAll => self.op_update_all().await,
+            PluginsOp::SetAutoUpdate { enable } => self.op_set_auto_update(enable).await,
             PluginsOp::SetMemoryProvider { name } => {
                 self.memory_provider = name;
                 self.dirty = true;
@@ -1175,6 +1250,7 @@ impl EngineTask {
                 self.error = format!("Failed to load plugins: {message}");
             }
         }
+        self.load_auto_update().await;
         self.loading = false;
         self.refresh_seq += 1;
         self.dirty = true;
@@ -1423,6 +1499,90 @@ impl EngineTask {
                 self.toast = format!("Failed to update plugin: {message}");
                 self.dirty = true;
             }
+        }
+    }
+
+    /// `plugins.manage {action: "update_all"}` (mobile `updateAll`): one
+    /// unattended sweep; the summary toast says what moved.
+    async fn op_update_all(&mut self) {
+        if self.ws.is_none() {
+            self.error = "Connect to a dashboard first (Connect screen).".to_owned();
+            self.dirty = true;
+            return;
+        }
+        if self.update_all_busy {
+            return;
+        }
+        self.update_all_busy = true;
+        self.dirty = true;
+        let result = self
+            .ws
+            .as_ref()
+            .expect("checked")
+            .call(PLUGINS_MANAGE.name, manage_update_all_params())
+            .await;
+        self.update_all_busy = false;
+        match result {
+            Ok(value) => match serde_json::from_value::<PluginUpdateAllResult>(value) {
+                Ok(sweep) => {
+                    self.toast = update_all_summary(&sweep);
+                    self.op_refresh().await;
+                }
+                Err(err) => self.toast = format!("Failed to update all plugins: {err}"),
+            },
+            Err(err) => self.toast = format!("Failed to update all plugins: {err}"),
+        }
+        self.dirty = true;
+    }
+
+    /// `plugins.manage {action: "auto_update", enable}` (mobile
+    /// `setAutoUpdate`). The reply is the state the backend now reports.
+    async fn op_set_auto_update(&mut self, enable: bool) {
+        if self.ws.is_none() || self.auto_update_busy {
+            return;
+        }
+        self.auto_update_busy = true;
+        self.dirty = true;
+        let result = self
+            .ws
+            .as_ref()
+            .expect("checked")
+            .call(PLUGINS_MANAGE.name, manage_auto_update_params(Some(enable)))
+            .await;
+        self.auto_update_busy = false;
+        match result {
+            Ok(value) => {
+                let state =
+                    serde_json::from_value::<PluginAutoUpdateState>(value).unwrap_or_default();
+                self.auto_apply = state.auto_apply;
+                self.check_hours = state.check_hours;
+                self.toast = if state.auto_apply {
+                    "Plugin auto-update is on".to_owned()
+                } else {
+                    "Plugin auto-update is off".to_owned()
+                };
+            }
+            Err(err) => {
+                self.toast = format!("Failed to change auto-update: {err}");
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Read the profile's auto-update switch on refresh. A failure keeps the
+    /// last known state and stays silent: the switch is secondary to the list.
+    async fn load_auto_update(&mut self) {
+        let Some(ws) = self.ws.as_ref() else {
+            return;
+        };
+        if let Ok(value) = ws
+            .call(PLUGINS_MANAGE.name, manage_auto_update_params(None))
+            .await
+            && let Ok(state) = serde_json::from_value::<PluginAutoUpdateState>(value)
+        {
+            self.auto_apply = state.auto_apply;
+            self.check_hours = state.check_hours;
+            self.dirty = true;
         }
     }
 
@@ -1943,6 +2103,54 @@ pub fn smoke_check() -> Result<(), String> {
 mod tests {
     use super::*;
     use hermes_proto::params::PluginServerState;
+
+    #[test]
+    fn update_all_summary_counts_review_skips_and_current() {
+        let sweep = PluginUpdateAllResult {
+            results: vec![
+                hermes_proto::params::PluginUpdateAllRow {
+                    name: "a".into(),
+                    status: "updated".into(),
+                    detail: String::new(),
+                },
+                hermes_proto::params::PluginUpdateAllRow {
+                    name: "b".into(),
+                    status: "needs_review".into(),
+                    detail: String::new(),
+                },
+            ],
+            skipped: vec![hermes_proto::params::PluginUpdateAllSkip {
+                name: "c".into(),
+                reason: "pinned".into(),
+            }],
+            current: 3,
+        };
+        assert_eq!(
+            update_all_summary(&sweep),
+            "Update all: 1 updated, 1 need review, 1 skipped, 3 already current"
+        );
+        assert_eq!(
+            update_all_summary(&PluginUpdateAllResult::default()),
+            "Update all: 0 updated"
+        );
+    }
+
+    #[test]
+    fn auto_update_params_are_read_or_write() {
+        assert_eq!(
+            manage_auto_update_params(None),
+            serde_json::json!({"action": "auto_update"})
+        );
+        assert_eq!(
+            manage_auto_update_params(Some(true)),
+            serde_json::json!({"action": "auto_update", "enable": true})
+        );
+        assert_eq!(
+            manage_update_all_params(),
+            serde_json::json!({"action": "update_all"})
+        );
+    }
+
     use hermes_proto::rest::ProviderOption;
     use hermes_proto::rest::plugins::{PluginCatalogCapabilities, PluginManifestData};
 

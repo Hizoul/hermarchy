@@ -51,6 +51,36 @@ Item {
             }
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: Theme.spaceMd
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spaceXs
+
+                Label {
+                    text: qsTr("Kanban alerts")
+                    font.pixelSize: Theme.fontDefault
+                    color: Theme.colorText
+                }
+
+                Label {
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("App-local setting. While the window is not active, a kanban task that finishes or needs input shows a desktop notification. Turn it off to silence only kanban alerts; chat notices are unaffected.")
+                    font.pixelSize: Theme.fontSmall
+                    color: Theme.colorTextDim
+                }
+            }
+
+            HSwitch {
+                checked: shell.kanbanAlerts
+                activeFocusOnTab: true
+                onToggled: shell.setKanbanAlerts(checked)
+            }
+        }
+
         Item { Layout.fillHeight: true }
     }
 }
