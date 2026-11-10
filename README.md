@@ -111,7 +111,7 @@ Desktop notifications have no key; toggle them from the palette.
 |----|--------|------|
 | `chat.focus_composer` | Focus composer | `Ctrl+L` |
 | `chat.open_switcher` | Switch session | `Ctrl+K` |
-| `chat.send` | Send message (steers a running turn) | `Enter` |
+| `chat.send` | Send message (steers a running turn) | `Shift+Enter` |
 | `chat.recall_prev` | Recall previous message (empty composer) | `Up` |
 | `chat.recall_next` | Recall next message, or clear back to empty | `Down` |
 | `chat.escape` | Interrupt running turn, or leave the composer | `Esc` |

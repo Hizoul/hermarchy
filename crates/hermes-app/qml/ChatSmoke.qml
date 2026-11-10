@@ -136,6 +136,30 @@ ApplicationWindow {
         y: 600
         width: 640
     }
+    // Card t_c127a985: a sink that records every composer key it is handed
+    // and takes Shift+Enter (the send), as the registry's chat.send does.
+    QtObject {
+        id: sendShell
+        property int calls: 0
+        property int sends: 0
+        function handleKey(key, mods, text) {
+            calls += 1
+            if (key === Qt.Key_Return && (mods & Qt.ShiftModifier)) {
+                sends += 1
+                return true
+            }
+            return false
+        }
+    }
+    ChatComposer {
+        id: composerEnter
+        chat: chat
+        shell: sendShell
+        draftKey: "smoke-composer-enter"
+        x: 0
+        y: 640
+        width: 640
+    }
     TestCase {
         id: keys
         name: "composerKeys"
@@ -156,13 +180,28 @@ ApplicationWindow {
         const declined = composerDeclined.text
         composerConsumed.forceActiveFocus()
         keys.keyClick(Qt.Key_Space, 0)
-        driver.running = true
         check(declined === " ",
               "t_3db2cca7: a Space the prompt declines is typed in the composer",
               "text=[" + declined + "]")
         check(composerConsumed.text === "" && consumingShell.spaces === 1,
               "t_3db2cca7: a Space the prompt consumes is not typed in the composer",
               "text=[" + composerConsumed.text + "] spaces=" + consumingShell.spaces)
+        // t_c127a985: plain Enter inserts a newline and never reaches the
+        // registry; Shift+Enter is handed to the registry (the send) and
+        // types no newline.
+        composerEnter.forceActiveFocus()
+        keys.keyClick(Qt.Key_Return, 0)
+        const enterText = composerEnter.text
+        const enterCalls = sendShell.calls
+        keys.keyClick(Qt.Key_Return, Qt.ShiftModifier)
+        const shiftText = composerEnter.text
+        check(enterText === "\n" && enterCalls === 0,
+              "t_c127a985: Enter inserts a newline without reaching the registry",
+              "text=[" + enterText + "] calls=" + enterCalls)
+        check(shiftText === "\n" && sendShell.sends === 1,
+              "t_c127a985: Shift+Enter sends through the registry and types no newline",
+              "text=[" + shiftText + "] sends=" + sendShell.sends)
+        driver.running = true
     }
 
     // Clipboard probe: paste() reads what the transcript copied.

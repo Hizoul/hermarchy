@@ -209,7 +209,7 @@ pub mod qobject {
         #[cxx_name = "pumpChats"]
         fn pump_chats(self: Pin<&mut Self>);
 
-        /// Composer submission. Enter/Shift+Enter were resolved in QML; the
+        /// Composer submission. Shift+Enter was resolved in QML; the
         /// bridge decides steer-vs-submit from the live `turning` mirror
         /// (the engine re-checks the streaming state before steering).
         #[qinvokable]

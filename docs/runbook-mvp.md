@@ -98,7 +98,7 @@ container/run.sh hostnet env LIVE_GW_URL=http://127.0.0.1:9219 LIVE_GW_AUTH=spa 
 ## 4. One streamed turn (GUI)
 
 Type a deterministic prompt — e.g. `Reply with exactly: ok` — and press
-**Enter** (no modifiers; Shift+Enter inserts a newline instead).
+**Shift+Enter** (plain Enter inserts a newline instead).
 
 Pass: a user row appears immediately; an agent row opens and **grows live**
 during the stream; the turn finalizes; rows persist to the local store

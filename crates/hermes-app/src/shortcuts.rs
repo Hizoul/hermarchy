@@ -394,6 +394,12 @@ const KEYS_COMMIT: [KeyCombo; 2] = [
     KeyCombo::key(qt::KEY_RETURN, 0),
     KeyCombo::key(qt::KEY_ENTER, 0),
 ];
+// Composer send (QML owner rule: Shift+Enter sends, plain Enter is a newline).
+// Keypad Enter follows the same rule, so only the Shift forms are listed.
+const KEYS_CHAT_SEND: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_RETURN, qt::MOD_SHIFT),
+    KeyCombo::key(qt::KEY_ENTER, qt::MOD_SHIFT),
+];
 
 // Q3 kanban keyboard. Plain letters are TEXT combos (key code OR printable
 // text, Ctrl/Alt/Meta absent): they only reach this table when no text field
@@ -910,9 +916,9 @@ pub static REGISTRY: [ShortcutAction; 89] = [
         scopes: &SCOPE_ALWAYS,
     },
     // Q6 composer-local keys. The composer forwards these keys to the
-    // registry only under the conditions QML checks (Enter always; Up/Down
-    // in an empty or recalled composer; PgUp/PgDn in an empty composer), so
-    // the palette lists exactly what the keyboard does.
+    // registry only under the conditions QML checks (Shift+Enter always;
+    // Up/Down in an empty or recalled composer; PgUp/PgDn in an empty
+    // composer), so the palette lists exactly what the keyboard does.
     ShortcutAction {
         id: "chat.open_switcher",
         action_id: ActionId::OpenSwitcher,
@@ -960,8 +966,8 @@ pub static REGISTRY: [ShortcutAction; 89] = [
         id: "chat.send",
         action_id: ActionId::ChatSend,
         label: "Send message (steers a running turn)",
-        sequence: "Enter",
-        keys: &KEYS_COMMIT,
+        sequence: "Shift+Enter",
+        keys: &KEYS_CHAT_SEND,
         scopes: &SCOPE_SCREEN_CHAT,
     },
     ShortcutAction {
@@ -1759,6 +1765,34 @@ mod tests {
             )
             .is_some()
         );
+    }
+
+    #[test]
+    fn composer_send_is_shift_enter_and_listed_as_such() {
+        // Owner rule: Shift+Enter sends; plain Enter is a newline in the
+        // composer, so no registry row may claim it in chat scope.
+        let send = action_by_id("chat.send").expect("chat.send is registered");
+        assert_eq!(send.sequence, "Shift+Enter");
+        assert_eq!(
+            dispatch(&ctx("chat"), &ev(qt::KEY_RETURN, qt::MOD_SHIFT, "\r")).map(|a| a.id),
+            Some("chat.send")
+        );
+        assert_eq!(
+            dispatch(
+                &ctx("chat"),
+                &ev(qt::KEY_ENTER, qt::MOD_KEYPAD | qt::MOD_SHIFT, "\r")
+            )
+            .map(|a| a.id),
+            Some("chat.send")
+        );
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_RETURN, 0, "\r")).is_none());
+        assert!(dispatch(&ctx("chat"), &ev(qt::KEY_ENTER, qt::MOD_KEYPAD, "\r")).is_none());
+        // The palette lists the same keys the keyboard does.
+        let listed = listed_actions("chat")
+            .into_iter()
+            .find(|a| a.id == "chat.send")
+            .expect("chat.send is listed on chat");
+        assert_eq!(listed.sequence, "Shift+Enter");
     }
 
     #[test]

@@ -1648,17 +1648,27 @@ mod tests {
             press(&mut shell, qt::KEY_DOWN, 0, "").1,
             chat("chat.recall_next")
         );
+        // Owner rule: Shift+Enter sends (keypad Enter too); plain Enter is a
+        // newline, so the registry passes it to the composer's TextArea.
         assert_eq!(
-            press(&mut shell, qt::KEY_RETURN, 0, "\r").1,
+            press(&mut shell, qt::KEY_RETURN, SHIFT, "\r").1,
             chat("chat.send")
         );
         assert_eq!(
-            press(&mut shell, qt::KEY_ENTER, qt::MOD_KEYPAD, "\r").1,
+            press(&mut shell, qt::KEY_ENTER, qt::MOD_KEYPAD | SHIFT, "\r").1,
             chat("chat.send"),
-            "keypad Enter sends too"
+            "Shift+keypad Enter sends too"
         );
-        // Shift+Enter is a newline: the registry does not claim it.
-        assert_eq!(press(&mut shell, qt::KEY_RETURN, SHIFT, "\r").0, Step::Pass);
+        assert_eq!(
+            press(&mut shell, qt::KEY_RETURN, 0, "\r").0,
+            Step::Pass,
+            "plain Enter is a newline: the registry does not claim it"
+        );
+        assert_eq!(
+            press(&mut shell, qt::KEY_ENTER, qt::MOD_KEYPAD, "\r").0,
+            Step::Pass,
+            "plain keypad Enter is a newline too"
+        );
         assert_eq!(
             press(&mut shell, qt::key_ascii(b'.'), CTRL, ".").1,
             chat("chat.interrupt")
