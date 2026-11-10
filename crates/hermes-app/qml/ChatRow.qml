@@ -37,6 +37,11 @@ Item {
     function bodyEdit() {
         return body.item && body.item.edit ? body.item.edit : null
     }
+    // The agent row's hover Copy button (null for other roles); the smoke
+    // reads its geometry to prove hover never reflows the message.
+    function copyButton() {
+        return body.item && body.item.copyButton ? body.item.copyButton : null
+    }
 
     // Links: Qt's rich text paints anchors in its built-in blue, unreadable on
     // dark themes, and TextEdit has no linkColor. The theme's link token goes
@@ -156,6 +161,7 @@ Item {
         Column {
             id: agentRoot
             property alias edit: bodyText
+            property alias copyButton: copyAgent
             width: row.width
             spacing: Theme.spaceXs
 
@@ -252,7 +258,10 @@ Item {
                     }
                 }
             }
+            // Action bar: the Copy button's slot is always laid out, so
+            // hover only fades it in and never changes the message height.
             Row {
+                id: agentActions
                 spacing: Theme.spaceSm
                 Text {
                     text: row.stamp
@@ -262,8 +271,10 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                 }
                 HButton {
+                    id: copyAgent
                     text: qsTr("Copy")
-                    visible: hover.hovered
+                    opacity: hover.hovered || activeFocus ? 1 : 0
+                    enabled: hover.hovered || activeFocus
                     activeFocusOnTab: true
                     onClicked: row.transcript.copyText(row.raw)
                 }
