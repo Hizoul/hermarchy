@@ -787,16 +787,16 @@ impl EngineTask {
 
 /// One wired connection: the REST client plus the WS config and credential
 /// source the insights lane connects with (same profile, same secrets).
-struct Wired {
+pub(crate) struct Wired {
     id: String,
     rest: Arc<RestClient>,
-    ws: WsConfig,
-    credential: Box<dyn CredentialSource>,
+    pub(crate) ws: WsConfig,
+    pub(crate) credential: Box<dyn CredentialSource>,
 }
 
 /// Build the REST client for one saved connection profile, and the WS side
 /// from the same secrets. The error is view copy (no secrets).
-async fn wire_rest(profiles: &ProfileStore, profile_id: &str) -> Result<Wired, String> {
+pub(crate) async fn wire_rest(profiles: &ProfileStore, profile_id: &str) -> Result<Wired, String> {
     let snapshot = profiles.snapshot();
     let profile = if profile_id.is_empty() {
         snapshot.selected().cloned()

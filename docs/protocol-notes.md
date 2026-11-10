@@ -5857,3 +5857,52 @@ Desktop as built:
   `PROFILE_SCOPED_METHODS` (mobile `WsMethods.PROFILE_SCOPED_METHODS`).
   Desktop code: `hermes-app/src/chat_export.rs`, `chat_engine.rs` (`request_export`),
   `chat_bridge.rs` (`exportSession`, `saveExport`, `exportReady`).
+## Model picker and session model (mobile v3.0.1 — card t_b21eabfd, 2026-11-07)
+
+- **02f68d21 — `/model reset` is a registry command — ported.** Mobile
+  `ui/chat/ChatModelSwitchDelegate.kt` (`resetSessionModel` → `handleModelSwitch("/model reset")`)
+  sends `config.set` `{key: "model", value: "reset", session_id}` (`ConfigModel.kt`). Desktop:
+  `slash.rs` routes exactly `/model reset` to `Route::ModelReset` (`is_model_reset`), listed in
+  the menu as `/model reset`; `/model <anything else>` stays deferred. `chat_engine.rs`
+  `op_model_reset` makes the call, then refreshes `session.usage`. A non-`model` `key` in the
+  answer is refused. The `value` echo is used only when it names a model (older gateways echo
+  `reset`).
+- **6687a3d1 — session model follows live usage — ported, reduced.** Mobile
+  `ChatWsEventReducer.kt` `applyUsageSnapshot` (model rule: same label ignoring case, or the bare
+  model under the current `provider/` prefix, keeps the label). Desktop: `chat.rs`
+  `EngineState::follow_model` runs from `apply_usage`; the meter's Model row shows
+  `session_model` (`usage.rs` `meter_for_session`). Not ported: mobile's turn-generation fencing
+  (desktop has no per-turn usage payload path; `session.usage` is always a request), and the
+  `confirmModelIfChanged` hook into the switch delegate (desktop has no chat switch delegate).
+- **99c5c369 — provider on pinned picker rows — largely pre-existing.** Desktop picker rows already
+  show the provider name (`CatalogRow.provider_name`, `pickerRowProviderNames`). Desktop has no
+  pinned-model section, so there is no pinned row to label.
+- **886d4c38 — Daybreak switch, capability-gated — ported.** Mobile `data/model/ModelOption.kt`
+  `ModelCapabilities.daybreak` (per model, from the catalog; present-and-true = eligible, it does
+  NOT mean enabled). Value: `config.get` / `config.set` with `key: "daybreak"`; the answer's
+  `value` is a JSON boolean (strings accepted defensively; mobile `parseDaybreakConfigValue`).
+  Writes send `value: "true"|"false"` (strings). Desktop: `rest/model.rs` `ModelCapabilities.daybreak`;
+  `model.rs` `daybreak_listed` gates the switch; the Model engine owns a gateway WS wired from the
+  same profile via `analytics::wire_rest` (`wire_ws`). `settings/model.qml` shows the switch only
+  when `daybreakListed`. Mobile's generation fencing is not ported (the desktop engine applies
+  ops serially).
+- **ac9d06bb (#1576) — provider usage chip — ported.** Mobile `data/model/ProviderUsageStatus.kt`
+  (`usageStatus`): a provider-wide `limit` (scope not `models`, or no model list) is active until
+  `resets_at` (unreadable or missing = active); otherwise the tightest `usage.windows` entry
+  (scope not `model`, reset not past) with `used_percent`, and the chip shows at ≤20% left
+  (critical at ≤10%). Desktop: `rest/model.rs` `ProviderUsage` / `UsageWindow` / `ProviderLimit`;
+  `model.rs` `provider_usage_status` + `usage_chip`. Chip text is English, times are UTC
+  (`YYYY-MM-DD HH:MM UTC`), where mobile uses the device locale. Shown per picker row (the
+  desktop picker is flat, with no provider headers), warn-colored when limited or critical.
+- Traced fields: `resets_at` values are OffsetDateTime strings (`parse_rfc3339_epoch` accepts the
+  same forms). Mobile source: `data/model/ProviderUsageStatus.kt`, `ui/model/components/ProviderUsageChip.kt`.
+- **6687a3d1 composer model — ported (round 2).** Mobile `ComposerToolbar.kt` `currentSessionModel`
+  shows the session model in the composer toolbar. Desktop: `ChatSnapshot.session_model` (typed, from
+  `EngineState.session_model`) → `Chat.sessionModel` → a `Model: …` label above the composer
+  (`ChatScreen.qml`, objectName `composerModel`). Fed by `session.usage` (`follow_model`) and the
+  `/model reset` echo. ChatSmoke asserts the label value after the fixture turn's usage push.
+- **886d4c38 Daybreak write encoding — verified (round 2).** Mobile `ChatModelSwitchDelegate.kt` sends
+  `ConfigSetParams(key="daybreak", value=on.toString())`, a string `"true"|"false"`, and reads the answer's
+  JSON boolean `value` (`parseDaybreakConfigValue`, strings accepted defensively). Desktop
+  `model.rs op_set_daybreak` sends the same shape. Refused writes re-assert the switch from the confirmed
+  `daybreakEnabled` on the next model push (`settings/model.qml` Connections).

@@ -13,6 +13,9 @@ import com.m57.rustyhermes 1.0
 Item {
     id: root
 
+    // The active section page (smoke drivers reach its controls through it).
+    property alias sectionItem: sectionLoader.item
+
     RowLayout {
         anchors.fill: parent
         spacing: 0

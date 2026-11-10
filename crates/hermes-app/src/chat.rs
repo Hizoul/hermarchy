@@ -696,6 +696,10 @@ pub struct ChatSnapshot {
     /// follows the result). The bridge drains every snapshot, so it never
     /// misses it even when a newer snapshot coalesces over it.
     pub export: Option<crate::chat_export::ExportFile>,
+    /// The session's model label (mobile `currentSessionModel`): the
+    /// composer toolbar shows it. None until live usage or a `/model reset`
+    /// echo names a model.
+    pub session_model: Option<String>,
 }
 
 impl ChatSnapshot {
@@ -840,6 +844,17 @@ pub struct StreamingRow {
     pub plain: String,
 }
 
+/// Mobile `applyUsageSnapshot` "unchanged" test: the same label ignoring
+/// case, or the bare model under the current `provider/` prefix.
+pub fn model_label_unchanged(current: &str, reported: &str) -> bool {
+    if reported.eq_ignore_ascii_case(current) {
+        return true;
+    }
+    current
+        .split_once('/')
+        .is_some_and(|(_, bare)| reported.eq_ignore_ascii_case(bare))
+}
+
 /// Reducer-owned state: session binding + transcript mirror + turn state.
 #[derive(Debug, Default)]
 pub struct EngineState {
@@ -872,6 +887,10 @@ pub struct EngineState {
     /// E4.6: the last `session.usage` request failed and no push has landed
     /// since. Meter-local only — never the transcript error surface.
     pub usage_unavailable: bool,
+    /// The session's model label (mobile `currentSessionModel`): follows the
+    /// model that live `session.usage` reports, and the echo of a
+    /// `/model reset`. None until one of them reports a model.
+    pub session_model: Option<String>,
     /// Pending approvals / clarify questions, in arrival order (card Q9).
     pub prompts: Vec<PendingPrompt>,
     /// Gateway request ids closed for good (answered, settled, expired or
@@ -884,6 +903,7 @@ impl EngineState {
     /// Merge a `session.usage` snapshot (request result or push) into the
     /// meter. Any successful snapshot clears the unavailable flag.
     pub fn apply_usage(&mut self, incoming: SessionUsageResult) {
+        self.follow_model(incoming.model.as_deref());
         let merged = UsageSnapshot(incoming).merge_with(self.usage.as_ref());
         self.usage = Some(merged);
         self.usage_unavailable = false;
@@ -1111,9 +1131,29 @@ impl EngineState {
     }
 
     /// Bind the active session to a runtime id (create/resume completion).
+    /// A different runtime drops the previous session's model label.
     pub fn bind_runtime(&mut self, runtime_id: &str, stale: bool) {
+        if self.runtime_id != runtime_id {
+            self.session_model = None;
+        }
         self.runtime_id = runtime_id.to_owned();
         self.runtime_stale = stale;
+    }
+
+    /// Adopt a model reported by live usage (mobile `applyUsageSnapshot`
+    /// model rule). A report that names the current label, or its bare
+    /// model part under a `provider/` prefix, keeps the label as it is.
+    pub fn follow_model(&mut self, reported: Option<&str>) {
+        let Some(raw) = reported.map(str::trim).filter(|m| !m.is_empty()) else {
+            return;
+        };
+        let unchanged = self
+            .session_model
+            .as_deref()
+            .is_some_and(|current| model_label_unchanged(current, raw));
+        if !unchanged {
+            self.session_model = Some(raw.to_owned());
+        }
     }
 }
 
@@ -2216,5 +2256,75 @@ mod tests {
         assert_eq!(rows[1].tool_status, Some(ToolStatus::Completed));
         // The interrupt sentinel normalized to SYSTEM on the canonical path.
         assert_eq!(rows[2].role, Role::System);
+    }
+
+    // ── live usage drives the session model (mobile #1721) ───────────────
+
+    fn usage_model(model: &str) -> SessionUsageResult {
+        SessionUsageResult {
+            model: Some(model.to_owned()),
+            ..SessionUsageResult::default()
+        }
+    }
+
+    #[test]
+    fn live_usage_sets_and_follows_the_session_model() {
+        let mut state = EngineState::default();
+        assert_eq!(state.session_model, None);
+        state.apply_usage(usage_model("anthropic/claude-a"));
+        assert_eq!(state.session_model.as_deref(), Some("anthropic/claude-a"));
+        state.apply_usage(usage_model("gpt-b"));
+        assert_eq!(state.session_model.as_deref(), Some("gpt-b"));
+        // The meter's Model row is the same label.
+        let rows = crate::usage::meter_rows(state.usage.as_ref().expect("usage"));
+        assert_eq!(rows[0], ("Model".to_owned(), "gpt-b".to_owned()));
+    }
+
+    #[test]
+    fn a_bare_report_keeps_a_prefixed_label() {
+        let mut state = EngineState {
+            session_model: Some("anthropic/claude-a".into()),
+            ..EngineState::default()
+        };
+        state.follow_model(Some("CLAUDE-A"));
+        assert_eq!(state.session_model.as_deref(), Some("anthropic/claude-a"));
+        state.follow_model(Some("  claude-a  "));
+        assert_eq!(state.session_model.as_deref(), Some("anthropic/claude-a"));
+        state.follow_model(Some("claude-b"));
+        assert_eq!(state.session_model.as_deref(), Some("claude-b"));
+    }
+
+    #[test]
+    fn blank_or_missing_reports_never_clear_the_label() {
+        let mut state = EngineState {
+            session_model: Some("m".into()),
+            ..EngineState::default()
+        };
+        state.follow_model(None);
+        state.follow_model(Some("   "));
+        assert_eq!(state.session_model.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn binding_a_different_runtime_drops_the_session_model() {
+        let mut state = EngineState::default();
+        state.bind_runtime("rt-1", false);
+        state.session_model = Some("m".into());
+        state.bind_runtime("rt-1", false);
+        assert_eq!(
+            state.session_model.as_deref(),
+            Some("m"),
+            "same runtime keeps it"
+        );
+        state.bind_runtime("rt-2", false);
+        assert_eq!(state.session_model, None);
+    }
+
+    #[test]
+    fn model_label_unchanged_rules() {
+        assert!(model_label_unchanged("a/b", "A/B"));
+        assert!(model_label_unchanged("p/m", "m"));
+        assert!(!model_label_unchanged("m", "p/m"));
+        assert!(!model_label_unchanged("p/x", "m"));
     }
 }

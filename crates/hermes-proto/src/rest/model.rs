@@ -43,6 +43,12 @@ pub struct ModelCapabilities {
     pub fast: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<bool>,
+    /// Daybreak eligibility (mobile `ModelCapabilities.daybreak`, #420): the
+    /// account's catalog lists this model for `daybreak_blue`. True means the
+    /// profile-wide Daybreak switch may be shown; it does NOT mean Daybreak is
+    /// on (that is `config.get` key `daybreak`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daybreak: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_disable_reasoning: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +87,7 @@ impl ModelCapabilities {
         ModelCapabilities {
             fast: self.fast,
             reasoning: self.reasoning,
+            daybreak: self.daybreak,
             can_disable_reasoning: self.can_disable_reasoning,
             supports_tools: merged(self.supports_tools, canonical.supports_tools),
             supports_vision: merged(self.supports_vision, canonical.supports_vision),
@@ -155,6 +162,44 @@ pub struct ModelProvider {
     /// deterministic picker order the desktop reads).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<BTreeMap<String, ModelCapabilities>>,
+    /// Subscription / quota windows (mobile `ProviderUsage`, #1576).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<ProviderUsage>,
+    /// Active rate-limit cooldown (mobile `ProviderLimit`, #1576).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ProviderLimit>,
+}
+
+/// Mobile `ProviderUsage`: the provider's usage windows.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProviderUsage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<UsageWindow>>,
+}
+
+/// Mobile `UsageWindow`: one quota window. `used_percent` is 0–100.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct UsageWindow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+}
+
+/// Mobile `ProviderLimit`: a cooldown. `scope == "models"` with a non-empty
+/// `models` map limits only those models, not the whole provider.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct ProviderLimit {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<BTreeMap<String, String>>,
 }
 
 /// Mobile `withModelInfoCapabilities` (ModelOption.kt): enrich the matching

@@ -92,6 +92,23 @@ pub fn meter(snapshot: Option<&UsageSnapshot>, unavailable: bool) -> UsageMeter 
     }
 }
 
+/// The meter for a session whose model label is known: the Model row shows
+/// the session label (mobile `currentSessionModel`), which follows live usage
+/// and a `/model reset` echo. Without a snapshot there are no rows to label.
+pub fn meter_for_session(
+    snapshot: Option<&UsageSnapshot>,
+    unavailable: bool,
+    session_model: Option<&str>,
+) -> UsageMeter {
+    let mut meter = meter(snapshot, unavailable);
+    if let Some(model) = session_model
+        && let Some(row) = meter.rows.iter_mut().find(|(label, _)| label == "Model")
+    {
+        row.1 = model.to_owned();
+    }
+    meter
+}
+
 /// Label/value rows in display order. Empty for no snapshot.
 pub fn meter_rows(snapshot: &UsageSnapshot) -> Vec<(String, String)> {
     let s = &snapshot.0;

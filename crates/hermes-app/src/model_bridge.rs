@@ -77,6 +77,10 @@ pub mod qobject {
         #[qproperty(QStringList, picker_row_provider_names, cxx_name = "pickerRowProviderNames", READ, NOTIFY = model_changed)]
         #[qproperty(QStringList, picker_row_models, cxx_name = "pickerRowModels", READ, NOTIFY = model_changed)]
         #[qproperty(QStringList, picker_row_cues, cxx_name = "pickerRowCues", READ, NOTIFY = model_changed)]
+        #[qproperty(QStringList, picker_row_usage_texts, cxx_name = "pickerRowUsageTexts", READ, NOTIFY = model_changed)]
+        #[qproperty(QStringList, picker_row_usage_levels, cxx_name = "pickerRowUsageLevels", READ, NOTIFY = model_changed)]
+        #[qproperty(bool, daybreak_listed, cxx_name = "daybreakListed", READ, NOTIFY = model_changed)]
+        #[qproperty(bool, daybreak_enabled, cxx_name = "daybreakEnabled", READ, NOTIFY = model_changed)]
         #[qproperty(bool, confirm_required, cxx_name = "confirmRequired", READ, NOTIFY = model_changed)]
         #[qproperty(QString, confirm_message, cxx_name = "confirmMessage", READ, NOTIFY = model_changed)]
         // ── loading/busy flags, error + toast surface ──
@@ -205,6 +209,11 @@ pub mod qobject {
         #[cxx_name = "moaSave"]
         fn moa_save(self: Pin<&mut Self>);
 
+        /// Profile-wide Daybreak switch (`config.set` key `daybreak`).
+        #[qinvokable]
+        #[cxx_name = "setDaybreak"]
+        fn set_daybreak(self: Pin<&mut Self>, on: bool);
+
         /// --settingssmoke only: canned fixture REST, in-memory.
         #[qinvokable]
         #[cxx_name = "startModelFixture"]
@@ -254,6 +263,10 @@ pub struct ModelSettingsRust {
     picker_row_provider_names: QStringList,
     picker_row_models: QStringList,
     picker_row_cues: QStringList,
+    picker_row_usage_texts: QStringList,
+    picker_row_usage_levels: QStringList,
+    daybreak_listed: bool,
+    daybreak_enabled: bool,
     confirm_required: bool,
     confirm_message: QString,
     loading: bool,
@@ -314,6 +327,10 @@ impl Default for ModelSettingsRust {
             picker_row_provider_names: QStringList::default(),
             picker_row_models: QStringList::default(),
             picker_row_cues: QStringList::default(),
+            picker_row_usage_texts: QStringList::default(),
+            picker_row_usage_levels: QStringList::default(),
+            daybreak_listed: false,
+            daybreak_enabled: false,
             confirm_required: false,
             confirm_message: QString::default(),
             loading: false,
@@ -389,6 +406,12 @@ impl qobject::ModelSettings {
                 qsl_snap(snap.picker_rows.iter().map(|r| r.provider_name.clone()));
             rust.picker_row_models = qsl_snap(snap.picker_rows.iter().map(|r| r.model.clone()));
             rust.picker_row_cues = qsl_snap(snap.picker_rows.iter().map(|r| r.cues.clone()));
+            rust.picker_row_usage_texts =
+                qsl_snap(snap.picker_rows.iter().map(|r| r.usage_text.clone()));
+            rust.picker_row_usage_levels =
+                qsl_snap(snap.picker_rows.iter().map(|r| r.usage_level.clone()));
+            rust.daybreak_listed = snap.daybreak_listed;
+            rust.daybreak_enabled = snap.daybreak_enabled;
             rust.confirm_required = snap.confirm_required;
             rust.confirm_message = QString::from(snap.confirm_message.as_str());
             rust.loading = snap.loading;
@@ -524,6 +547,11 @@ impl qobject::ModelSettings {
 
     pub fn moa_save(mut self: Pin<&mut Self>) {
         self.as_ref().rust().engine.moa_save();
+        self.as_mut().model_changed();
+    }
+
+    pub fn set_daybreak(mut self: Pin<&mut Self>, on: bool) {
+        self.as_ref().rust().engine.set_daybreak(on);
         self.as_mut().model_changed();
     }
 

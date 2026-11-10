@@ -350,6 +350,12 @@ ApplicationWindow {
             // Turn A completes naturally: #842 strip + bold markdown.
             if (chat.turning)
                 return
+            // The session model rides the same snapshot as the meter rows, so
+            // wait for the usage push before asserting the composer label.
+            if (chat.usageLabels.length === 0)
+                return
+            check(chat.sessionModel === "fixture-model",
+                  "the composer model follows the live usage push", chat.sessionModel)
             const finals = root.countKind("agent")
             const finalRow = root.findRow(function(kind, text, status) {
                 return kind === "agent" && text.indexOf("The answer is") !== -1
@@ -668,10 +674,11 @@ ApplicationWindow {
         }
         case 130: {
             // Q11: typing "/" opens the palette-look popup with the menu:
-            // the four locals plus the gateway's /usage (the fixture catalog).
+            // the four locals, the /model reset row (registry, #386), plus the
+            // gateway's /usage (the fixture catalog).
             root.slashText = "/"
             var names = slashNames()
-            check(slashSmoke.open && names.join(" ") === "/help /interrupt /new /stop /usage",
+            check(slashSmoke.open && names.join(" ") === "/help /interrupt /model /new /stop /usage",
                   "Q11: typing / opens the popup with the menu", names.join(" "))
             check(shell.handleKey(Qt.Key_Down, 0, "") === true && slashSmoke.index === 1,
                   "Q11: Down selects the next row", String(slashSmoke.index))

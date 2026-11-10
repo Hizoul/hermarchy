@@ -36,6 +36,9 @@ pub enum Local {
 pub enum Route {
     Prompt,
     Local(Local),
+    /// `/model reset`: drop the session model pin (`config.set` key `model`,
+    /// value `reset`; mobile `ChatModelSwitchDelegate.resetSessionModel`).
+    ModelReset,
     /// Sent to the gateway. `name` is `/name` (lowercase); `command` is the
     /// typed line without its leading slash (mobile `slash.exec` params).
     Gateway {
@@ -116,7 +119,8 @@ const UNSUPPORTED: [&str; 31] = [
 ];
 
 /// Commands mobile handles with their own RPC or client-side flow, which the
-/// desktop has no path for yet: `/model`, `/reasoning` (`config.set`), `/fork`
+/// desktop has no path for yet: `/model` (except `/model reset`, see
+/// [`is_model_reset`]), `/reasoning` (`config.set`), `/fork`
 /// and `/branch` (`session.branch_whole`), `/queue` and `/q` (`prompt.submit`
 /// queued), `/btw` (`prompt.btw`), `/undo` (`command.dispatch` + composer
 /// prefill), `/compress` and `/compact` (`session.compress`), `/update` (REST
@@ -138,6 +142,16 @@ const DEFERRED: [&str; 13] = [
     "/resume",
     "/history",
 ];
+
+/// True for exactly `/model reset` (any case, no further arguments).
+pub fn is_model_reset(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    matches!(
+        (words.next(), words.next(), words.next()),
+        (Some(name), Some(arg), None)
+            if name.eq_ignore_ascii_case("/model") && arg.eq_ignore_ascii_case("reset")
+    )
+}
 
 fn local_of(name: &str) -> Option<Local> {
     match name {
@@ -174,6 +188,9 @@ pub fn route(line: &str, catalog: &[Entry]) -> Route {
     if UNSUPPORTED.contains(&name.as_str()) {
         return Route::Unsupported { name };
     }
+    if is_model_reset(line) {
+        return Route::ModelReset;
+    }
     if DEFERRED.contains(&name.as_str()) {
         return Route::Deferred { name };
     }
@@ -186,6 +203,7 @@ pub fn route(line: &str, catalog: &[Entry]) -> Route {
 
 /// The commands the menu and `/help` show: the local set plus the catalog,
 /// minus blocked and deferred names, one row per name (local wins), sorted.
+/// `/model reset` is the one `/model` row the desktop runs itself.
 pub fn menu(catalog: &[Entry]) -> Vec<Entry> {
     let mut rows: Vec<Entry> = LOCAL
         .iter()
@@ -195,6 +213,11 @@ pub fn menu(catalog: &[Entry]) -> Vec<Entry> {
             args: (*args).to_string(),
         })
         .collect();
+    rows.push(Entry {
+        name: "/model".to_string(),
+        desc: "Reset the session model to the configured default".to_string(),
+        args: "reset".to_string(),
+    });
     for entry in catalog {
         if rows.iter().any(|row| row.name == entry.name) {
             continue;
@@ -425,10 +448,41 @@ mod tests {
             }
         );
         assert_eq!(
+            route("/model reset now", &catalog),
+            Route::Deferred {
+                name: "/model".into()
+            }
+        );
+        assert_eq!(
             route("/resume", &[]),
             Route::Deferred {
                 name: "/resume".into()
             }
+        );
+    }
+
+    #[test]
+    fn model_reset_is_a_registry_route_with_no_other_args() {
+        let catalog = [e("/model", "x")];
+        assert_eq!(route("/model reset", &[]), Route::ModelReset);
+        assert_eq!(route("/MODEL  Reset ", &catalog), Route::ModelReset);
+        assert!(is_model_reset("/model reset"));
+        assert!(!is_model_reset("/model reset later"));
+        assert!(!is_model_reset("/model resetting"));
+        assert!(!is_model_reset("/model"));
+        assert!(!is_model_reset("reset"));
+    }
+
+    #[test]
+    fn model_reset_shows_in_the_menu_with_its_argument_hint() {
+        let rows = menu(&[]);
+        let row = rows.iter().find(|row| row.name == "/model").expect("row");
+        assert_eq!(row.args, "reset");
+        assert!(help_text(&[]).contains("/model reset — Reset the session model"));
+        assert_eq!(
+            names(&suggest("/mo", &[])),
+            ["/model"],
+            "typing /mo offers the reset row"
         );
     }
 
@@ -442,7 +496,7 @@ mod tests {
         ];
         assert_eq!(
             names(&menu(&catalog)),
-            ["/help", "/interrupt", "/new", "/stop", "/usage"]
+            ["/help", "/interrupt", "/model", "/new", "/stop", "/usage"]
         );
     }
 
@@ -450,7 +504,7 @@ mod tests {
     fn bare_slash_lists_the_whole_menu() {
         assert_eq!(
             names(&suggest("/", &[])),
-            ["/help", "/interrupt", "/new", "/stop"]
+            ["/help", "/interrupt", "/model", "/new", "/stop"]
         );
     }
 
@@ -476,9 +530,9 @@ mod tests {
 
     #[test]
     fn suggestions_skip_blocked_and_deferred_names() {
-        let catalog = [e("/clear", "x"), e("/model", "x")];
+        let catalog = [e("/clear", "x"), e("/reasoning", "x")];
         assert!(suggest("/cl", &catalog).is_empty());
-        assert!(suggest("/mo", &catalog).is_empty());
+        assert!(suggest("/rea", &catalog).is_empty());
     }
 
     #[test]
@@ -524,7 +578,7 @@ mod tests {
         assert!(text.starts_with("Slash commands:"));
         assert!(text.contains("/new — Start a new chat"));
         assert!(text.contains("/usage — Show usage"));
-        assert!(!text.contains("/model"));
+        assert!(text.contains("/model reset — Reset the session model"));
     }
 
     #[test]

@@ -21,13 +21,16 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, mpsc};
 
+use hermes_proto::methods::{CONFIG_GET, CONFIG_SET};
+use hermes_proto::params::{ConfigGetParams, ConfigSetParams};
 use hermes_proto::rest::{
     ActiveProfileResponse, AuthMode, AuxiliaryModelsResponse, AuxiliaryTaskAssignment,
     MainModelAssignment, MoaConfigPreset, MoaConfigResponse, MoaModelSlot, ModelAssignmentRequest,
     ModelAssignmentResponse, ModelCapabilities, ModelInfoResponse, ModelOptionsResponse,
-    ModelProvider, ProfileInfo, ProfilesResponse, RestClient, RestError, ServerEndpoint,
-    UpdateProfileModelRequest, with_model_info_capabilities,
+    ModelProvider, ProfileInfo, ProfilesResponse, ProviderLimit, RestClient, RestError,
+    ServerEndpoint, UpdateProfileModelRequest, UsageWindow, with_model_info_capabilities,
 };
+use hermes_proto::ws::WsClient;
 use hermes_store::{DevicePrefs, ProfileAuthMode, ProfileStore};
 use serde_json::Value;
 use tokio::runtime::Runtime;
@@ -186,6 +189,245 @@ pub struct CatalogRow {
     pub provider_name: String,
     pub model: String,
     pub cues: String,
+    /// Provider usage chip text (empty when healthy) and its level:
+    /// `warn`, `info`, or empty.
+    pub usage_text: String,
+    pub usage_level: String,
+}
+
+/// Provider-wide usage status for a picker row (mobile
+/// `ModelProvider.usageStatus`, #1576). `now` is epoch seconds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UsageStatus {
+    /// A provider-wide cooldown is active. `resets_at` is None when the
+    /// reset time is missing or unreadable (mobile treats that as limited).
+    Limited { resets_at: Option<i64> },
+    /// The tightest subscription window has at most 20% left.
+    LowQuota {
+        percent_left: i64,
+        resets_at: Option<i64>,
+    },
+}
+
+/// Mobile `ProviderUsageStatus` chip: its text and whether it warns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageChip {
+    pub text: String,
+    pub warn: bool,
+}
+
+const LOW_QUOTA_PERCENT: i64 = 20;
+const CRITICAL_QUOTA_PERCENT: i64 = 10;
+
+/// Mobile `ProviderLimit.isProviderWide`: a model-scoped limit with a model
+/// list does not stop the whole provider.
+fn limit_is_provider_wide(limit: &ProviderLimit) -> bool {
+    limit.scope.as_deref() != Some("models") || limit.models.as_ref().is_none_or(|m| m.is_empty())
+}
+
+/// Provider-wide status, or None when the provider is healthy. Model-scoped
+/// limits and windows are ignored; a reset time already past is stale.
+pub fn provider_usage_status(provider: &ModelProvider, now: i64) -> Option<UsageStatus> {
+    let future_or_unknown = |at: Option<i64>| at.is_none_or(|t| t > now);
+    if let Some(limit) = provider
+        .limit
+        .as_ref()
+        .filter(|l| limit_is_provider_wide(l))
+    {
+        let resets_at = limit.resets_at.as_deref().and_then(parse_rfc3339_epoch);
+        if future_or_unknown(resets_at) {
+            return Some(UsageStatus::Limited { resets_at });
+        }
+    }
+    let windows = provider.usage.as_ref()?.windows.as_ref()?;
+    let tightest = windows
+        .iter()
+        .filter(|w| w.used_percent.is_some() && w.scope.as_deref() != Some("model"))
+        .filter(|w| future_or_unknown(w.resets_at.as_deref().and_then(parse_rfc3339_epoch)))
+        .min_by(|a, b| {
+            let left = |w: &UsageWindow| 100.0 - w.used_percent.unwrap_or(0.0);
+            left(a).total_cmp(&left(b))
+        })?;
+    let left = (100.0 - tightest.used_percent.unwrap_or(0.0)).clamp(0.0, 100.0);
+    let percent_left = left.round() as i64;
+    if percent_left > LOW_QUOTA_PERCENT {
+        return None;
+    }
+    Some(UsageStatus::LowQuota {
+        percent_left,
+        resets_at: tightest.resets_at.as_deref().and_then(parse_rfc3339_epoch),
+    })
+}
+
+/// The chip for a provider: text plus the warn flag (mobile
+/// `ProviderUsageChip`: a limit, or a critical quota, uses the warning colors).
+pub fn usage_chip(provider: &ModelProvider, now: i64) -> Option<UsageChip> {
+    let status = provider_usage_status(provider, now)?;
+    Some(match status {
+        UsageStatus::Limited { resets_at } => UsageChip {
+            text: match resets_at {
+                Some(at) => format!("Rate-limited until {}", format_utc(at)),
+                None => "Rate-limited".to_owned(),
+            },
+            warn: true,
+        },
+        UsageStatus::LowQuota {
+            percent_left,
+            resets_at,
+        } => UsageChip {
+            text: match resets_at {
+                Some(at) => format!("{percent_left}% left · resets {}", format_utc(at)),
+                None => format!("{percent_left}% left"),
+            },
+            warn: percent_left <= CRITICAL_QUOTA_PERCENT,
+        },
+    })
+}
+
+/// Current time as epoch seconds (the picker's `now`).
+pub fn now_epoch_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Parse an RFC 3339 / ISO-8601 offset date-time (`2026-11-07T10:00:00Z`,
+/// fractions allowed, `+HH:MM` offsets) to epoch seconds. Mobile
+/// `parseInstantOrNull` (OffsetDateTime.parse). None when malformed.
+pub fn parse_rfc3339_epoch(text: &str) -> Option<i64> {
+    let s = text.trim();
+    let b = s.as_bytes();
+    if b.len() < 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || !matches!(b[10], b'T' | b't' | b' ')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let num = |range: std::ops::Range<usize>| -> Option<i64> {
+        let part = s.get(range)?;
+        part.bytes()
+            .all(|c| c.is_ascii_digit())
+            .then(|| part.parse().ok())
+            .flatten()
+    };
+    let (year, month, day) = (num(0..4)?, num(5..7)?, num(8..10)?);
+    let (hour, minute, second) = (num(11..13)?, num(14..16)?, num(17..19)?);
+    if !(1..=12).contains(&month)
+        || !(1..=days_in_month(year, month)).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+    let mut idx = 19;
+    if b.get(idx) == Some(&b'.') {
+        idx += 1;
+        let start = idx;
+        while b.get(idx).is_some_and(u8::is_ascii_digit) {
+            idx += 1;
+        }
+        if idx == start {
+            return None;
+        }
+    }
+    let offset = match b.get(idx)? {
+        b'Z' | b'z' => {
+            idx += 1;
+            0
+        }
+        sign @ (b'+' | b'-') => {
+            let sign = if *sign == b'-' { -1 } else { 1 };
+            if b.get(idx + 3) != Some(&b':') {
+                return None;
+            }
+            let (oh, om) = (num(idx + 1..idx + 3)?, num(idx + 4..idx + 6)?);
+            idx += 6;
+            sign * (oh * 3600 + om * 60)
+        }
+        _ => return None,
+    };
+    if idx != b.len() {
+        return None;
+    }
+    Some(days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second - offset)
+}
+
+fn is_leap(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+fn days_in_month(year: i64, month: i64) -> i64 {
+    match month {
+        2 if is_leap(year) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
+/// Days since 1970-01-01 (proleptic Gregorian; Howard Hinnant's algorithm).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = (if y >= 0 { y } else { y - 399 }) / 400;
+    let yoe = y - era * 400;
+    let mp = (month + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn civil_from_days(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    (year, month, day)
+}
+
+/// `YYYY-MM-DD HH:MM UTC` for an epoch-seconds instant.
+pub fn format_utc(epoch: i64) -> String {
+    let (year, month, day) = civil_from_days(epoch.div_euclid(86_400));
+    let secs = epoch.rem_euclid(86_400);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        secs / 3600,
+        (secs % 3600) / 60
+    )
+}
+
+/// Mobile `ModelCapabilities.daybreak` on any listed model: the Daybreak
+/// switch is offered only when the account's catalog lists the profile for it.
+pub fn daybreak_listed(providers: &[ModelProvider]) -> bool {
+    providers.iter().any(|provider| {
+        provider
+            .capabilities
+            .as_ref()
+            .is_some_and(|map| map.values().any(|caps| caps.daybreak == Some(true)))
+    })
+}
+
+/// Parse a `config.get` / `config.set` daybreak answer: `{"key", "value"}`
+/// where `value` is a JSON boolean (string words are accepted defensively).
+/// Anything else is unknown (None), never a guess.
+pub fn parse_daybreak_answer(answer: &Value) -> Option<bool> {
+    match answer.get("value")? {
+        Value::Bool(on) => Some(*on),
+        Value::String(word) => match word.trim().to_ascii_lowercase().as_str() {
+            "true" | "1" | "on" | "yes" => Some(true),
+            "false" | "0" | "off" | "no" => Some(false),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// Mobile `ModelPickerDialog` filter: an optional provider slug (empty =
@@ -196,6 +438,16 @@ pub fn catalog_rows(
     providers: &[ModelProvider],
     provider_filter: &str,
     query: &str,
+) -> Vec<CatalogRow> {
+    catalog_rows_at(providers, provider_filter, query, now_epoch_secs())
+}
+
+/// [`catalog_rows`] at an explicit time (the usage chips are time-dependent).
+pub fn catalog_rows_at(
+    providers: &[ModelProvider],
+    provider_filter: &str,
+    query: &str,
+    now: i64,
 ) -> Vec<CatalogRow> {
     let q = query.trim().to_lowercase();
     let mut rows = Vec::new();
@@ -213,11 +465,18 @@ pub fn catalog_rows(
                 .capabilities
                 .as_ref()
                 .and_then(|map| map.get(model));
+            let chip = usage_chip(provider, now);
             rows.push(CatalogRow {
                 provider: provider.slug.clone(),
                 provider_name: provider.name.clone(),
                 model: model.clone(),
                 cues: capability_cues(caps),
+                usage_text: chip.as_ref().map(|c| c.text.clone()).unwrap_or_default(),
+                usage_level: match chip {
+                    Some(UsageChip { warn: true, .. }) => "warn".to_owned(),
+                    Some(_) => "info".to_owned(),
+                    None => String::new(),
+                },
             });
         }
     }
@@ -653,6 +912,10 @@ pub struct ModelSnapshot {
     pub picker_query: String,
     pub picker_rows: Vec<CatalogRow>,
     pub confirm_required: bool,
+    /// Daybreak (#420): the catalog lists the profile for it (show the switch),
+    /// and the profile's current value from `config.get`.
+    pub daybreak_listed: bool,
+    pub daybreak_enabled: bool,
     pub confirm_message: String,
     // ── flags, errors, pump proof ──
     pub loading: bool,
@@ -727,6 +990,10 @@ pub enum ModelOp {
     MoaDiscard,
     /// PUT the whole config.
     MoaSave,
+    /// Daybreak switch (`config.set` key `daybreak`, profile-wide).
+    SetDaybreak {
+        on: bool,
+    },
 }
 
 #[derive(Default)]
@@ -864,6 +1131,10 @@ impl ModelEngine {
         self.send(ModelOp::MoaSave);
     }
 
+    pub fn set_daybreak(&self, on: bool) {
+        self.send(ModelOp::SetDaybreak { on });
+    }
+
     /// --settingssmoke only: canned fixture REST, in-memory (no sockets).
     pub fn start_fixture(&self) {
         self.send(ModelOp::Activate {
@@ -884,6 +1155,10 @@ struct EngineTask {
     profiles: Option<ProfileStore>,
     rest: Option<RestClient>,
     wired_profile_id: Option<String>,
+    /// The gateway WS for Daybreak (same profile and secrets as REST).
+    ws: Option<WsClient>,
+    /// The profile's confirmed `daybreak` value (`config.get` / `config.set`).
+    daybreak_enabled: bool,
     // ── loaded state ──
     providers: Vec<ModelProvider>,
     info: Option<ModelInfoResponse>,
@@ -927,6 +1202,8 @@ impl EngineTask {
             profiles: None,
             rest: None,
             wired_profile_id: None,
+            ws: None,
+            daybreak_enabled: false,
             providers: Vec::new(),
             info: None,
             active_profile: String::new(),
@@ -1099,6 +1376,7 @@ impl EngineTask {
                 self.mark_dirty();
             }
             ModelOp::MoaSave => self.op_moa_save().await,
+            ModelOp::SetDaybreak { on } => self.op_set_daybreak(on).await,
         }
     }
 
@@ -1315,6 +1593,7 @@ impl EngineTask {
             }
         };
         self.rest = Some(client);
+        self.wire_ws(&profile.id).await;
         self.wired_profile_id = Some(profile.id);
         self.error = String::new();
         self.error_auth_stale = false;
@@ -1454,11 +1733,97 @@ impl EngineTask {
             Ok(options) => self.providers = options.providers,
             Err(e) => self.fail("Failed to load model options", &e),
         }
+        if daybreak_listed(&self.providers) {
+            self.sync_daybreak().await;
+        }
 
         self.loaded = true;
         self.loading = false;
         self.catalog_loading = false;
         self.refresh_seq += 1;
+        self.mark_dirty();
+    }
+
+    /// The gateway WS for Daybreak, wired from the same profile as the REST
+    /// client (the analytics lane's wiring). Replaces any earlier socket; a
+    /// wiring failure leaves Daybreak unavailable, never the picker.
+    async fn wire_ws(&mut self, profile_id: &str) {
+        if let Some(old) = self.ws.take() {
+            old.disconnect(true);
+        }
+        self.daybreak_enabled = false;
+        let Some(profiles) = self.profiles.as_ref() else {
+            return;
+        };
+        if let Ok(wired) = crate::analytics::wire_rest(profiles, profile_id).await {
+            let ws = WsClient::spawn_boxed(wired.ws, wired.credential);
+            ws.connect();
+            self.ws = Some(ws);
+        }
+    }
+
+    /// Read the profile's Daybreak value. An unknown answer or a failed read
+    /// keeps the last confirmed value (no fallback write).
+    async fn sync_daybreak(&mut self) {
+        let Some(ws) = self.ws.clone() else {
+            return;
+        };
+        let params = serde_json::to_value(ConfigGetParams {
+            key: DAYBREAK_KEY.into(),
+            session_id: None,
+            cwd: None,
+        })
+        .unwrap_or(Value::Null);
+        if let Ok(answer) = ws
+            .call_with_options(CONFIG_GET.name, params, DAYBREAK_TIMEOUT, true)
+            .await
+            && let Some(on) = parse_daybreak_answer(&answer)
+        {
+            self.daybreak_enabled = on;
+        }
+        self.mark_dirty();
+    }
+
+    /// Set the profile-wide Daybreak value (`config.set`). Only offered where the
+    /// catalog lists Daybreak. A refusal keeps the confirmed value and says why.
+    async fn op_set_daybreak(&mut self, on: bool) {
+        if !daybreak_listed(&self.providers) {
+            return;
+        }
+        let Some(ws) = self.ws.clone() else {
+            self.error = "Daybreak needs a live gateway connection.".to_owned();
+            self.mark_dirty();
+            return;
+        };
+        let params = serde_json::to_value(ConfigSetParams {
+            key: DAYBREAK_KEY.into(),
+            value: on.to_string(),
+            session_id: None,
+            scope: None,
+            confirm_expensive_model: None,
+        })
+        .unwrap_or(Value::Null);
+        match ws
+            .call_with_options(CONFIG_SET.name, params, DAYBREAK_TIMEOUT, true)
+            .await
+        {
+            Ok(answer)
+                if answer
+                    .get("key")
+                    .and_then(Value::as_str)
+                    .is_none_or(|k| k == DAYBREAK_KEY)
+                    && parse_daybreak_answer(&answer).is_some() =>
+            {
+                self.daybreak_enabled = parse_daybreak_answer(&answer).unwrap_or(false);
+                self.error.clear();
+            }
+            Ok(_) => {
+                self.error = "Could not change Daybreak: invalid config.set response".to_owned();
+            }
+            Err(e) => {
+                self.error = format!("Could not change Daybreak: {e}");
+            }
+        }
         self.mark_dirty();
     }
 
@@ -1706,6 +2071,8 @@ impl EngineTask {
         snap.picker_provider = self.picker_provider.clone();
         snap.picker_query = self.picker_query.clone();
         snap.picker_rows = catalog_rows(&providers, &self.picker_provider, &self.picker_query);
+        snap.daybreak_listed = daybreak_listed(&providers);
+        snap.daybreak_enabled = self.daybreak_enabled;
         snap.confirm_required = self.pending_confirm.is_some();
         snap.confirm_message = self.confirm_message.clone();
         snap.loading = self.loading;
@@ -1731,6 +2098,11 @@ impl EngineTask {
 }
 
 // ── The canned fixture surface (deterministic, no sockets) ──────────────────
+
+/// The profile-wide Daybreak config key (mobile `DAYBREAK_CONFIG_KEY`).
+const DAYBREAK_KEY: &str = "daybreak";
+/// Daybreak reads and writes are small config calls, not turns.
+const DAYBREAK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn fixture_info() -> ModelInfoResponse {
     serde_json::from_value(serde_json::json!({
@@ -1766,7 +2138,8 @@ fn fixture_options() -> ModelOptionsResponse {
                         "reasoning": true,
                         "can_disable_reasoning": false,
                         "context_window": 200000,
-                        "max_output_tokens": 128000
+                        "max_output_tokens": 128000,
+                        "daybreak": true
                     }
                 }
             },
@@ -2195,5 +2568,265 @@ mod tests {
         let saved = wait_snapshot(&rx, |s| s.toast == "MOA config saved").expect("saved");
         assert_eq!(saved.last_write_call, "PUT api/model/moa");
         assert!(!saved.moa_dirty);
+    }
+
+    // ── provider usage + Daybreak (mobile #1576, #1773) ──────────────────
+
+    use hermes_proto::rest::ProviderUsage;
+
+    const NOON_2026_11_07: i64 = 1_794_045_600 + 2 * 3600; // 12:00Z
+
+    fn provider_with(usage: Option<ProviderUsage>, limit: Option<ProviderLimit>) -> ModelProvider {
+        ModelProvider {
+            slug: "p".into(),
+            name: "Provider".into(),
+            usage,
+            limit,
+            ..ModelProvider::default()
+        }
+    }
+
+    fn window(used: f64, resets: Option<&str>, scope: Option<&str>) -> UsageWindow {
+        UsageWindow {
+            label: None,
+            used_percent: Some(used),
+            resets_at: resets.map(str::to_owned),
+            scope: scope.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn rfc3339_parses_offsets_fractions_and_rejects_garbage() {
+        let utc_10 = 1_794_045_600;
+        assert_eq!(parse_rfc3339_epoch("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_rfc3339_epoch("2024-02-29T00:00:00Z"),
+            Some(1_709_164_800)
+        );
+        assert_eq!(parse_rfc3339_epoch("2026-11-07T10:00:00Z"), Some(utc_10));
+        assert_eq!(
+            parse_rfc3339_epoch("2026-11-07T12:00:00+02:00"),
+            Some(utc_10)
+        );
+        assert_eq!(
+            parse_rfc3339_epoch("2026-11-07T10:00:00.250Z"),
+            Some(utc_10)
+        );
+        assert_eq!(
+            parse_rfc3339_epoch("2026-11-07T09:30:00-00:30"),
+            Some(utc_10)
+        );
+        assert_eq!(
+            parse_rfc3339_epoch("2026-13-07T10:00:00Z"),
+            None,
+            "month 13"
+        );
+        assert_eq!(
+            parse_rfc3339_epoch("2026-02-29T10:00:00Z"),
+            None,
+            "no leap day"
+        );
+        assert_eq!(
+            parse_rfc3339_epoch("2026-11-07T10:00:00"),
+            None,
+            "no offset"
+        );
+        assert_eq!(
+            parse_rfc3339_epoch("2026-11-07T10:00:00.Z"),
+            None,
+            "empty fraction"
+        );
+        assert_eq!(parse_rfc3339_epoch("not a time"), None);
+        assert_eq!(parse_rfc3339_epoch(""), None);
+    }
+
+    #[test]
+    fn format_utc_round_trips_the_instant() {
+        assert_eq!(format_utc(1_794_045_600), "2026-11-07 10:00 UTC");
+        assert_eq!(format_utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(format_utc(-1), "1969-12-31 23:59 UTC");
+    }
+
+    #[test]
+    fn a_provider_wide_cooldown_is_limited_until_it_passes() {
+        let future = Some(ProviderLimit {
+            resets_at: Some("2026-11-07T13:00:00Z".into()),
+            ..ProviderLimit::default()
+        });
+        let p = provider_with(None, future);
+        assert_eq!(
+            provider_usage_status(&p, NOON_2026_11_07),
+            Some(UsageStatus::Limited {
+                resets_at: Some(1_794_045_600 + 3 * 3600)
+            })
+        );
+        let chip = usage_chip(&p, NOON_2026_11_07).expect("chip");
+        assert_eq!(chip.text, "Rate-limited until 2026-11-07 13:00 UTC");
+        assert!(chip.warn);
+        // Past the reset time the cooldown is stale.
+        assert_eq!(provider_usage_status(&p, 1_794_045_600 + 4 * 3600), None);
+    }
+
+    #[test]
+    fn a_cooldown_with_an_unreadable_reset_stays_limited() {
+        let p = provider_with(
+            None,
+            Some(ProviderLimit {
+                resets_at: Some("soon-ish".into()),
+                ..ProviderLimit::default()
+            }),
+        );
+        assert_eq!(
+            provider_usage_status(&p, NOON_2026_11_07),
+            Some(UsageStatus::Limited { resets_at: None })
+        );
+        assert_eq!(usage_chip(&p, 0).expect("chip").text, "Rate-limited");
+    }
+
+    #[test]
+    fn model_scoped_limits_do_not_stop_the_provider() {
+        let mut models = BTreeMap::new();
+        models.insert("gpt-x".to_owned(), "2026-11-07T13:00:00Z".to_owned());
+        let p = provider_with(
+            None,
+            Some(ProviderLimit {
+                resets_at: Some("2026-11-07T13:00:00Z".into()),
+                scope: Some("models".into()),
+                models: Some(models),
+            }),
+        );
+        assert_eq!(provider_usage_status(&p, NOON_2026_11_07), None);
+    }
+
+    #[test]
+    fn low_quota_uses_the_tightest_window_and_warns_when_critical() {
+        let usage = ProviderUsage {
+            windows: Some(vec![
+                window(40.0, None, None),
+                window(85.0, Some("2026-11-07T15:00:00Z"), None),
+                window(95.0, None, Some("model")),
+            ]),
+        };
+        let p = provider_with(Some(usage), None);
+        assert_eq!(
+            provider_usage_status(&p, NOON_2026_11_07),
+            Some(UsageStatus::LowQuota {
+                percent_left: 15,
+                resets_at: Some(1_794_045_600 + 5 * 3600),
+            })
+        );
+        let chip = usage_chip(&p, NOON_2026_11_07).expect("chip");
+        assert_eq!(chip.text, "15% left · resets 2026-11-07 15:00 UTC");
+        assert!(!chip.warn, "15% is low but not critical");
+
+        let critical = provider_with(
+            Some(ProviderUsage {
+                windows: Some(vec![window(93.0, None, None)]),
+            }),
+            None,
+        );
+        let chip = usage_chip(&critical, NOON_2026_11_07).expect("chip");
+        assert_eq!(chip.text, "7% left");
+        assert!(chip.warn);
+    }
+
+    #[test]
+    fn healthy_or_stale_windows_show_no_chip() {
+        let usage = ProviderUsage {
+            windows: Some(vec![
+                window(50.0, None, None),
+                window(99.0, Some("2026-11-07T09:00:00Z"), None),
+            ]),
+        };
+        let p = provider_with(Some(usage), None);
+        assert_eq!(provider_usage_status(&p, NOON_2026_11_07), None);
+        assert_eq!(usage_chip(&p, NOON_2026_11_07), None);
+    }
+
+    #[test]
+    fn catalog_rows_carry_the_provider_chip_and_its_level() {
+        let mut caps = BTreeMap::new();
+        caps.insert("m1".to_owned(), ModelCapabilities::default());
+        let p = ModelProvider {
+            slug: "p".into(),
+            name: "Provider".into(),
+            models: Some(vec!["m1".into()]),
+            capabilities: Some(caps),
+            usage: Some(ProviderUsage {
+                windows: Some(vec![window(95.0, None, None)]),
+            }),
+            ..ModelProvider::default()
+        };
+        let rows = catalog_rows_at(&[p], "", "", NOON_2026_11_07);
+        assert_eq!(rows[0].usage_text, "5% left");
+        assert_eq!(rows[0].usage_level, "warn");
+        let healthy = catalog_rows_at(
+            &[ModelProvider {
+                slug: "q".into(),
+                name: "Q".into(),
+                models: Some(vec!["m".into()]),
+                ..ModelProvider::default()
+            }],
+            "",
+            "",
+            NOON_2026_11_07,
+        );
+        assert_eq!(healthy[0].usage_text, "");
+        assert_eq!(healthy[0].usage_level, "");
+    }
+
+    #[test]
+    fn daybreak_is_offered_only_when_a_listed_model_advertises_it() {
+        let mut caps = BTreeMap::new();
+        caps.insert(
+            "codex".to_owned(),
+            ModelCapabilities {
+                daybreak: Some(true),
+                ..ModelCapabilities::default()
+            },
+        );
+        let listed = ModelProvider {
+            slug: "openai-codex".into(),
+            name: "Codex".into(),
+            capabilities: Some(caps),
+            ..ModelProvider::default()
+        };
+        assert!(daybreak_listed(std::slice::from_ref(&listed)));
+        let mut off = listed.clone();
+        off.capabilities.as_mut().expect("caps").insert(
+            "codex".into(),
+            ModelCapabilities {
+                daybreak: Some(false),
+                ..ModelCapabilities::default()
+            },
+        );
+        assert!(!daybreak_listed(&[off]), "daybreak=false is not offered");
+        assert!(!daybreak_listed(&[ModelProvider::default()]));
+        assert!(!daybreak_listed(&[]));
+    }
+
+    #[test]
+    fn daybreak_answers_parse_booleans_and_words_and_reject_the_rest() {
+        assert_eq!(
+            parse_daybreak_answer(&serde_json::json!({"value": true})),
+            Some(true)
+        );
+        assert_eq!(
+            parse_daybreak_answer(&serde_json::json!({"value": "off"})),
+            Some(false)
+        );
+        assert_eq!(
+            parse_daybreak_answer(&serde_json::json!({"value": " YES "})),
+            Some(true)
+        );
+        assert_eq!(
+            parse_daybreak_answer(&serde_json::json!({"value": 3})),
+            None
+        );
+        assert_eq!(
+            parse_daybreak_answer(&serde_json::json!({"value": "maybe"})),
+            None
+        );
+        assert_eq!(parse_daybreak_answer(&serde_json::json!({})), None);
     }
 }

@@ -24,6 +24,18 @@ Item {
         modelSettings.refresh(false)
     }
 
+    // Re-assert the Daybreak switch from the confirmed value on every model
+    // push (the engine pushes after each write, accepted or refused).
+    Connections {
+        target: modelSettings
+        function onModelChanged() {
+            daybreakSwitch.checked = modelSettings.daybreakEnabled
+        }
+    }
+
+    // The Daybreak switch, for the settings smoke's refused-write check.
+    property alias daybreakToggle: daybreakSwitch
+
     // The catalog ComboBox: index 0 is "All providers" (filter = "").
     function providerChoices() {
         return [qsTr("All providers")].concat(modelSettings.providerNames)
@@ -308,6 +320,53 @@ Item {
                                 enabled: modelSettings.moaPresent
                                 onClicked: root.moaOpen = !root.moaOpen
                             }
+                        }
+                    }
+                }
+
+                // ── Daybreak (profile-wide; shown only when the catalog lists it) ──
+                Rectangle {
+                    visible: modelSettings.daybreakListed
+                    Layout.fillWidth: true
+                    implicitHeight: daybreakRow.implicitHeight + 2 * Theme.spaceSm
+                    radius: Theme.radiusSm
+                    color: Theme.colorSurface
+                    border.width: 1
+                    border.color: Theme.colorBorder
+
+                    RowLayout {
+                        id: daybreakRow
+                        anchors.fill: parent
+                        anchors.margins: Theme.spaceSm
+                        spacing: Theme.spaceSm
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 0
+
+                            Label {
+                                text: qsTr("Daybreak")
+                                color: Theme.colorText
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("Profile-wide; applies on the models that support it")
+                                color: Theme.colorTextDim
+                                font.pixelSize: Theme.fontSmall
+                                wrapMode: Text.Wrap
+                            }
+                        }
+
+                        HSwitch {
+                            id: daybreakSwitch
+                            objectName: "daybreakSwitch"
+                            // A click flips `checked`, which breaks the binding
+                            // below. Every model push re-asserts the confirmed
+                            // value (see Connections), so a refused write snaps
+                            // the switch back to the profile's real state.
+                            checked: modelSettings.daybreakEnabled
+                            activeFocusOnTab: true
+                            onToggled: modelSettings.setDaybreak(checked)
                         }
                     }
                 }
@@ -635,6 +694,18 @@ Item {
                                               + (modelSettings.pickerRowCues[catalogRow.index] !== ""
                                                  ? "  ·  " + modelSettings.pickerRowCues[catalogRow.index] : "")
                                         color: Theme.colorTextDim
+                                        font.pixelSize: Theme.fontSmall
+                                        wrapMode: Text.Wrap
+                                    }
+
+                                    // Provider usage chip (mobile ProviderUsageChip): a limit or
+                                    // a low quota; empty and hidden while the provider is healthy.
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: modelSettings.pickerRowUsageTexts[catalogRow.index] !== ""
+                                        text: modelSettings.pickerRowUsageTexts[catalogRow.index]
+                                        color: modelSettings.pickerRowUsageLevels[catalogRow.index] === "warn"
+                                               ? Theme.colorWarning : Theme.colorTextDim
                                         font.pixelSize: Theme.fontSmall
                                         wrapMode: Text.Wrap
                                     }

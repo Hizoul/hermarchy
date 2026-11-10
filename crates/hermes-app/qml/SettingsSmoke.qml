@@ -1068,6 +1068,31 @@ ApplicationWindow {
             check(modelSettings.lastWriteCall === "PUT api/profiles/default/model",
                   "a draft edit never writes", modelSettings.lastWriteCall)
             root.step = 66
+            return
+        }
+        case 66: {
+            // Daybreak (#1773): the fixture lists it on claude-opus-5, so the
+            // switch renders; the fixture has no gateway socket, so a write is
+            // refused and the switch must snap back to the confirmed value.
+            if (modelSettings.busy || !modelSettings.daybreakListed)
+                return
+            const toggle = pageLoader.item.sectionItem.daybreakToggle
+            check(toggle !== null && toggle.checked === false && modelSettings.daybreakEnabled === false,
+                  "Daybreak is listed and starts off", String(toggle && toggle.checked))
+            toggle.click()
+            root.step = 67
+            return
+        }
+        case 67: {
+            if (modelSettings.busy || modelSettings.error.indexOf("Daybreak") === -1)
+                return
+            const toggle = pageLoader.item.sectionItem.daybreakToggle
+            check(modelSettings.error === "Daybreak needs a live gateway connection.",
+                  "a refused Daybreak write says why", modelSettings.error)
+            check(modelSettings.daybreakEnabled === false && toggle.checked === false,
+                  "a refused Daybreak write snaps the switch back to the confirmed value",
+                  String(toggle.checked))
+            root.step = 68
             root.finish()
             return
         }
@@ -1088,7 +1113,10 @@ ApplicationWindow {
         running: true
         onTriggered: {
             root.failures++  // a timeout is a failed check, never a silent pass
-            root.report.push("FAIL watchdog timeout — the settings smoke never finished (step " + root.step + ")")
+            root.report.push("FAIL watchdog timeout — the settings smoke never finished (step " + root.step
+                             + ", daybreakListed=" + modelSettings.daybreakListed
+                             + ", busy=" + modelSettings.busy
+                             + ", error=" + modelSettings.error + ")")
             root.finish()
         }
     }
