@@ -66,7 +66,11 @@ pub(super) fn submit_error_text(outcome: SubmitOutcome, err: &RpcCallError) -> S
 /// `session_scoped` — the possibly-forgotten cue) + one pre-exited row.
 /// Deterministic: the smoke + engine tests assert the exact derived shapes.
 /// `clarify.lock` params as the wire carries them (`answer` omitted when unset).
-pub(super) fn lock_params_value(request_id: &str, question_id: &str, answer: Option<&str>) -> Value {
+pub(super) fn lock_params_value(
+    request_id: &str,
+    question_id: &str,
+    answer: Option<&str>,
+) -> Value {
     let params = ClarifyLockParams {
         request_id: request_id.to_owned(),
         question_id: question_id.to_owned(),

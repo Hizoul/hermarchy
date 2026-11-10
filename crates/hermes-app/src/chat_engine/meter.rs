@@ -40,7 +40,11 @@ impl EngineTask {
     /// Apply a `session.usage` request result. A result for a binding that
     /// has since changed (session switch / runtime re-resume) is dropped.
     /// Failure keeps the last merged values and flags the meter only.
-    pub(super) fn on_usage_fetched(&mut self, runtime_id: String, usage: Option<Box<SessionUsageResult>>) {
+    pub(super) fn on_usage_fetched(
+        &mut self,
+        runtime_id: String,
+        usage: Option<Box<SessionUsageResult>>,
+    ) {
         if runtime_id != self.state.runtime_id {
             return;
         }

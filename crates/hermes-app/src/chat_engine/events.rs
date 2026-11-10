@@ -18,7 +18,12 @@ impl EngineTask {
     /// clarify whose only question the server already locked is answered
     /// straight back (mobile replays locks; there is nothing left to type),
     /// and a batch or undecodable request keeps the unsupported notice.
-    pub(super) async fn on_server_request(&mut self, request_id: String, method: String, params: &Value) {
+    pub(super) async fn on_server_request(
+        &mut self,
+        request_id: String,
+        method: String,
+        params: &Value,
+    ) {
         let prompt = match method.as_str() {
             "approval" => approval_prompt(Some(request_id.clone()), params),
             "clarify" => {

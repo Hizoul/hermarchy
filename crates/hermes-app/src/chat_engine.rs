@@ -71,23 +71,23 @@ use crate::connect::AUTH_STALE_MESSAGE;
 use crate::media::{self, MediaAuth};
 use crate::stream_gate::{Admission, StreamSegmentGate, stamp_of, turn_id_of};
 
+mod answers;
+mod commands;
+mod events;
 /// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
 mod export;
+mod meter;
+mod processes;
 mod prompts;
 mod queue;
-mod task_loop;
 mod sends;
-mod events;
-mod commands;
-mod meter;
 mod session;
-mod answers;
-mod processes;
 mod submit;
+mod task_loop;
 use self::submit::*;
 mod fixtures;
-pub use self::fixtures::{FIXTURE_HOLD_MARKER, FIXTURE_OPS};
 use self::fixtures::*;
+pub use self::fixtures::{FIXTURE_HOLD_MARKER, FIXTURE_OPS};
 mod snapshot;
 mod transport;
 use self::transport::*;
@@ -492,7 +492,6 @@ impl EngineTask {
     // ── store plumbing ────────────────────────────────────────────────────
 
     // ── fixture gateway (--chatsmoke: canned, no sockets, no stores) ──────
-
 }
 
 #[cfg(test)]
