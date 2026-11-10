@@ -108,6 +108,13 @@ pub mod qobject {
         )]
         #[qproperty(
             QStringList,
+            row_can_cancel,
+            cxx_name = "rowCanCancel",
+            READ,
+            NOTIFY = cron_changed
+        )]
+        #[qproperty(
+            QStringList,
             row_can_resume,
             cxx_name = "rowCanResume",
             READ,
@@ -125,6 +132,7 @@ pub mod qobject {
             NOTIFY = cron_changed
         )]
         #[qproperty(QString, action_error, cxx_name = "actionError", READ, NOTIFY = cron_changed)]
+        #[qproperty(QString, action_notice, cxx_name = "actionNotice", READ, NOTIFY = cron_changed)]
         // ── the armed delete target ("" = none; the QML dialog is dumb) ──
         #[qproperty(
             QString,
@@ -161,6 +169,9 @@ pub mod qobject {
         #[qproperty(QString, editor_base_url, cxx_name = "editorBaseUrl", READ, NOTIFY = cron_changed)]
         #[qproperty(QString, editor_script, cxx_name = "editorScript", READ, NOTIFY = cron_changed)]
         #[qproperty(QString, editor_workdir, cxx_name = "editorWorkdir", READ, NOTIFY = cron_changed)]
+        #[qproperty(QString, editor_timezone, cxx_name = "editorTimezone", READ, NOTIFY = cron_changed)]
+        #[qproperty(QString, editor_grace_minutes, cxx_name = "editorGraceMinutes", READ, NOTIFY = cron_changed)]
+        #[qproperty(QString, editor_catch_up, cxx_name = "editorCatchUp", READ, NOTIFY = cron_changed)]
         #[qproperty(bool, editor_no_agent, cxx_name = "editorNoAgent", READ, NOTIFY = cron_changed)]
         #[qproperty(bool, editor_run_continuity, cxx_name = "editorRunContinuity", READ, NOTIFY = cron_changed)]
         #[qproperty(QString, editor_monitor_mode, cxx_name = "editorMonitorMode", READ, NOTIFY = cron_changed)]
@@ -234,6 +245,11 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "trigger"]
         fn trigger(self: Pin<&mut Self>, id: &QString);
+
+        /// Stop the in-flight run of a job (mobile POST cancel).
+        #[qinvokable]
+        #[cxx_name = "cancel"]
+        fn cancel(self: Pin<&mut Self>, id: &QString);
 
         /// Arm the delete-confirm target (the QML dialog opens; NOTHING
         /// deletes until `confirmDelete`).
@@ -338,10 +354,12 @@ pub struct CronRust {
     row_fires: QStringList,
     row_can_pause: QStringList,
     row_can_resume: QStringList,
+    row_can_cancel: QStringList,
     loading: bool,
     error: QString,
     error_auth_stale: bool,
     action_error: QString,
+    action_notice: QString,
     delete_target_id: QString,
     delete_target_name: QString,
     refresh_seq: i32,
@@ -362,6 +380,9 @@ pub struct CronRust {
     editor_base_url: QString,
     editor_script: QString,
     editor_workdir: QString,
+    editor_timezone: QString,
+    editor_grace_minutes: QString,
+    editor_catch_up: QString,
     editor_no_agent: bool,
     editor_run_continuity: bool,
     editor_monitor_mode: QString,
@@ -411,10 +432,12 @@ impl CronRust {
             row_fires: QStringList::default(),
             row_can_pause: QStringList::default(),
             row_can_resume: QStringList::default(),
+            row_can_cancel: QStringList::default(),
             loading: false,
             error: QString::default(),
             error_auth_stale: false,
             action_error: QString::default(),
+            action_notice: QString::default(),
             delete_target_id: QString::default(),
             delete_target_name: QString::default(),
             refresh_seq: 0,
@@ -435,6 +458,9 @@ impl CronRust {
             editor_base_url: QString::default(),
             editor_script: QString::default(),
             editor_workdir: QString::default(),
+            editor_timezone: QString::default(),
+            editor_grace_minutes: QString::default(),
+            editor_catch_up: QString::default(),
             editor_no_agent: false,
             editor_run_continuity: false,
             editor_monitor_mode: QString::default(),
@@ -493,10 +519,12 @@ impl qobject::Cron {
             rust.row_fires = qsl_snap(snapshot.rows.iter().map(|r| r.fire.clone()));
             rust.row_can_pause = qsl_snap(snapshot.rows.iter().map(|r| r.can_pause.to_string()));
             rust.row_can_resume = qsl_snap(snapshot.rows.iter().map(|r| r.can_resume.to_string()));
+            rust.row_can_cancel = qsl_snap(snapshot.rows.iter().map(|r| r.can_cancel.to_string()));
             rust.loading = snapshot.loading;
             rust.error = QString::from(snapshot.error.as_str());
             rust.error_auth_stale = snapshot.error_auth_stale;
             rust.action_error = QString::from(snapshot.action_error.as_str());
+            rust.action_notice = QString::from(snapshot.action_notice.as_str());
             rust.delete_target_id = QString::from(snapshot.delete_target_id.as_str());
             rust.delete_target_name = QString::from(snapshot.delete_target_name.as_str());
             rust.refresh_seq = i32::try_from(snapshot.refresh_seq).unwrap_or(i32::MAX);
@@ -522,6 +550,9 @@ impl qobject::Cron {
                     rust.editor_base_url = QString::default();
                     rust.editor_script = QString::default();
                     rust.editor_workdir = QString::default();
+                    rust.editor_timezone = QString::default();
+                    rust.editor_grace_minutes = QString::default();
+                    rust.editor_catch_up = QString::default();
                     rust.editor_no_agent = false;
                     rust.editor_run_continuity = false;
                     rust.editor_monitor_mode = QString::default();
@@ -559,6 +590,9 @@ impl qobject::Cron {
                     rust.editor_base_url = QString::from(editor.base_url.as_str());
                     rust.editor_script = QString::from(editor.script.as_str());
                     rust.editor_workdir = QString::from(editor.workdir.as_str());
+                    rust.editor_timezone = QString::from(editor.timezone.as_str());
+                    rust.editor_grace_minutes = QString::from(editor.grace_minutes.as_str());
+                    rust.editor_catch_up = QString::from(editor.catch_up.as_str());
                     rust.editor_no_agent = editor.no_agent;
                     rust.editor_run_continuity = editor.run_continuity;
                     rust.editor_monitor_mode = QString::from(editor.monitor_mode.as_str());
@@ -613,6 +647,11 @@ impl qobject::Cron {
 
     pub fn trigger(mut self: Pin<&mut Self>, id: &QString) {
         self.as_ref().rust().engine.trigger(&id.to_string());
+        self.as_mut().cron_changed();
+    }
+
+    pub fn cancel(mut self: Pin<&mut Self>, id: &QString) {
+        self.as_ref().rust().engine.cancel(&id.to_string());
         self.as_mut().cron_changed();
     }
 

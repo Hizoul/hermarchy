@@ -1943,6 +1943,7 @@ the vendored fixture (`crates/hermes-proto/tests/fixtures/openrpc.json`, gateway
 | POST | `api/cron/jobs/{id}/pause` | — | no content (`Response<Unit>`) |
 | POST | `api/cron/jobs/{id}/resume` | — | no content |
 | POST | `api/cron/jobs/{id}/trigger` | — | no content |
+| POST | `api/cron/jobs/{id}/cancel` | — | `CronCancelResult` (`cancelled` bool, `detail?`; `false` = nothing in flight) |
 | DELETE | `api/cron/jobs/{id}` | — | no content |
 | GET | `api/cron/blueprints` | — | `CronBlueprintListResponse` |
 | POST | `api/cron/blueprints/instantiate` | `InstantiateBlueprintRequest` | `CronJob` |
@@ -1973,6 +1974,17 @@ the vendored fixture (`crates/hermes-proto/tests/fixtures/openrpc.json`, gateway
   PUT fails (a half-configured job is worse than none — `CronJobsViewModel.kt`).
   kotlinx `encodeDefaults = false` means default members (`name`="", …,
   `no_agent=false`) are omitted from the wire when unset.
+- Cron run-in-flight (mobile `CronJob.kt` `isRunInFlight`, 840b13bd): a job is in
+  flight when `live_execution` is set or either `live_execution`/`latest_execution`
+  has status `claimed`|`running`; gates the row's Stop action. Desktop mirrors this as
+  `CronJob::is_run_in_flight`.
+- Cron missed-run policy (mobile `CronJob.kt` v0.22.6 + `CronJobsViewModel.kt`, 840b13bd):
+  `timezone` (blank → null), `grace_minutes` (whole number 0..1440, blank → omitted, else
+  rejected in the editor), `catch_up` (`"run"`→true, `"skip"`→false, `"default"`→null).
+  Sent on create and PUT. Desktop editor fields + `CreateCronJobRequest` carry them.
+- Cron step intervals (mobile `CronExpressionFormatter.kt`, 219294e9 / #1750): `*/N` minutes
+  reads "Every N minutes" only when N divides 60; `0 */N` hours only when N divides 24;
+  other steps fall through to the raw schedule. Desktop `cron_to_human_readable` matches.
 - `UpdateCronJobRequest` = `{"updates": {<key>: <JsonElement>}}` — free-form map;
   values may be explicit `null` (clearing mobile `model`/`provider`/`base_url`/
   `script`/`workdir`/`context_from`/`monitor_script`/`monitor_url` when blank).

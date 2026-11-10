@@ -202,6 +202,18 @@ Item {
             wrapMode: Text.Wrap
         }
 
+        // ── the LAST successful stop's report (mobile stop toast copy) ──
+        Label {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            visible: cron.actionNotice.length > 0
+            text: cron.actionNotice
+            font.pixelSize: Theme.fontSmall
+            color: Theme.colorTextDim
+            wrapMode: Text.Wrap
+        }
+
         ErrorState {
             Layout.fillWidth: true
             visible: cron.error.length > 0
@@ -351,6 +363,20 @@ Item {
                                 spacing: Theme.spaceXs
 
                                 Item { Layout.fillWidth: true; height: 1 }
+                                // Mobile isRunInFlight: the cue + Stop (cancel
+                                // the in-flight run).
+                                Label {
+                                    visible: cron.rowCanCancel[jobCard.index] === "true"
+                                    text: qsTr("Running")
+                                    font.pixelSize: Theme.fontSmall
+                                    color: Theme.colorInfo
+                                }
+                                RowAction {
+                                    visible: cron.rowCanCancel[jobCard.index] === "true"
+                                    label: qsTr("Stop")
+                                    tint: Theme.colorError
+                                    onClicked: cron.cancel(cron.rowIds[jobCard.index])
+                                }
                                 RowAction {
                                     visible: cron.rowCanPause[jobCard.index] === "true"
                                     label: qsTr("Pause")
@@ -758,6 +784,42 @@ Item {
                                 activeFocusOnTab: true
                                 text: cron.editorWorkdir
                                 onTextChanged: cron.setEditorField("workdir", text)
+                            }
+
+                            // Timezone (mobile 'Timezone'; blank = inherit).
+                            Label { text: qsTr("Timezone"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            HTextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorTimezone
+                                placeholderText: qsTr("e.g. America/New_York or UTC (blank to inherit)")
+                                onTextChanged: cron.setEditorField("timezone", text)
+                            }
+
+                            // Grace window (mobile: whole minutes 0..1440, blank = default).
+                            Label { text: qsTr("Grace window (minutes)"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            HTextField {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                text: cron.editorGraceMinutes
+                                placeholderText: qsTr("e.g. 30 (0 = never catch up, blank = default)")
+                                onTextChanged: cron.setEditorField("grace_minutes", text)
+                            }
+
+                            // Missed-run policy (mobile dropdown: default / run / skip).
+                            Label { text: qsTr("Missed-run policy"); font.bold: true; font.pixelSize: Theme.fontSmall; color: Theme.colorText }
+                            HComboBox {
+                                Layout.fillWidth: true
+                                activeFocusOnTab: true
+                                model: [qsTr("Default (follow system)"), qsTr("Run once on catch-up"), qsTr("Skip missed runs")]
+                                currentIndex: cron.editorCatchUp === "run" ? 1
+                                              : cron.editorCatchUp === "skip" ? 2
+                                              : 0
+                                onActivated: function (index) {
+                                    const choice = index === 1 ? "run"
+                                                   : index === 2 ? "skip" : "default"
+                                    cron.setEditorField("catch_up", choice)
+                                }
                             }
 
                             // No agent (mobile checkbox 611-625): monitor
