@@ -299,10 +299,16 @@ impl EngineTask {
                 ClarifyQuestion {
                     qid: "q1".to_owned(),
                     question: "Which checks should run?".to_owned(),
+                    // Six options (card t_a80f1d9b): the chips must stay one
+                    // line each and scroll sideways, like the single-choice row.
+                    // The first three keep their order: the smoke picks by index.
                     choices: Some(vec![
                         "lint".to_owned(),
                         "test".to_owned(),
                         "docs".to_owned(),
+                        "fmt".to_owned(),
+                        "clippy".to_owned(),
+                        "color-literal guard".to_owned(),
                     ]),
                     multi_select: true,
                 },
