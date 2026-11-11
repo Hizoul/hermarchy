@@ -30,6 +30,10 @@ Rectangle {
     readonly property int batchCount: isBatch ? batch.questions.length : 0
     readonly property var choices: isBatch ? [] : splitRow(chat.promptChoices[index])
     readonly property var labels: splitRow(chat.promptLabels[index])
+    // The button text per offered choice (the label, else the raw value).
+    readonly property var choiceLabels: choices.map(function (value, i) {
+        return labels[i] || value
+    })
     readonly property bool freeText: !isBatch && (chat.promptFlags[index] || "").indexOf("f") !== -1
     readonly property string hint: chat.promptHints[index] || ""
     readonly property string command: chat.promptDetails[index] || ""
@@ -168,9 +172,9 @@ Rectangle {
             block.forceActiveFocus()
             return true
         }
-        if (buttons.count > 0)
-            buttons.itemAt(0).forceActiveFocus()
-        else if (block.freeText)
+        if (choiceRow.focusFirst())
+            return true
+        if (block.freeText)
             field.forceActiveFocus()
         else
             block.forceActiveFocus()
@@ -291,23 +295,16 @@ Rectangle {
             color: Theme.colorWarning
         }
 
-        // ── choices: one button per offered answer, in the gateway's order ──
-        Flow {
+        // ── choices: one button per offered answer, in the gateway's order.
+        // One line each, never wrapped or hidden: the row scrolls sideways
+        // (mobile parity, card t_eb1bd4f5). Every click answers the prompt. ──
+        HChoiceRow {
+            id: choiceRow
             Layout.fillWidth: true
             visible: !block.isBatch
-            spacing: Theme.spaceSm
-
-            Repeater {
-                id: buttons
-                model: block.choices.length
-                delegate: HButton {
-                    required property int index
-                    text: block.labels[index]
-                    primary: !block.isApproval && index === 0
-                    activeFocusOnTab: true
-                    onClicked: block.chooseDigit(index + 1)
-                }
-            }
+            labels: block.choiceLabels
+            primaryIndex: block.isApproval ? -1 : 0
+            onPicked: (index) => block.chooseDigit(index + 1)
         }
 
         // ── card Q10b: one section per question, numbered "1/3 …". The

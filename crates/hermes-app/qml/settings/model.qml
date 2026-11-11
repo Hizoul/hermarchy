@@ -393,22 +393,13 @@ Item {
                             color: Theme.colorText
                         }
 
-                        Flow {
+                        // One line per preset, scrolled sideways (never wrapped
+                        // or hidden); a click emits a preset only on a change.
+                        HChoiceRow {
                             Layout.fillWidth: true
-                            spacing: Theme.spaceXs
-
-                            Repeater {
-                                model: modelSettings.moaPresets.length
-
-                                delegate: HButton {
-                                    id: presetButton
-                                    required property int index
-                                    text: modelSettings.moaPresets[presetButton.index]
-                                    highlighted: modelSettings.moaSelected === text
-                                    font.pixelSize: Theme.fontSmall
-                                    onClicked: modelSettings.moaSelectPreset(text)
-                                }
-                            }
+                            labels: modelSettings.moaPresets
+                            selectedIndex: modelSettings.moaPresets.indexOf(modelSettings.moaSelected)
+                            onPicked: (index, text) => modelSettings.moaSelectPreset(text)
                         }
 
                         RowLayout {
