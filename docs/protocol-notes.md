@@ -5968,3 +5968,36 @@ Desktop as built:
 - Revisit when the hosted-rooms screen is built (HOSTED-ROOMS-PLAN.md section 1,
   "not built"). That card must implement the lookup with the same rule as above and
   test both the no-snapshot ("no lead") and lead-found cases.
+
+## Mobile v3.0.2 choice row (card t_eb1bd4f5, 2026-11-11)
+
+- Mobile source (traced on `origin/main`, not the local `dev` checkout):
+  `app/src/main/java/com/m57/hermescontrol/ui/common/ExpressiveChoiceRow.kt`. The
+  shared single-choice row is a `ButtonGroup` with `overflowIndicator = {}`, each
+  option a `customItem { buttonGroupContent = ToggleButton(...), menuContent = {} }`,
+  label `maxLines = 1, softWrap = false`, inside a horizontal scroll. Selection:
+  `onCheckedChange` emits `onSelect(index)` only when `checked && !isSelected`.
+- Desktop before this card: the approval and single-clarify choices were a `Flow` of
+  `HButton`s in `qml/ChatPromptBlock.qml` (wraps onto extra lines, no overflow menu),
+  and the MoA preset row in `qml/settings/model.qml` was a `Flow` too; a click
+  re-emitted `moaSelectPreset` even on the selected preset.
+- Desktop change: new `qml/HChoiceRow.qml` (registered in `build.rs`), an `HScrollView`
+  (the `ScrollBar.horizontal` attached property exists only on ScrollView; a bare
+  `Flickable` fails to load and takes the whole QML root down) that lays out one
+  `HButton` per option on one line and scrolls sideways; focus via Tab scrolls the
+  focused option into view. `picked(index, text)`
+  fires only on a change (`index !== selectedIndex`). Prompt answers use
+  `selectedIndex = -1`, so every click answers the prompt. The MoA row sets
+  `selectedIndex` from `moaSelected` and emits only on change.
+- Not changed: the multi-question (batch) chip rows in `ChatPromptBlock.qml` still use
+  a `Flow` (multi-select toggles, not a single choice). Follow-up if it should scroll too.
+- Fixture: the `fx-clarify-1` fixture (`src/chat_engine/fixtures.rs`) now carries six
+  choices, including one long label, so `--screenshot chat --prompts clarify` shows
+  the sideways scroll and no overflow affordance.
+- Verified: `container/run.sh smoke` green (fmt, clippy -D warnings, 599 unit tests,
+  colour-literal guard, selftest, chat/sessions/logs/cron/kanban/settings/analytics
+  smokes). `--screenshot chat /tmp/shots/clarify-6-options-light.png --prompts clarify
+  --theme-fixture light` shows all six options on one line, no overflow affordance,
+  nothing clipped.
+- Known, not changed: the clarify hint still reads "Alt+1–4 choose" while six options
+  are offered; only the first four are digit-keyed. Pre-existing text, separate card.
