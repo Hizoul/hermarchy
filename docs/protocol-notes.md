@@ -5999,8 +5999,8 @@ Desktop as built:
   smokes). `--screenshot chat /tmp/shots/clarify-6-options-light.png --prompts clarify
   --theme-fixture light` shows all six options on one line, no overflow affordance,
   nothing clipped.
-- Known, not changed: the clarify hint still reads "Alt+1–4 choose" while six options
-  are offered; only the first four are digit-keyed. Pre-existing text, separate card.
+- Fixed later in card t_9605dcfa (see "Clarify hint key range" below): the hint text
+  was stale. Digits 1–9 were already registered; only the hint said "Alt+1–4".
 
 ## Mobile v3.0.2 parity audit (card t_68b2cd1e, 2026-11-11)
 
@@ -6026,3 +6026,21 @@ Result: no desktop code changed by this card. The only desktop change from the v
 - Mobile source: multi-select chips are a Compose `FlowRow` that wraps (`app/src/main/java/com/m57/hermescontrol/ui/chat/components/ClarifyBubble.kt`, ~line 147). Desktop intentionally diverges here, per card t_a80f1d9b: the batch chips used a QML `Flow` and wrapped long lists; they now share `HChoiceRow.qml` in multi mode, one line per chip with horizontal scroll and no overflow affordance, matching the single-choice row (`ExpressiveChoiceRow.kt`, ported in t_eb1bd4f5).
 - Multi-select semantics are unchanged: every click toggles its chip and emits `chat.toggleClarifyChoice`; Space on a focused chip is still the registry toggle (card t_1f7cf180).
 - The chip row takes no Tab stop (`tabStops: false`): focus enters the section via `focusFirst()`, as before.
+## Clarify hint key range (card t_9605dcfa, 2026-11-11)
+
+Decision: keep the existing registry scheme, Alt+1..9 for choices (Card Q10b
+batch clarify rows, `shortcuts.rs` `chat.prompt_choice_1`..`_9`). No new
+modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
+
+- Mobile reference: the choice row has no key hint of its own, so there is
+  no mobile shape to match. Desktop-only UI text.
+- `chat_prompts::choice_keys_hint(n)` derives the range from the same bound as
+  `choice_position` (1..=9): "" for 0 choices, "Alt+1" for 1, "Alt+1–N" with
+  N = min(n, 9). Options past 9 are mouse or Tab+Enter only.
+- `prompt_choice_keys` names the widest question of a batch, since the keys
+  answer whichever question is focused.
+- The hint is built in `ChatPromptBlock.qml` from `chat.promptChoiceKeys(index)`
+  (bridge invokable), and each part is omitted when empty: a free-text-only
+  clarify no longer shows "choose".
+- Unit tests: `choice_hint_names_exactly_the_keys_that_answer` and
+  `prompt_hint_follows_the_real_option_count` (chat_prompts.rs).
