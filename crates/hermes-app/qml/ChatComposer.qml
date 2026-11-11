@@ -61,7 +61,7 @@ HTextArea {
             forward = composer.text.length === 0
         }
         // Q10: while a prompt waits, Tab (focus into the prompt) and every
-        // Alt chord (Alt+Y/N, Alt+1..4) reach the registry even from here.
+        // Alt chord (Alt+Y/N, Alt+1..9) reach the registry even from here.
         if (chat.promptIds.length > 0
                 && (k === Qt.Key_Tab || k === Qt.Key_Backtab || (event.modifiers & Qt.AltModifier)))
             forward = true
