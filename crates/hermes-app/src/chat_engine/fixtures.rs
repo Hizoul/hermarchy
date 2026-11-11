@@ -272,7 +272,16 @@ impl EngineTask {
             &[ClarifyQuestion {
                 qid: "q0".to_owned(),
                 question: "Which branch should the fixture use?".to_owned(),
-                choices: Some(vec!["main".to_owned(), "dev".to_owned()]),
+                // Six options (card t_eb1bd4f5): the row must stay one line
+                // per option and scroll sideways, with no overflow affordance.
+                choices: Some(vec![
+                    "main".to_owned(),
+                    "dev".to_owned(),
+                    "staging".to_owned(),
+                    "release/2.0".to_owned(),
+                    "hotfix/login-timeout".to_owned(),
+                    "experimental/streaming-tools-rewrite".to_owned(),
+                ]),
                 multi_select: false,
             }],
             None,
