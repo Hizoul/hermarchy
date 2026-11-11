@@ -6001,3 +6001,22 @@ Desktop as built:
   nothing clipped.
 - Known, not changed: the clarify hint still reads "Alt+1–4 choose" while six options
   are offered; only the first four are digit-keyed. Pre-existing text, separate card.
+
+## Mobile v3.0.2 parity audit (card t_68b2cd1e, 2026-11-11)
+
+Delta audited: mobile v3.0.1..origin/main (tag v3.0.2 = d4263490, main head c7233eaf), 6 commits.
+Mobile source traced read-only from `../mobile`.
+
+- Gateway contract (`app/src/test/resources/gateway-contract`): **unchanged** since v3.0.1. `git diff --stat v3.0.1..origin/main` lists no file under `app/src/test/resources`. No protocol drift, no contract change needed on desktop. Decision: verified no-op.
+- `93daabfb` refactor, hosted-room lead-member lookup (`ui/bots/group/HostedRoomsScreen.kt`): decision **verified no-op**, see card t_4c374536 section above.
+- `93daabfb` refactor, `ToolRendererRegistry.kt` deleted and `ToolCatalog.rendererFor(name)` replaces it (`ui/chat/tool/ToolViewBuilder.kt`): desktop has no name→renderer or name→icon table. Tool rows go through one generic path (`chat_rows.rs` builds `KIND_TOOL` rows; `qml/ChatRow.qml` shows a status glyph ✓ ✗ … ·, not a per-tool icon). Nothing to fold into a catalog. Decision: **verified no-op**.
+- `93daabfb` refactor, `ChatModelSwitchDelegate` redundant `?.` removed on non-null daybreak `config.get`/`config.set` results: desktop `parse_daybreak_answer` (`crates/hermes-app/src/model.rs`) is total. A null answer, a missing `value`, or a non-bool/non-word `value` returns `None`, never panics. `sync_daybreak` keeps the last confirmed value on `None`. `op_set_daybreak` maps `None` to the "invalid config.set response" error and keeps the confirmed value. Existing tests cover `true`, `"off"`, `" YES "`, `3`, `"maybe"` and `{}`. Decision: **verified no-op**. An explicit null-literal test would add coverage but no behavior change, so it was not added (no code change this card).
+- `93daabfb` refactor, `ui/common/ExpressiveChoiceRow.kt` (one-line choice options): decision **ported**, card t_eb1bd4f5 (`HChoiceRow.qml`, section above).
+- `93daabfb` refactor, `applock/PrivateWindows.kt` import-only change, comment cleanups in Compose files, test-only changes (`ToolCatalogTest`, `SessionReadMarkerTest`, `ChatViewModelTest`): **skipped**, Android-only code or test with no desktop counterpart. The `ToolCatalogTest` change follows the registry refactor above, which has no desktop equivalent.
+- `5e247c56` material3 1.5.0-rc01: **skipped**, Android-only dependency.
+- `bcd90e21` latex 1.7.0: **skipped**, Android-only dependency.
+- `c7233eaf` Gradle 9.9.0 wrapper and `libs.versions.toml`: **skipped**, Android build tooling.
+- `d4263490` fastlane metadata and phone screenshots (`fastlane/.../en-US`): **skipped**, Play Store listing copy and Android screenshots.
+- `c30988c9` landing page (`docs/index.html`) and README copy: **skipped**, mobile marketing copy, not desktop product docs.
+
+Result: no desktop code changed by this card. The only desktop change from the v3.0.2 delta is the choice-row port (t_eb1bd4f5). No gateway-contract refresh is needed.
