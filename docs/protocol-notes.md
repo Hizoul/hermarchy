@@ -6020,3 +6020,9 @@ Mobile source traced read-only from `../mobile`.
 - `c30988c9` landing page (`docs/index.html`) and README copy: **skipped**, mobile marketing copy, not desktop product docs.
 
 Result: no desktop code changed by this card. The only desktop change from the v3.0.2 delta is the choice-row port (t_eb1bd4f5). No gateway-contract refresh is needed.
+
+## Batch multi-select chips: one line, scroll (card t_a80f1d9b, 2026-11-11)
+
+- Mobile source: multi-select chips are a Compose `FlowRow` that wraps (`app/src/main/java/com/m57/hermescontrol/ui/chat/components/ClarifyBubble.kt`, ~line 147). Desktop intentionally diverges here, per card t_a80f1d9b: the batch chips used a QML `Flow` and wrapped long lists; they now share `HChoiceRow.qml` in multi mode, one line per chip with horizontal scroll and no overflow affordance, matching the single-choice row (`ExpressiveChoiceRow.kt`, ported in t_eb1bd4f5).
+- Multi-select semantics are unchanged: every click toggles its chip and emits `chat.toggleClarifyChoice`; Space on a focused chip is still the registry toggle (card t_1f7cf180).
+- The chip row takes no Tab stop (`tabStops: false`): focus enters the section via `focusFirst()`, as before.
