@@ -1141,14 +1141,48 @@ pub fn section_step(prompt: &ClarifyPrompt, from: Option<usize>, step: i32) -> O
     None
 }
 
+/// The highest Alt+digit that answers a choice (Alt+1..9 are the only keys).
+pub const MAX_CHOICE_DIGIT: u32 = 9;
+
 /// Alt+1..9: the 0-based choice a digit names among `offered` choices. None
 /// for a digit outside 1..=9 (0 included) or past the offered choices.
 pub fn choice_position(digit: u32, offered: usize) -> Option<usize> {
-    if !(1..=9).contains(&digit) {
+    if !(1..=MAX_CHOICE_DIGIT).contains(&digit) {
         return None;
     }
     let position = (digit - 1) as usize;
     (position < offered).then_some(position)
+}
+
+/// The key range a choice row names: "" for no choices, "Alt+1" for one,
+/// "Alt+1–N" for N choices, with N capped at [`MAX_CHOICE_DIGIT`]. Derived
+/// from the same bound as [`choice_position`], so the hint never names a key
+/// that does nothing.
+pub fn choice_keys_hint(offered: usize) -> String {
+    match offered.min(MAX_CHOICE_DIGIT as usize) {
+        0 => String::new(),
+        1 => "Alt+1".to_owned(),
+        n => format!("Alt+1–{n}"),
+    }
+}
+
+/// The choice key range for a prompt. A batch names the widest question, since
+/// the keys answer whichever question is focused.
+pub fn prompt_choice_keys(kind: &PromptKind) -> String {
+    let offered = match kind {
+        PromptKind::Approval(approval) => approval.choices.len(),
+        PromptKind::Clarify(clarify) if !clarify.batch => clarify
+            .questions
+            .first()
+            .map_or(0, |item| item.choices.len()),
+        PromptKind::Clarify(clarify) => clarify
+            .questions
+            .iter()
+            .map(|item| item.choices.len())
+            .max()
+            .unwrap_or(0),
+    };
+    choice_keys_hint(offered)
 }
 
 /// The choice text an Alt+digit answers, for the prompt shown at `section`
@@ -1374,6 +1408,59 @@ mod keyboard_tests {
             Some("deny")
         );
         assert_eq!(choice_for_digit(&approval, None, 3), None);
+    }
+
+    #[test]
+    fn choice_hint_names_exactly_the_keys_that_answer() {
+        assert_eq!(choice_keys_hint(0), "");
+        assert_eq!(choice_keys_hint(1), "Alt+1");
+        assert_eq!(choice_keys_hint(4), "Alt+1–4");
+        assert_eq!(choice_keys_hint(6), "Alt+1–6", "the 6-option fixture");
+        assert_eq!(choice_keys_hint(9), "Alt+1–9");
+        assert_eq!(choice_keys_hint(12), "Alt+1–9", "capped at Alt+9");
+
+        // The hint's last digit must be a key that answers, and the next one
+        // must not: the text and `choice_position` agree for every count.
+        for offered in 1..=12usize {
+            let hint = choice_keys_hint(offered);
+            let last = hint
+                .chars()
+                .last()
+                .and_then(|c| c.to_digit(10))
+                .expect("a digit");
+            assert!(choice_position(last, offered).is_some(), "{hint} answers");
+            assert_eq!(
+                choice_position(last + 1, offered).is_some(),
+                last < MAX_CHOICE_DIGIT && (last as usize) < offered,
+                "{hint} is the full range"
+            );
+        }
+    }
+
+    #[test]
+    fn prompt_hint_follows_the_real_option_count() {
+        let six = question("q0", &["a", "b", "c", "d", "e", "f"], false);
+        let single = clarify_prompt(None, Some("cl".into()), std::slice::from_ref(&six), None)
+            .unwrap()
+            .kind;
+        assert_eq!(prompt_choice_keys(&single), "Alt+1–6");
+
+        let free_only =
+            clarify_prompt(None, Some("cl".into()), &[question("q0", &[], false)], None)
+                .unwrap()
+                .kind;
+        assert_eq!(prompt_choice_keys(&free_only), "", "no choices, no hint");
+
+        let batch = batch(&[], &[question("q0", &["x", "y"], false), six]);
+        assert_eq!(prompt_choice_keys(&batch), "Alt+1–6", "widest question");
+
+        let approval = approval_prompt(
+            None,
+            &serde_json::json!({"request_id": "r", "choices": ["once", "session", "always", "deny"]}),
+        )
+        .unwrap()
+        .kind;
+        assert_eq!(prompt_choice_keys(&approval), "Alt+1–4");
     }
 
     #[test]
