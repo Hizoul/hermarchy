@@ -112,6 +112,32 @@ Rectangle {
         return position >= 0 && chooseDigit(position + 1)
     }
 
+    // The Alt+digit range this prompt answers ("Alt+1–4"), from Rust. The
+    // choice and question reads make the hint re-evaluate when the prompt
+    // changes; an empty range means no choice hint at all.
+    function choiceKeys() {
+        chat.promptChoices[index]
+        chat.promptQuestions[index]
+        return chat.promptChoiceKeys(index)
+    }
+
+    // The keyboard hint line: the registry keys that answer this prompt.
+    function hintText() {
+        const keys = choiceKeys()
+        const choose = keys.length > 0 ? qsTr("%1 choose").arg(keys) : ""
+        var parts = []
+        if (isApproval)
+            parts = [qsTr("Alt+Y allow once"), qsTr("Alt+N deny"), choose,
+                     qsTr("Tab moves focus here")]
+        else if (isBatch)
+            parts = [qsTr("Tab / Shift+Tab move between questions"), choose,
+                     qsTr("Space toggles"), qsTr("Ctrl+Enter submits all"),
+                     qsTr("Esc leaves an answer box")]
+        else
+            parts = [choose, qsTr("Tab moves focus here")]
+        return parts.filter(function (part) { return part.length > 0 }).join(" · ")
+    }
+
     // Card t_1f7cf180: Space toggles the multi-select chip that holds focus.
     // False (the key falls through) when no chip has focus or the question is
     // not an open multi-select.
@@ -463,14 +489,12 @@ Rectangle {
             onAccepted: block.submitFreeText()
         }
 
-        // ── keyboard hint: the registry keys that answer this prompt ──
+        // ── keyboard hint: the registry keys that answer this prompt. The
+        // choice range comes from the bridge, so it matches the digits that
+        // actually answer (Alt+1..9, capped) and is omitted with no choices.
         Label {
             Layout.fillWidth: true
-            text: block.isApproval
-                  ? qsTr("Alt+Y allow once · Alt+N deny · Alt+1–4 choose · Tab moves focus here")
-                  : block.isBatch
-                    ? qsTr("Tab / Shift+Tab move between questions · Alt+1–9 choose · Space toggles · Ctrl+Enter submits all · Esc leaves an answer box")
-                    : qsTr("Alt+1–4 choose · Tab moves focus here")
+            text: block.hintText()
             wrapMode: Text.Wrap
             font.pixelSize: Theme.fontSmall
             color: Theme.colorTextDim

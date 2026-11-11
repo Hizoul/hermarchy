@@ -426,6 +426,13 @@ pub mod qobject {
         #[cxx_name = "promptChoiceAt"]
         fn prompt_choice_at(&self, index: i32, section: i32, digit: i32) -> QString;
 
+        /// Card t_9605dcfa: the Alt+digit range the choice row names for prompt
+        /// row `index` ("Alt+1–4"), derived from the same bound that answers
+        /// the digits. Empty when the prompt offers no choices.
+        #[qinvokable]
+        #[cxx_name = "promptChoiceKeys"]
+        fn prompt_choice_keys(&self, index: i32) -> QString;
+
         /// Card t_1f7cf180: Space may toggle the choice of this section.
         #[qinvokable]
         #[cxx_name = "promptCanToggle"]
@@ -855,6 +862,12 @@ impl qobject::Chat {
         };
         crate::chat_prompts::choice_for_digit(kind, Self::section_arg(section), digit)
             .map(|text| QString::from(text.as_str()))
+            .unwrap_or_default()
+    }
+
+    pub fn prompt_choice_keys(&self, index: i32) -> QString {
+        self.prompt_model(index)
+            .map(|kind| QString::from(crate::chat_prompts::prompt_choice_keys(kind).as_str()))
             .unwrap_or_default()
     }
 

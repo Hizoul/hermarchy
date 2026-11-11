@@ -328,8 +328,9 @@ const KEYS_ALT_3: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'3'), ALT)];
 // E4.4 per-model table sort: Alt+S next column, Alt+D flip direction.
 const KEYS_ALT_S: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'S'), ALT)];
 const KEYS_ALT_D: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'D'), ALT)];
-// Q10 inline prompt keys: Alt+1..4 pick a choice, Alt+Y allows once, Alt+N
-// denies (no Ctrl+Enter approve: an accidental approval must take two keys).
+// Q10 inline prompt keys: Alt+1..9 pick a choice (the hint caps at Alt+9, see
+// choice_keys_hint), Alt+Y allows once, Alt+N denies (no Ctrl+Enter approve:
+// an accidental approval must take two keys).
 const KEYS_ALT_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), ALT)];
 const KEYS_ALT_Y: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Y'), ALT)];
 const KEYS_ALT_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), ALT)];

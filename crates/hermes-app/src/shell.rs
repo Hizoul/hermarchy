@@ -297,7 +297,7 @@ pub mod qobject {
         fn set_kanban_alerts(self: Pin<&mut Self>, enabled: bool);
 
         /// Q10: the chat page reports whether an inline prompt waits, so the
-        /// prompt keys (Alt+Y, Alt+1..4, Tab) are live only then.
+        /// prompt keys (Alt+Y, Alt+1..9, Tab) are live only then.
         #[qinvokable]
         #[cxx_name = "setPromptPending"]
         fn set_prompt_pending(self: Pin<&mut Self>, pending: bool);
