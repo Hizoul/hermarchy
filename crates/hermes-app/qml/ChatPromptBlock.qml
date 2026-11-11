@@ -390,33 +390,22 @@ Rectangle {
                             color: Theme.colorTextDim
                         }
 
-                        Flow {
+                        // Card t_a80f1d9b: the chips are one line each and scroll
+                        // sideways, like the single-choice row. Each click toggles
+                        // its chip; Space on a chip is the registry toggle (card
+                        // t_1f7cf180), accepted here so one press toggles once.
+                        HChoiceRow {
+                            id: chips
                             Layout.fillWidth: true
                             visible: !section.locked
-                            spacing: Theme.spaceSm
-
-                            Repeater {
-                                id: chips
-                                model: section.choiceCount
-                                delegate: HButton {
-                                    required property int index
-                                    readonly property bool picked:
-                                        (section.question.selected || []).indexOf(section.choiceText(index)) !== -1
-                                    text: section.choiceText(index)
-                                    primary: picked
-                                    activeFocusOnTab: false
-                                    onClicked: chat.toggleClarifyChoice(block.promptId, section.qid, section.choiceText(index))
-                                    // Card t_1f7cf180: on a multi-select chip Space is
-                                    // the registry toggle. Accepting the key here stops
-                                    // the button's own Space click, so one press toggles
-                                    // once. A single-select chip keeps the native click.
-                                    Keys.priority: Keys.BeforeItem
-                                    Keys.onPressed: (event) => {
-                                        if (event.key === Qt.Key_Space && section.multi
-                                                && shell.handleKey(Qt.Key_Space, event.modifiers, event.text))
-                                            event.accepted = true
-                                    }
-                                }
+                            labels: section.question.choices || []
+                            multi: true
+                            selectedTexts: section.question.selected || []
+                            tabStops: false
+                            onPicked: (index, text) => chat.toggleClarifyChoice(block.promptId, section.qid, text)
+                            onSpaceToggled: (index, event) => {
+                                if (section.multi && shell.handleKey(Qt.Key_Space, event.modifiers, event.text))
+                                    event.accepted = true
                             }
                         }
 
