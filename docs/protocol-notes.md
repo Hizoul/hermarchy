@@ -5948,3 +5948,23 @@ Desktop as built:
   map is replaced wholesale; a conversation that empties clears its badge.
   Shown as neutral pills on the session row (sessions screen only).
 
+
+## Mobile v3.0.2 hosted-room lead lookup (card t_4c374536, 2026-11-11)
+
+- Mobile source: upstream commit 93daabfb (refactor: untangle tool rendering, #1789),
+  `app/src/main/java/com/m57/hermescontrol/ui/bots/group/HostedRoomsScreen.kt`, in
+  `HostedRoomsContent`, the `confirmed.routing == "lead"` branch. The change swaps
+  `state.snapshot?.room?.members` for `state.snapshot.room.members` (null-safety
+  cleanup). The lookup is `.orEmpty().find { !memberId.isNullOrBlank() && memberId == confirmed.leadMemberId }`,
+  rendering the "confirmed lead" label only when a member matches.
+- Desktop: **no equivalent code path exists.** `crates/hermes-app` has no hosted-room
+  snapshot, no room members model, no lead-member lookup, and no rooms QML. The only
+  desktop hosted-room surface is the wire layer in `crates/hermes-proto/src/hosted_rooms.rs`
+  (`RoomContext.lead_member_id` is a plain `String`, with no lookup over members).
+- Verified, no change: (a) a lead-by-memberId lookup (non-blank memberId equal to
+  leadMemberId) is not implemented on desktop, so there is nothing to diverge from;
+  (b) with no loaded snapshot the desktop has no lookup to yield a stale or panicking
+  lead. Desktop has no way to reach the path, so no unit test or smoke was added.
+- Revisit when the hosted-rooms screen is built (HOSTED-ROOMS-PLAN.md section 1,
+  "not built"). That card must implement the lookup with the same rule as above and
+  test both the no-snapshot ("no lead") and lead-found cases.
