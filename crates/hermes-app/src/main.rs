@@ -131,6 +131,7 @@ fn screenshot_qml_url() -> String {
 }
 
 fn main() {
+    connect::install_session_rotation_hook();
     // Parse and isolate BEFORE any Qt object exists (card Q0 --screenshot).
     let screenshot = match screenshot::parse_args(&std::env::args().collect::<Vec<_>>()) {
         Ok(request) => request,

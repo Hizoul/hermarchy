@@ -106,6 +106,32 @@ pub const SESSION_COOKIE_NAMES: [&str; 3] = [
 ];
 
 const SPA_TOKEN_MARKER: &str = "__HERMES_SESSION_TOKEN__";
+
+/// Process-wide callback fired when a gated (Basic-mode) client sees the
+/// dashboard rotate its session cookie: `(canonical base URL, new value)`.
+/// The app installs one that persists the value to the saved profile, so a
+/// restart replays the live cookie instead of the one from the original login.
+pub type SessionRotationHook = fn(base_url: &str, cookie: &str);
+
+static SESSION_ROTATION_HOOK: std::sync::OnceLock<SessionRotationHook> = std::sync::OnceLock::new();
+
+/// Install the rotation hook once per process (later calls are ignored).
+pub fn set_session_rotation_hook(hook: SessionRotationHook) {
+    let _ = SESSION_ROTATION_HOOK.set(hook);
+}
+
+fn notify_session_rotated(base_url: &str, cookie: &str) {
+    if let Some(hook) = SESSION_ROTATION_HOOK.get() {
+        hook(base_url, cookie);
+    }
+}
+
+/// Strictest-first session cookie present in the jar (replay order).
+fn strictest_pair(jar: &HashMap<&'static str, String>) -> Option<(String, String)> {
+    SESSION_COOKIE_NAMES
+        .iter()
+        .find_map(|n| jar.get(n).map(|v| ((*n).to_owned(), v.clone())))
+}
 /// Mobile scans at most 64 KB of the dashboard page for the embedded token
 /// (`DashboardSessionTokenRefresher.MAX_BODY_BYTES`).
 const SPA_TOKEN_SCAN_BYTES: usize = 64 * 1024;
@@ -397,10 +423,7 @@ impl RestClient {
     }
 
     fn session_cookie_pair(&self) -> Option<(String, String)> {
-        let jar = self.lock_jar();
-        SESSION_COOKIE_NAMES
-            .iter()
-            .find_map(|n| jar.get(n).map(|v| ((*n).to_owned(), v.clone())))
+        strictest_pair(&self.lock_jar())
     }
 
     fn make_client(timeout: Duration) -> Result<reqwest::Client, RestError> {
@@ -418,24 +441,36 @@ impl RestClient {
     /// replay the freshest value (the dashboard rotates the access token by
     /// re-setting the cookie; mobile shared-jar parity).
     fn capture_session_cookies(&self, headers: &reqwest::header::HeaderMap) {
-        let mut jar = self.lock_jar();
-        for value in headers.get_all(reqwest::header::SET_COOKIE) {
-            let Ok(raw) = std::str::from_utf8(value.as_bytes()) else {
-                continue;
-            };
-            let pair = raw.split(';').next().unwrap_or_default();
-            let Some((name, rest)) = pair.split_once('=') else {
-                continue;
-            };
-            let Some(&name) = SESSION_COOKIE_NAMES.iter().find(|n| **n == name.trim()) else {
-                continue;
-            };
-            let value = rest.trim().to_owned();
-            if value.is_empty() {
-                jar.remove(name);
-            } else {
-                jar.insert(name, value);
+        let rotated = {
+            let mut jar = self.lock_jar();
+            let before = strictest_pair(&jar);
+            for value in headers.get_all(reqwest::header::SET_COOKIE) {
+                let Ok(raw) = std::str::from_utf8(value.as_bytes()) else {
+                    continue;
+                };
+                let pair = raw.split(';').next().unwrap_or_default();
+                let Some((name, rest)) = pair.split_once('=') else {
+                    continue;
+                };
+                let Some(&name) = SESSION_COOKIE_NAMES.iter().find(|n| **n == name.trim()) else {
+                    continue;
+                };
+                let value = rest.trim().to_owned();
+                if value.is_empty() {
+                    jar.remove(name);
+                } else {
+                    jar.insert(name, value);
+                }
             }
+            // Only a changed, non-empty replayable value is worth persisting.
+            let after = strictest_pair(&jar);
+            match after {
+                Some(pair) if before.as_ref() != Some(&pair) => Some(pair.1),
+                _ => None,
+            }
+        };
+        if let (Some(value), AuthMode::Basic { .. }) = (rotated, &self.mode) {
+            notify_session_rotated(&self.endpoint.to_string(), &value);
         }
     }
 
@@ -1019,5 +1054,56 @@ mod tests {
             own[0].headers.get("cookie").map(|v| v.to_str().unwrap()),
             Some("hermes_session_at=genuine")
         );
+    }
+
+    #[tokio::test]
+    async fn rotated_session_cookie_is_reported_once_per_change_in_basic_mode() {
+        use std::sync::Mutex as StdMutex;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        static SEEN: StdMutex<Vec<(String, String)>> = StdMutex::new(Vec::new());
+        fn record(base_url: &str, cookie: &str) {
+            SEEN.lock()
+                .unwrap()
+                .push((base_url.to_owned(), cookie.to_owned()));
+        }
+        set_session_rotation_hook(record);
+
+        let dashboard = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .append_header("set-cookie", "hermes_session_at=rotated-1; Path=/"),
+            )
+            .mount(&dashboard)
+            .await;
+
+        let client = RestClient::builder(ServerEndpoint::parse(&dashboard.uri()).unwrap())
+            .auth_mode(AuthMode::Basic {
+                username: "u".to_owned(),
+                password: "p".to_owned(),
+            })
+            .build()
+            .unwrap();
+        client.set_session_cookie(Some("login-time"));
+        let base = client.endpoint().to_string();
+        let url = client.endpoint().resolve("api/x").unwrap();
+
+        // First rotation is reported; the identical cookie on the next
+        // response is not (no write storm on every request).
+        for _ in 0..2 {
+            let _ = client
+                .execute_url(&client.http, reqwest::Method::GET, url.clone(), None)
+                .await;
+        }
+        let seen: Vec<(String, String)> = SEEN
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(b, _)| *b == base)
+            .cloned()
+            .collect();
+        assert_eq!(seen, vec![(base, "rotated-1".to_owned())]);
     }
 }
