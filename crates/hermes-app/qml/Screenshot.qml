@@ -169,6 +169,11 @@ Window {
     // waits for the slash popup to open on it (chat only).
     readonly property string slashWanted: argAfter("--slash", 1)
     property bool slashStaged: false
+    // Card t_394fe281: `--draft-lines <n>` (chat only) stages an n-line
+    // draft ("line 1" .. "line n") and waits until the composer overflows
+    // its capped height, so the capture shows the scrolled field.
+    readonly property int draftLines: parseInt(argAfter("--draft-lines", 1)) || 0
+    property bool draftStaged: false
     property int promptStage: 0
 
     // Q10 capture stages: 0 = not sent, 1 = all three fixture prompts pending
@@ -225,6 +230,20 @@ Window {
         return pageLoader.item.slashPopupOpen
     }
 
+    function pumpDraft() {
+        if (pageLoader.item === null)
+            return false
+        if (!draftStaged) {
+            draftStaged = true
+            var lines = []
+            for (var i = 1; i <= draftLines; ++i)
+                lines.push("line " + i)
+            pageLoader.item.stageComposer(lines.join("\n"))
+        }
+        lastState = "draft overflowing=" + pageLoader.item.composerOverflowing
+        return pageLoader.item.composerOverflowing
+    }
+
     property bool captured: false
     property bool chatSent: false
     property real readySince: -1
@@ -265,6 +284,8 @@ Window {
                 return false
             // Card Q11: `--slash /` stages that text in the composer and
             // waits for the slash popup to open on it.
+            if (draftLines > 0 && !pumpDraft())
+                return false
             return slashWanted.length === 0 || pumpSlash()
         case "sessions":
             lastState = "sessions refreshSeq=" + sessions.refreshSeq
