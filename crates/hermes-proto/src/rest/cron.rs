@@ -625,7 +625,7 @@ mod tests {
     fn run_in_flight_follows_live_then_latest_execution() {
         let job = |live: Value, latest: Value| -> CronJob {
             serde_json::from_value(serde_json::json!({
-                "id": "j", "live_execution": live, "latest_execution": latest,
+                "id": "j", "name": "n", "live_execution": live, "latest_execution": latest,
             }))
             .unwrap()
         };
