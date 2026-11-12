@@ -12,3 +12,5 @@ callgrind.out.*
 dist/
 packaging/arch/*.tar.gz
 .cache/
+# Kanban worker checkouts (git worktrees; the directory is local state)
+.worktrees/
