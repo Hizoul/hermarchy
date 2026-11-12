@@ -6,6 +6,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
 
+import com.m57.rustyhermes 1.0
+
 Item {
     id: root
 
