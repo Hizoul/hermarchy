@@ -132,6 +132,15 @@ fn screenshot_qml_url() -> String {
 
 fn main() {
     connect::install_session_rotation_hook();
+    // Qt's font database logs "OpenType support missing ... script 18" (script 18
+    // = Sinhala) for installed monospace faces while it resolves the generic
+    // "monospace" family. It is a font-selection notice, not a rendering failure.
+    // Silence only that category; other Qt warnings stay visible. Set before any
+    // Qt object exists and only when the user has not set rules.
+    if std::env::var_os("QT_LOGGING_RULES").is_none() {
+        // SAFETY: single-threaded startup, before any Qt object or thread exists.
+        unsafe { std::env::set_var("QT_LOGGING_RULES", "qt.text.font.db.warning=false") };
+    }
     // Parse and isolate BEFORE any Qt object exists (card Q0 --screenshot).
     let screenshot = match screenshot::parse_args(&std::env::args().collect::<Vec<_>>()) {
         Ok(request) => request,
