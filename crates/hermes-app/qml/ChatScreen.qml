@@ -34,15 +34,18 @@ Item {
     property bool restoringDraft: false
 
     // Q6 auto-grow: one line by default, up to eight lines, then the field
-    // scrolls inside (TextArea is a Flickable).
+    // scrolls inside its scroll view (ChatComposer, card t_394fe281).
     TextMetrics {
         id: lineMetrics
-        font: composer.font
+        font: composer.input.font
         text: "Mg"
     }
-    readonly property real composerPad: composer.topPadding + composer.bottomPadding
+    readonly property real composerPad: composer.input.topPadding + composer.input.bottomPadding
     readonly property real composerMinHeight: lineMetrics.height + composerPad
     readonly property real composerMaxHeight: 8 * lineMetrics.height + composerPad
+    // Card t_394fe281: true once the draft is taller than the capped field
+    // (the field scrolls); the screenshot harness waits on it.
+    readonly property bool composerOverflowing: composer.input.contentHeight > composer.height
 
     // Page (re)creation: attach to the SELECTED connection profile (\"\").
     // First visit connects; later visits reconnect/re-resume as needed.
@@ -71,8 +74,8 @@ Item {
         if (text.length === 0)
             return
         chat.send(text)
-        composer.clear()
-        composer.forceActiveFocus()
+        composer.input.clear()
+        composer.input.forceActiveFocus()
     }
 
     // Card t_aaa23a8e: Queue key / button — hold the text until the running
@@ -82,8 +85,8 @@ Item {
         if (text.length === 0)
             return
         chat.queue(text)
-        composer.clear()
-        composer.forceActiveFocus()
+        composer.input.clear()
+        composer.input.forceActiveFocus()
     }
 
     // Recall: the walk's text replaces the composer, caret at the end.
@@ -276,7 +279,7 @@ Item {
             id: slashPopup
             chat: root.bridge
             text: composer.text
-            active: composer.activeFocus
+            active: composer.input.activeFocus
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceSm
             Layout.rightMargin: Theme.spaceSm
@@ -284,7 +287,7 @@ Item {
             onCompleted: (text) => {
                 composer.text = text
                 composer.cursorPosition = composer.length
-                composer.forceActiveFocus()
+                composer.input.forceActiveFocus()
             }
             onSubmitRequested: root.submit()
         }
@@ -314,7 +317,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(root.composerMaxHeight,
                                                  Math.max(root.composerMinHeight,
-                                                          contentHeight + root.composerPad))
+                                                          composer.input.contentHeight + root.composerPad))
                 Layout.maximumHeight: root.composerMaxHeight
                 chat: root.bridge
                 shell: shell
@@ -373,7 +376,7 @@ Item {
     Connections {
         target: shell
         function onComposerFocusRequested() {
-            composer.forceActiveFocus()
+            composer.input.forceActiveFocus()
         }
     }
 
@@ -388,20 +391,20 @@ Item {
                 return
             switch (command) {
             case "chat.send":
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.submit()
                 break
             case "chat.queue":
                 // Idle, the engine sends it at once (same as Send).
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.queue()
                 break
             case "chat.recall_prev":
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.recall(chat.recallPrevious())
                 break
             case "chat.recall_next":
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.recall(chat.recallNext())
                 break
             case "chat.escape":
@@ -466,7 +469,7 @@ Item {
     function stageComposer(text) {
         composer.text = text
         composer.cursorPosition = composer.length
-        composer.forceActiveFocus()
+        composer.input.forceActiveFocus()
     }
 
     // ── processes panel (E1.3): the chat-attached side list ──

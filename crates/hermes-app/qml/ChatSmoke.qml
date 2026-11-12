@@ -166,6 +166,27 @@ ApplicationWindow {
         y: 640
         width: 640
     }
+    // Card t_394fe281: a long draft. The composer is sized the way ChatScreen
+    // sizes it (grows with the text, capped at 8 lines) so the cap is real.
+    Text {
+        id: composerLineProbe
+        visible: false
+        font: composerLong.input.font
+        text: "Mg"
+    }
+    readonly property real composerLongPad: composerLong.input.topPadding + composerLong.input.bottomPadding
+    ChatComposer {
+        id: composerLong
+        chat: chat
+        shell: shell
+        draftKey: "smoke-composer-long"
+        x: 660
+        y: 0
+        width: 280
+        height: Math.min(8 * composerLineProbe.height + root.composerLongPad,
+                         Math.max(composerLineProbe.height + root.composerLongPad,
+                                  composerLong.input.contentHeight + root.composerLongPad))
+    }
     TestCase {
         id: keys
         name: "composerKeys"
@@ -181,10 +202,10 @@ ApplicationWindow {
         composerKeysRan = true
         // keyClick pumps the event loop: keep the step driver quiet meanwhile.
         driver.running = false
-        composerDeclined.forceActiveFocus()
+        composerDeclined.input.forceActiveFocus()
         keys.keyClick(Qt.Key_Space, 0)
         const declined = composerDeclined.text
-        composerConsumed.forceActiveFocus()
+        composerConsumed.input.forceActiveFocus()
         keys.keyClick(Qt.Key_Space, 0)
         check(declined === " ",
               "t_3db2cca7: a Space the prompt declines is typed in the composer",
@@ -195,7 +216,7 @@ ApplicationWindow {
         // t_c127a985: plain Enter inserts a newline and never reaches the
         // registry; Shift+Enter is handed to the registry (the send) and
         // types no newline.
-        composerEnter.forceActiveFocus()
+        composerEnter.input.forceActiveFocus()
         keys.keyClick(Qt.Key_Return, 0)
         const enterText = composerEnter.text
         const enterCalls = sendShell.calls
@@ -214,6 +235,58 @@ ApplicationWindow {
         check(altText === "\n" && sendShell.queues === 1,
               "t_aaa23a8e: Alt+Enter queues through the registry and types no newline",
               "text=[" + altText + "] queues=" + sendShell.queues)
+        driver.running = true
+    }
+
+    // Card t_394fe281: a 40-line draft in the capped composer. It must stop
+    // growing at the cap and scroll: the overflow shows a scrollbar, the
+    // wheel reaches the first and last line, and the caret stays in view.
+    property bool composerScrollRan: false
+    function checkComposerScroll() {
+        if (composerScrollRan)
+            return
+        composerScrollRan = true
+        driver.running = false
+        const flick = composerLong.contentItem
+        var lines = []
+        for (var i = 1; i <= 40; ++i)
+            lines.push("line " + i)
+        composerLong.text = lines.join("\n")
+        // Setting the text leaves the caret at 0: put it at the end, as the
+        // recall path does, so the caret-follow has a line to keep in view.
+        composerLong.input.forceActiveFocus()
+        composerLong.cursorPosition = composerLong.length
+        keys.wait(50)
+        const lineH = composerLineProbe.height
+        const capped = composerLong.height <= 8 * lineH + composerLongPad + 1
+        const overflow = composerLong.input.contentHeight > composerLong.height
+        check(capped && overflow,
+              "t_394fe281: a 40-line draft stops growing at the cap and overflows",
+              "height=" + composerLong.height + " content=" + composerLong.input.contentHeight)
+        const bar = composerLong.ScrollBar.vertical
+        check(bar !== null && bar !== undefined && bar.size < 1.0,
+              "t_394fe281: an overflowing draft shows a vertical scrollbar",
+              "bar=" + bar + " vis=" + bar.visible + " policy=" + bar.policy + " x=" + bar.x + " w=" + bar.width + " h=" + bar.height + " size=" + bar.size + " composerW=" + composerLong.width + " parent=" + bar.parent + " iw=" + bar.implicitWidth + " sp=" + Theme.spaceSm + " cw=" + (bar.contentItem ? bar.contentItem.width : -1) + " ch=" + (bar.contentItem ? bar.contentItem.height : -1) + " cih=" + (bar.contentItem ? bar.contentItem.implicitHeight : -1))
+        // The caret (end of the draft) is kept in view: the field scrolled.
+        // The scroll view's Flickable (contentItem) owns the offset; a
+        // TextArea is a TextEdit, so it has no contentY of its own.
+        check(bar.position > 0,
+              "t_394fe281: the caret at the end of a long draft is scrolled into view",
+              "pos=" + bar.position + " flickY=" + flick.contentY + " flick=" + flick)
+        // The caret on the first line brings the view back to the top.
+        composerLong.cursorPosition = 0
+        keys.wait(50)
+        check(bar.position === 0,
+              "t_394fe281: the caret moved to the first line scrolls the draft to the top",
+              "pos=" + bar.position)
+        // The wheel is not driven here: TestCase.mouseWheel segfaults in this
+        // harness. The field is a ScrollView Flickable, so the wheel is Qt's
+        // own. The caret walks the draft: first line at the top, last at the end.
+        composerLong.cursorPosition = composerLong.length
+        keys.wait(50)
+        check(bar.position + bar.size > 0.99,
+              "t_394fe281: the caret on the last line scrolls the draft to its end",
+              "pos=" + bar.position + " size=" + bar.size)
         driver.running = true
     }
 
@@ -620,6 +693,7 @@ ApplicationWindow {
             // prompt waits, before the batch's focus moves (once: keyClick pumps
             // events, which re-enters the step timer).
             root.checkComposerKeys()
+            root.checkComposerScroll()
             const batchBlock = promptList.blockAt(0)
             if (!batchBlock)
                 return
