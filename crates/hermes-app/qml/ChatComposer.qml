@@ -78,7 +78,10 @@ HTextArea {
                     || ((k === Qt.Key_Return || k === Qt.Key_Enter) && !shift)))
             forward = true
         // Shift+Tab arrives as Backtab; the registry knows Tab+Shift.
-        if (forward && shell.handleKey(k === Qt.Key_Backtab ? Qt.Key_Tab : k,
+        // Guard: a key that arrives without a shell sink (seen in the live app
+        // as "Cannot read property 'handleKey' of undefined") falls through to
+        // the TextArea instead of throwing. Root cause not yet reproduced.
+        if (forward && shell && shell.handleKey(k === Qt.Key_Backtab ? Qt.Key_Tab : k,
                                        k === Qt.Key_Backtab ? (event.modifiers | Qt.ShiftModifier) : event.modifiers,
                                        event.text))
             event.accepted = true
