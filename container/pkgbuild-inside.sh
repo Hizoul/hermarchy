@@ -41,6 +41,10 @@ trap 'rm -f "$src_copy"' EXIT
 echo "--- source archive: $src_name ($(tar -tzf "$src_copy" | wc -l) entries)"
 
 # 1. Build. -s installs makedepends/depends via sudo pacman (see Containerfile.arch).
+# The image is cached, so its pacman sync DB is whatever it was at image build
+# time; mirrors drop superseded versions (404 on e.g. qt6-base-6.12.0-3). Refresh
+# the DB and upgrade the image's base packages right before installing deps.
+sudo pacman -Syu --noconfirm
 # Old packages are removed first so the single-package check below is exact.
 rm -f /work/dist/rusty-hermes-desktop-*.pkg.tar.zst
 makepkg -sf --noconfirm --cleanbuild
