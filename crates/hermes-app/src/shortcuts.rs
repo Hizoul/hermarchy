@@ -70,6 +70,19 @@ pub enum ActionId {
     ChatTop,
     ChatBottom,
     ChatCopyLastAgent,
+    /// t_01bee4c7 transcript focus (scope `ChatTranscript`, live only while the
+    /// transcript holds keyboard focus): move the focused message, jump to the
+    /// first or last one, toggle the focused thinking/tool block, and leave to
+    /// the composer (or interrupt a running turn, as Esc does in the composer).
+    ChatTranscriptUp,
+    ChatTranscriptDown,
+    ChatTranscriptFirst,
+    ChatTranscriptLast,
+    ChatTranscriptToggle,
+    ChatTranscriptLeave,
+    /// Ctrl+O: expand all thinking and tool blocks, or collapse all of them when
+    /// none is collapsed. Live on the chat screen, from either focus.
+    ChatToggleBlocks,
     /// Q6 composer and chat shortcuts (rows under the chat registry block).
     NewChat,
     ChatSend,
@@ -296,6 +309,10 @@ pub enum Scope {
     /// The kanban task detail is current and its confirm prompt (archive,
     /// block, complete) is open. The page reports the flag through the shell.
     ConfirmDialog,
+    /// t_01bee4c7: the chat screen is current and the transcript holds the
+    /// keyboard (the page reports the flag through the shell). The composer
+    /// never holds it, so its typing and caret keys stay its own.
+    ChatTranscript,
 }
 
 /// One registered action.
@@ -471,6 +488,26 @@ const KEYS_PAGE_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_DOWN, 0)];
 const KEYS_CTRL_HOME: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_HOME, CTRL)];
 const KEYS_CTRL_END: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_END, CTRL)];
 const KEYS_CTRL_SHIFT_C: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'C'), CTRL | qt::MOD_SHIFT)];
+// t_01bee4c7 transcript focus keys (scope ChatTranscript). Plain keys: they
+// reach the registry only while the transcript holds focus (no text field).
+const SCOPE_CHAT_TRANSCRIPT: [Scope; 1] = [Scope::ChatTranscript];
+const KEYS_TRANSCRIPT_UP: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_UP, 0),
+    KeyCombo::text(qt::key_ascii(b'K'), "k"),
+];
+const KEYS_TRANSCRIPT_DOWN: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_DOWN, 0),
+    KeyCombo::text(qt::key_ascii(b'J'), "j"),
+];
+const KEYS_TRANSCRIPT_FIRST: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_HOME, 0)];
+const KEYS_TRANSCRIPT_LAST: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_END, 0)];
+const KEYS_TRANSCRIPT_TOGGLE: [KeyCombo; 3] = [
+    KeyCombo::key(qt::KEY_RETURN, 0),
+    KeyCombo::key(qt::KEY_ENTER, 0),
+    KeyCombo::key(qt::key_ascii(b' '), 0),
+];
+const KEYS_TRANSCRIPT_LEAVE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
+const KEYS_CTRL_O: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'O'), CTRL)];
 const KEYS_KANBAN_SUBMIT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
 /// Q8: palette-only actions carry no key combos.
@@ -484,7 +521,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 92] = [
+pub static REGISTRY: [ShortcutAction; 99] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -950,6 +987,14 @@ pub static REGISTRY: [ShortcutAction; 92] = [
         keys: &KEYS_CTRL_SHIFT_C,
         scopes: &SCOPE_SCREEN_CHAT,
     },
+    ShortcutAction {
+        id: "chat.toggle_blocks",
+        action_id: ActionId::ChatToggleBlocks,
+        label: "Expand or collapse all blocks",
+        sequence: "Ctrl+O",
+        keys: &KEYS_CTRL_O,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
     // Q6 new chat: global, from any screen (switches to the chat screen).
     ShortcutAction {
         id: "app.new_chat",
@@ -1005,6 +1050,54 @@ pub static REGISTRY: [ShortcutAction; 92] = [
         sequence: "Esc",
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_SLASH_POPUP,
+    },
+    ShortcutAction {
+        id: "chat.transcript_up",
+        action_id: ActionId::ChatTranscriptUp,
+        label: "Transcript: focus previous message",
+        sequence: "K / Up",
+        keys: &KEYS_TRANSCRIPT_UP,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
+    },
+    ShortcutAction {
+        id: "chat.transcript_down",
+        action_id: ActionId::ChatTranscriptDown,
+        label: "Transcript: focus next message",
+        sequence: "J / Down",
+        keys: &KEYS_TRANSCRIPT_DOWN,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
+    },
+    ShortcutAction {
+        id: "chat.transcript_first",
+        action_id: ActionId::ChatTranscriptFirst,
+        label: "Transcript: focus first message",
+        sequence: "Home",
+        keys: &KEYS_TRANSCRIPT_FIRST,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
+    },
+    ShortcutAction {
+        id: "chat.transcript_last",
+        action_id: ActionId::ChatTranscriptLast,
+        label: "Transcript: focus last message",
+        sequence: "End",
+        keys: &KEYS_TRANSCRIPT_LAST,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
+    },
+    ShortcutAction {
+        id: "chat.transcript_toggle",
+        action_id: ActionId::ChatTranscriptToggle,
+        label: "Transcript: expand or collapse the focused block",
+        sequence: "Enter / Space",
+        keys: &KEYS_TRANSCRIPT_TOGGLE,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
+    },
+    ShortcutAction {
+        id: "chat.transcript_leave",
+        action_id: ActionId::ChatTranscriptLeave,
+        label: "Transcript: back to the composer",
+        sequence: "Esc",
+        keys: &KEYS_TRANSCRIPT_LEAVE,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
     },
     ShortcutAction {
         id: "chat.send",
@@ -1268,6 +1361,13 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::ChatTop => "chat.scroll_top",
         ActionId::ChatBottom => "chat.scroll_bottom",
         ActionId::ChatCopyLastAgent => "chat.copy_last_agent",
+        ActionId::ChatTranscriptUp => "chat.transcript_up",
+        ActionId::ChatTranscriptDown => "chat.transcript_down",
+        ActionId::ChatTranscriptFirst => "chat.transcript_first",
+        ActionId::ChatTranscriptLast => "chat.transcript_last",
+        ActionId::ChatTranscriptToggle => "chat.transcript_toggle",
+        ActionId::ChatTranscriptLeave => "chat.transcript_leave",
+        ActionId::ChatToggleBlocks => "chat.toggle_blocks",
         ActionId::ChatSend => "chat.send",
         ActionId::ChatRecallPrev => "chat.recall_prev",
         ActionId::ChatRecallNext => "chat.recall_next",
@@ -1362,6 +1462,9 @@ pub struct MatchCtx<'a> {
     pub slash_open: bool,
     /// The kanban detail's confirm prompt is open (drives the ConfirmDialog scope).
     pub confirm_open: bool,
+    /// t_01bee4c7: the transcript holds keyboard focus on the chat screen
+    /// (drives the ChatTranscript scope; the composer never sets it).
+    pub transcript_focus: bool,
     pub current_screen: &'a str,
 }
 
@@ -1418,6 +1521,12 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
                 && ctx.confirm_open
                 && ctx.current_screen == SCREENS[5].id
         }
+        Scope::ChatTranscript => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.transcript_focus
+                && ctx.current_screen == SCREENS[0].id
+        }
     })
 }
 
@@ -1446,6 +1555,8 @@ pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static 
         prompt_pending: false,
         slash_open: true,
         confirm_open,
+        // Listed as if the transcript held focus, like the slash popup above.
+        transcript_focus: true,
         current_screen,
     };
     registry()
@@ -1459,6 +1570,7 @@ pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static 
                         | Scope::Screen(_)
                         | Scope::SlashPopup
                         | Scope::ConfirmDialog
+                        | Scope::ChatTranscript
                 )
             }) && scope_enabled(a.scopes, &ctx)
         })
@@ -1539,6 +1651,7 @@ mod tests {
             switcher_open: false,
             slash_open: false,
             confirm_open: false,
+            transcript_focus: false,
             prompt_pending: false,
             current_screen: screen,
         }
@@ -1550,6 +1663,7 @@ mod tests {
             switcher_open: false,
             slash_open: false,
             confirm_open: false,
+            transcript_focus: false,
             prompt_pending: false,
             current_screen: screen,
         }
@@ -1589,6 +1703,16 @@ mod tests {
             // Enter and Esc are its keys (listed earlier, so dispatch takes them).
             ("kanban.confirm", "kanban.open"),
             ("kanban.confirm_cancel", "kanban.close"),
+            // t_01bee4c7: with the transcript focused, its keys shadow the chat
+            // rows listed after them (Up/Down recall, Esc interrupt/leave), so
+            // the focused transcript owns those keys. Space: a focused prompt
+            // chip never coexists with transcript focus, so the transcript toggle
+            // wins while the transcript holds focus.
+            ("chat.transcript_up", "chat.recall_prev"),
+            ("chat.transcript_down", "chat.recall_next"),
+            ("chat.transcript_leave", "chat.escape"),
+            ("chat.transcript_leave", "chat.prompt_escape"),
+            ("chat.transcript_toggle", "chat.prompt_toggle"),
         ];
         fn overlaps(a: Scope, b: Scope) -> bool {
             match (a, b) {
@@ -1598,6 +1722,16 @@ mod tests {
                 (Scope::ConfirmDialog, Scope::Screen(x))
                 | (Scope::Screen(x), Scope::ConfirmDialog) => x == SCREENS[5].id,
                 (Scope::Screen(x), Scope::Screen(y)) => x == y,
+                // t_01bee4c7: the transcript scope sits over the chat screen,
+                // the palette-closed shell, and an open prompt (the prompt
+                // keys are live there too). Slash popup and transcript focus
+                // never hold at once (the popup opens from the composer).
+                (Scope::ChatTranscript, Scope::Screen(x))
+                | (Scope::Screen(x), Scope::ChatTranscript) => x == SCREENS[0].id,
+                (Scope::ChatTranscript, Scope::Main)
+                | (Scope::Main, Scope::ChatTranscript)
+                | (Scope::ChatTranscript, Scope::ChatPrompt)
+                | (Scope::ChatPrompt, Scope::ChatTranscript) => true,
                 (x, y) => x == y,
             }
         }
@@ -1688,9 +1822,126 @@ mod tests {
             switcher_open: false,
             slash_open: false,
             confirm_open: false,
+            transcript_focus: false,
             prompt_pending: pending,
             current_screen: screen,
         }
+    }
+
+    fn focus_ctx(screen: &str) -> MatchCtx<'_> {
+        MatchCtx {
+            transcript_focus: true,
+            ..ctx(screen)
+        }
+    }
+
+    /// t_01bee4c7: the transcript keys are live only while the transcript
+    /// holds focus on the chat screen; the composer keeps Up/Down recall and
+    /// Enter/Space typing.
+    #[test]
+    fn transcript_keys_need_transcript_focus_on_chat() {
+        let id = |c: MatchCtx, e: &KeyEvent| dispatch(&c, e).map(|a| a.id);
+        let up = ev(qt::KEY_UP, 0, "");
+        let k = ev(qt::key_ascii(b'K'), 0, "k");
+        let down = ev(qt::KEY_DOWN, 0, "");
+        let j = ev(qt::key_ascii(b'J'), 0, "j");
+        let home = ev(qt::KEY_HOME, 0, "");
+        let end = ev(qt::KEY_END, 0, "");
+        assert_eq!(id(focus_ctx("chat"), &up), Some("chat.transcript_up"));
+        assert_eq!(id(focus_ctx("chat"), &k), Some("chat.transcript_up"));
+        assert_eq!(id(focus_ctx("chat"), &down), Some("chat.transcript_down"));
+        assert_eq!(id(focus_ctx("chat"), &j), Some("chat.transcript_down"));
+        assert_eq!(id(focus_ctx("chat"), &home), Some("chat.transcript_first"));
+        assert_eq!(id(focus_ctx("chat"), &end), Some("chat.transcript_last"));
+        // Without transcript focus (the composer), Up recalls and j/k are text.
+        assert_eq!(id(ctx("chat"), &up), Some("chat.recall_prev"));
+        assert_eq!(id(ctx("chat"), &down), Some("chat.recall_next"));
+        assert_eq!(id(ctx("chat"), &k), None);
+        assert_eq!(id(ctx("chat"), &j), None);
+        assert_eq!(id(ctx("chat"), &home), None);
+        // Other screens and open popups never see them.
+        assert_eq!(id(focus_ctx("sessions"), &k), None);
+        assert_eq!(id(focus_ctx("sessions"), &home), None);
+        assert_eq!(
+            id(
+                MatchCtx {
+                    transcript_focus: true,
+                    ..ctx_open("chat")
+                },
+                &k
+            ),
+            None
+        );
+    }
+
+    /// t_01bee4c7: Enter and Space toggle the focused block only while the
+    /// transcript has focus; Esc leaves the transcript (or interrupts a turn,
+    /// as chat.escape does) and falls back to chat.escape without focus.
+    #[test]
+    fn transcript_toggle_and_leave_keys() {
+        let id = |c: MatchCtx, e: &KeyEvent| dispatch(&c, e).map(|a| a.id);
+        let enter = ev(qt::KEY_RETURN, 0, "\r");
+        let keypad_enter = ev(qt::KEY_ENTER, 0, "\r");
+        let space = ev(qt::key_ascii(b' '), 0, " ");
+        let esc = ev(qt::KEY_ESCAPE, 0, "");
+        assert_eq!(
+            id(focus_ctx("chat"), &enter),
+            Some("chat.transcript_toggle")
+        );
+        assert_eq!(
+            id(focus_ctx("chat"), &keypad_enter),
+            Some("chat.transcript_toggle")
+        );
+        assert_eq!(
+            id(focus_ctx("chat"), &space),
+            Some("chat.transcript_toggle")
+        );
+        assert_eq!(id(ctx("chat"), &enter), None);
+        assert_eq!(id(ctx("chat"), &space), None);
+        assert_eq!(id(focus_ctx("chat"), &esc), Some("chat.transcript_leave"));
+        assert_eq!(id(ctx("chat"), &esc), Some("chat.escape"));
+        // A pending prompt keeps its Space chip toggle when it is focused
+        // (the transcript never holds focus at the same time in practice).
+        let prompt = MatchCtx {
+            prompt_pending: true,
+            ..focus_ctx("chat")
+        };
+        assert_eq!(id(prompt, &space), Some("chat.transcript_toggle"));
+    }
+
+    /// t_01bee4c7: Ctrl+O toggles every block from either focus on the chat
+    /// screen, and never over a popup or on another screen.
+    #[test]
+    fn ctrl_o_toggles_all_blocks_on_chat_only() {
+        let id = |c: MatchCtx, e: &KeyEvent| dispatch(&c, e).map(|a| a.id);
+        let ctrl_o = ev(qt::key_ascii(b'O'), qt::MOD_CTRL, "\x0f");
+        assert_eq!(id(ctx("chat"), &ctrl_o), Some("chat.toggle_blocks"));
+        assert_eq!(id(focus_ctx("chat"), &ctrl_o), Some("chat.toggle_blocks"));
+        assert_eq!(id(ctx_open("chat"), &ctrl_o), None);
+        assert_eq!(id(ctx("sessions"), &ctrl_o), None);
+    }
+
+    /// t_01bee4c7: the `?` palette lists the transcript keys and Ctrl+O on the
+    /// chat screen, whether or not the transcript holds focus.
+    #[test]
+    fn palette_lists_transcript_keys_on_chat() {
+        let chat = listed_actions("chat", false);
+        for want in [
+            "chat.transcript_up",
+            "chat.transcript_down",
+            "chat.transcript_first",
+            "chat.transcript_last",
+            "chat.transcript_toggle",
+            "chat.transcript_leave",
+            "chat.toggle_blocks",
+        ] {
+            assert!(
+                chat.iter().any(|a| a.id == want),
+                "{want} is listed on chat"
+            );
+        }
+        let sessions = listed_actions("sessions", false);
+        assert!(!sessions.iter().any(|a| a.id == "chat.transcript_up"));
     }
 
     /// Q10: the prompt keys are live only on the chat screen while a prompt
@@ -1817,6 +2068,7 @@ mod tests {
         fn open(screen: &str) -> MatchCtx<'_> {
             MatchCtx {
                 confirm_open: true,
+                transcript_focus: false,
                 ..ctx(screen)
             }
         }
@@ -1989,7 +2241,7 @@ mod tests {
         let settings = listed_actions("settings", false);
         let analytics = listed_actions("analytics", false);
         // Q8 adds one palette-only Main action (desktop toggle) to every screen.
-        assert_eq!(chat.len(), 40); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue
+        assert_eq!(chat.len(), 47); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue + t_01bee4c7 transcript focus 6 + Ctrl+O
         assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
@@ -2097,12 +2349,19 @@ mod tests {
                 "chat.scroll_top",
                 "chat.scroll_bottom",
                 "chat.copy_last_agent",
+                "chat.toggle_blocks",
                 "app.new_chat",
                 "chat.open_switcher",
                 "chat.slash_next",
                 "chat.slash_prev",
                 "chat.slash_accept",
                 "chat.slash_close",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -2139,6 +2398,13 @@ mod tests {
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
+                "chat.toggle_blocks",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.escape",
             ]
         );

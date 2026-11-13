@@ -314,6 +314,13 @@ pub mod qobject {
         #[cxx_name = "setConfirmOpen"]
         fn set_confirm_open(self: Pin<&mut Self>, open: bool);
 
+        /// t_01bee4c7: the chat page reports whether the transcript holds
+        /// keyboard focus, so the transcript keys (ChatTranscript scope) are
+        /// live only then. The composer never reports it.
+        #[qinvokable]
+        #[cxx_name = "setTranscriptFocus"]
+        fn set_transcript_focus(self: Pin<&mut Self>, focused: bool);
+
         /// Card t_517f88be: the QML page calls this while a chat command is
         /// being routed (synchronously, inside the `chatCommandRequested`
         /// emit) when nothing took it. `handleKey` then reports the key as
@@ -344,6 +351,8 @@ pub struct ShellRust {
     slash_open: bool,
     /// The kanban detail's confirm prompt is open (reported by the page).
     confirm_open: bool,
+    /// t_01bee4c7: the chat transcript holds keyboard focus (reported by the page).
+    transcript_focus: bool,
     /// Card t_517f88be: the page declined the chat command being routed.
     key_declined: bool,
     switcher_query: QString,
@@ -409,6 +418,7 @@ impl Default for ShellRust {
             prompt_pending: false,
             slash_open: false,
             confirm_open: false,
+            transcript_focus: false,
             key_declined: false,
             switcher_query: QString::default(),
             switcher_index: 0,
@@ -559,6 +569,7 @@ impl ShellRust {
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
             confirm_open: self.confirm_open,
+            transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
         match shortcuts::dispatch(&ctx, event) {
@@ -670,7 +681,14 @@ impl ShellRust {
             | ActionId::SlashNext
             | ActionId::SlashPrev
             | ActionId::SlashAccept
-            | ActionId::SlashClose => {
+            | ActionId::SlashClose
+            | ActionId::ChatTranscriptUp
+            | ActionId::ChatTranscriptDown
+            | ActionId::ChatTranscriptFirst
+            | ActionId::ChatTranscriptLast
+            | ActionId::ChatTranscriptToggle
+            | ActionId::ChatTranscriptLeave
+            | ActionId::ChatToggleBlocks => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)
@@ -812,6 +830,7 @@ impl ShellRust {
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
             confirm_open: self.confirm_open,
+            transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
         let event = KeyEvent { key, mods, text };
@@ -1048,6 +1067,12 @@ impl qobject::Shell {
         self.as_mut().rust_mut().get_mut().slash_open = open;
     }
 
+    /// t_01bee4c7: the transcript reports its keyboard focus (drives the
+    /// ChatTranscript scope).
+    pub fn set_transcript_focus(mut self: Pin<&mut Self>, focused: bool) {
+        self.as_mut().rust_mut().get_mut().transcript_focus = focused;
+    }
+
     /// The kanban detail reports its confirm prompt (drives the ConfirmDialog
     /// scope). The palette rows are refreshed so `?` lists the keys live.
     pub fn set_confirm_open(mut self: Pin<&mut Self>, open: bool) {
@@ -1251,12 +1276,19 @@ mod tests {
                 "chat.scroll_top",
                 "chat.scroll_bottom",
                 "chat.copy_last_agent",
+                "chat.toggle_blocks",
                 "app.new_chat",
                 "chat.open_switcher",
                 "chat.slash_next",
                 "chat.slash_prev",
                 "chat.slash_accept",
                 "chat.slash_close",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -1305,6 +1337,13 @@ mod tests {
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
+                "chat.toggle_blocks",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.escape",
             ]
         );
@@ -1338,10 +1377,17 @@ mod tests {
                 "chat.scroll_top",
                 "chat.scroll_bottom",
                 "chat.copy_last_agent",
+                "chat.toggle_blocks",
                 "chat.open_switcher",
                 "chat.slash_prev",
                 "chat.slash_accept",
                 "chat.slash_close",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.send",
                 "chat.escape",
                 "chat.interrupt",
@@ -1394,12 +1440,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 40 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one)
-        for _ in 0..40 {
+        let mut shell = shell_open(); // 47 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one, t_01bee4c7 seven)
+        for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 39);
-        for _ in 0..40 {
+        assert_eq!(shell.palette_index, 46);
+        for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);

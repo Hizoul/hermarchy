@@ -947,6 +947,8 @@ impl qobject::Chat {
             prompt_pending: !self.rust().prompt_ids.is_empty(),
             // The kanban confirm prompt is never open on the chat screen.
             confirm_open: false,
+            // The probe answers for the composer (no transcript focus).
+            transcript_focus: false,
             slash_open: false,
             current_screen: crate::shortcuts::SCREENS[0].id,
         };

@@ -122,6 +122,13 @@ Desktop notifications have no key; toggle them from the palette.
 | `chat.scroll_top` | Transcript: first message | `Ctrl+Home` |
 | `chat.scroll_bottom` | Transcript: latest message | `Ctrl+End` |
 | `chat.copy_last_agent` | Copy last agent message | `Ctrl+Shift+C` |
+| `chat.toggle_blocks` | Expand or collapse all thinking and tool blocks | `Ctrl+O` |
+| `chat.transcript_up` | Transcript: focus previous message (transcript focused) | `K / Up` |
+| `chat.transcript_down` | Transcript: focus next message (transcript focused) | `J / Down` |
+| `chat.transcript_first` | Transcript: focus first message (transcript focused) | `Home` |
+| `chat.transcript_last` | Transcript: focus last message (transcript focused) | `End` |
+| `chat.transcript_toggle` | Transcript: expand or collapse the focused block | `Enter / Space` |
+| `chat.transcript_leave` | Transcript: back to the composer (interrupts a running turn) | `Esc` |
 | `chat.toggle_processes` | Toggle processes drawer | `Ctrl+Shift+P` |
 | `chat.switch_prev` | Previous session in the list | `Alt+Up` |
 | `chat.switch_next` | Next session in the list | `Alt+Down` |
