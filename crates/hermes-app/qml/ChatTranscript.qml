@@ -78,6 +78,116 @@ Item {
         flick.contentY = Math.max(0, Math.min(maxY(), target))
     }
 
+    // ── keyboard focus and block state (card t_01bee4c7) ──
+    // The shell sink (ChatScreen, the chat smoke) learns when the flick holds
+    // keyboard focus; the transcript keys are live only then (ChatTranscript
+    // scope). The composer never holds it, so its own keys are untouched.
+    property var keyShell: null
+    // The focused message by row id ("" = none). Drawn only while the
+    // transcript itself holds focus.
+    property string focusedId: ""
+    // Thinking and tool blocks. Every block starts at `blocksOpen` (the
+    // `--tool-open` capture flag); a click or key on one block stores its own
+    // state in `blockOverrides`; Ctrl+O sets `blocksOpen` and clears the
+    // overrides. This is view state only: the chat rows are never touched.
+    property bool blocksOpen: toolsOpen
+    property var blockOverrides: ({})
+    // Esc with no running turn: the page hands the keyboard to the composer.
+    signal leaveRequested()
+
+    function blockOpen(id) {
+        return blockOverrides.hasOwnProperty(id) ? blockOverrides[id] : blocksOpen
+    }
+
+    function setBlockOpen(id, open) {
+        var next = Object.assign({}, blockOverrides)
+        next[id] = open
+        blockOverrides = next
+    }
+
+    // A row has a block when it is a tool call or carries reasoning.
+    function rowHasBlock(i) {
+        return chat.rowKinds[i] === "tool" || chat.rowReasonings[i].length > 0
+    }
+
+    // Ctrl+O: expand every block when any is collapsed, else collapse them all.
+    function toggleAllBlocks() {
+        var anyCollapsed = false
+        for (var i = 0; i < chat.rowIds.length; ++i) {
+            if (rowHasBlock(i) && !blockOpen(chat.rowIds[i])) {
+                anyCollapsed = true
+                break
+            }
+        }
+        blockOverrides = ({})
+        blocksOpen = anyCollapsed
+        return true
+    }
+
+    // Enter / Space: flip the focused block. A row without one declines the key.
+    function toggleFocusedBlock() {
+        var i = focusIndex()
+        if (i < 0 || !rowHasBlock(i))
+            return false
+        var id = chat.rowIds[i]
+        setBlockOpen(id, !blockOpen(id))
+        return true
+    }
+
+    function focusIndex() {
+        return chat.rowIds.indexOf(focusedId)
+    }
+
+    // Bring row `i` on screen with a small margin, scrolling only as far as
+    // needed. Moving up unsticks the stream like any upward scroll does.
+    function revealRow(i) {
+        var r = rowAt(i)
+        if (!r)
+            return
+        var top = r.mapToItem(flick.contentItem, 0, 0).y
+        var bottom = top + r.height
+        var pad = Theme.spaceSm
+        if (top - pad < flick.contentY)
+            flick.contentY = Math.max(0, top - pad)
+        else if (bottom + pad > flick.contentY + flick.height)
+            flick.contentY = Math.min(maxY(), bottom + pad - flick.height)
+    }
+
+    // Focus row `i` and keep it on screen. Also gives the flick the keyboard,
+    // so a click on a block header makes the transcript the key target.
+    function focusRow(i) {
+        if (i < 0 || i >= chat.rowIds.length)
+            return false
+        flick.forceActiveFocus()
+        focusedId = chat.rowIds[i]
+        revealRow(i)
+        return true
+    }
+
+    // Up/Down: one message. With no focus yet, the first key lands on the
+    // newest message (the one the user is most likely reading).
+    function moveFocus(step) {
+        var n = chat.rowIds.length
+        if (n === 0)
+            return false
+        var cur = focusIndex()
+        var next = cur < 0 ? n - 1 : Math.max(0, Math.min(n - 1, cur + step))
+        return focusRow(next)
+    }
+
+    // The flick's focus is the transcript's: report it to the shell.
+    Component.onDestruction: {
+        if (root.keyShell)
+            root.keyShell.setTranscriptFocus(false)
+    }
+    Connections {
+        target: flick
+        function onActiveFocusChanged() {
+            if (root.keyShell)
+                root.keyShell.setTranscriptFocus(flick.activeFocus)
+        }
+    }
+
     // ── clipboard + toast ──
     // Qt 6 QML has no clipboard object: a hidden TextEdit carries the copy.
     TextEdit {
@@ -146,6 +256,20 @@ Item {
         case "chat.scroll_top": scrollTop(); return true
         case "chat.scroll_bottom": jumpToLatest(); return true
         case "chat.copy_last_agent": copyLastAgent(); return true
+        // Card t_01bee4c7: the focused-message keys (transcript focus only).
+        case "chat.transcript_up": return moveFocus(-1)
+        case "chat.transcript_down": return moveFocus(1)
+        case "chat.transcript_first": return focusRow(0)
+        case "chat.transcript_last": return focusRow(chat.rowIds.length - 1)
+        case "chat.transcript_toggle": return toggleFocusedBlock()
+        case "chat.transcript_leave":
+            // Esc with a turn running interrupts it (as in the composer).
+            if (chat.turning)
+                chat.interrupt()
+            else
+                leaveRequested()
+            return true
+        case "chat.toggle_blocks": return toggleAllBlocks()
         default: return false  // card t_517f88be: declined, the key goes on
         }
     }

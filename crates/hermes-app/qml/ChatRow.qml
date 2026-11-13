@@ -22,6 +22,8 @@ Item {
     required property var transcript
 
     readonly property string kind: chat.rowKinds[index]
+    // Stable row id: keys the transcript's per-block open state (card t_01bee4c7).
+    readonly property string rowId: chat.rowIds[index]
     readonly property string rowStatus: chat.rowStatuses[index]
     readonly property string plainText: chat.rowTexts[index]
     readonly property string raw: chat.rowRaws[index]
@@ -89,6 +91,17 @@ Item {
                        : row.kind === "agent" ? agentRow
                        : row.kind === "tool" ? toolRow
                        : systemRow
+    }
+
+    // Card t_01bee4c7: the keyboard-focused message. Drawn with the focus-ring
+    // token, and only while the transcript itself holds focus.
+    Rectangle {
+        anchors.fill: parent
+        visible: row.transcript.flick.activeFocus && row.transcript.focusedId === row.rowId
+        color: "transparent"
+        border.width: Theme.borderWidth
+        border.color: Theme.colorControlFocusBorder
+        z: 5
     }
 
     // ── user: right-aligned bordered block, at most ~75% of the row ──
@@ -187,7 +200,8 @@ Item {
                 visible: row.reasoning.length > 0
                 width: parent.width
                 height: thinkingLabel.height
-                property bool open: false
+                // Block state lives in the transcript (Ctrl+O, Enter/Space, click).
+                property bool open: row.transcript.blockOpen(row.rowId)
 
                 Text {
                     id: thinkingLabel
@@ -198,7 +212,10 @@ Item {
                 MouseArea {
                     anchors.fill: thinkingLabel
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: thinkingHead.open = !thinkingHead.open
+                    onClicked: {
+                        row.transcript.focusRow(row.index)
+                        row.transcript.setBlockOpen(row.rowId, !thinkingHead.open)
+                    }
                 }
             }
             TextEdit {
@@ -353,13 +370,17 @@ Item {
         Item {
             id: toolRoot
             property alias edit: detailEdit
-            // `toolsOpen` (ChatTranscript) starts every row expanded: the
-            // `--tool-open` capture flag; a click still toggles the row.
-            property bool open: row.transcript.toolsOpen
+            // The open state lives in the transcript (card t_01bee4c7): every
+            // block starts at its default, and Ctrl+O, Enter/Space or a click
+            // set it per row.
+            property bool open: row.transcript.blockOpen(row.rowId)
             width: row.width
             height: toolBlock.height + 2 * Theme.spaceXs
 
-            function toggle() { toolRoot.open = !toolRoot.open }
+            function toggle() {
+                row.transcript.focusRow(row.index)
+                row.transcript.setBlockOpen(row.rowId, !toolRoot.open)
+            }
 
             Rectangle {
                 id: toolBlock

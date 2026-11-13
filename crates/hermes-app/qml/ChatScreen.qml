@@ -248,6 +248,12 @@ Item {
             visible: root.bridge.rowIds.length > 0 && !root.bridge.loading
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // t_01bee4c7: the transcript reports its keyboard focus here, and
+            // Esc (no running turn) hands the keyboard back to the composer.
+            // keyShell, not shell: a `shell: shell` binding would resolve to the
+            // transcript's own property (the context `shell` is not an id here).
+            keyShell: shell
+            onLeaveRequested: composer.input.forceActiveFocus()
         }
 
         // t_dea8565b: shown from the moment a switch starts until the target
@@ -476,6 +482,14 @@ Item {
     // Card Q11 (screenshot / demo staging): put `text` in the composer with
     // focus, which opens the slash popup for a command prefix.
     readonly property bool slashPopupOpen: slashPopup.open
+
+    // Card t_01bee4c7: the keyboard goes to the transcript (the capture's
+    // `--keys` staging; Esc does the same from the composer). The capture
+    // waits on transcriptFocused: focus lands once the window is active.
+    readonly property bool transcriptFocused: transcript.flick.activeFocus
+    function focusTranscript() {
+        transcript.flick.forceActiveFocus()
+    }
     function stageComposer(text) {
         composer.text = text
         composer.cursorPosition = composer.length
