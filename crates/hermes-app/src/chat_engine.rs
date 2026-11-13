@@ -526,3 +526,25 @@ impl EngineTask {
 
 #[cfg(test)]
 mod tests;
+
+/// Read-only worker view (card t_d9c20e3c): the selected saved profile's WS
+/// config and credential, built the same way the chat engine's activate
+/// builds them. The watcher opens its OWN socket and never shares the chat
+/// engine's session state.
+pub(crate) fn selected_watch_wire() -> Result<(WsConfig, Box<dyn CredentialSource>), String> {
+    let profiles = hermes_store::ProfileStore::open_default()
+        .map_err(|e| format!("profile store unavailable: {e}"))?;
+    let snapshot = profiles.snapshot();
+    let profile = snapshot
+        .selected()
+        .cloned()
+        .ok_or_else(|| "No saved connection profile — connect on the Connect screen.".to_owned())?;
+    let secrets = profiles.secrets_for(&profile.id);
+    let auth = transport::WireAuth::from_profile(&profile, &secrets);
+    let ws_config = WsConfig::new(auth.endpoint.to_string());
+    let credential: Box<dyn CredentialSource> = Box::new(CallbackSource::new(move |_generation| {
+        let auth = auth.clone();
+        Box::pin(async move { auth.acquire().await })
+    }));
+    Ok((ws_config, credential))
+}

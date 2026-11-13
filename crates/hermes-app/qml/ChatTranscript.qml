@@ -19,6 +19,10 @@ Item {
     // The Chat bridge object (rows + turn state).
     required property var chat
 
+    // t_d9c20e3c: a read-only view (the worker watch). Esc never interrupts
+    // the watched turn: the viewer sends no session control.
+    property bool readOnly: false
+
     // ── scroll policy ──
     // stick: follow the stream. Any upward scroll clears it; reaching the
     // end sets it again. unstuckRows: transcript length when it cleared, so
@@ -264,7 +268,7 @@ Item {
         case "chat.transcript_toggle": return toggleFocusedBlock()
         case "chat.transcript_leave":
             // Esc with a turn running interrupts it (as in the composer).
-            if (chat.turning)
+            if (chat.turning && !root.readOnly)
                 chat.interrupt()
             else
                 leaveRequested()
