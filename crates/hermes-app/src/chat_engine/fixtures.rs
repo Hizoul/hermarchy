@@ -236,6 +236,69 @@ pub(super) fn fixture_turn_sequence(hold: bool) -> Vec<(Duration, GatewayEvent)>
     ]
 }
 
+/// Prompt marker of the terminal-pipeline fixture turn (card t_3db6ec4f).
+pub const FIXTURE_PIPELINE_MARKER: &str = "pipeline turn";
+
+/// The shell command the pipeline fixture runs (acceptance example).
+pub const FIXTURE_PIPELINE_COMMAND: &str = "cd x && make 2>&1 | tee log | grep ERR";
+
+/// Canned turn with one shell call: `cd x && make 2>&1 | tee log | grep ERR`,
+/// a long stdout (scrolls in the block) and a stderr line, exit 0 from the
+/// last stage. Covers the command split, the `<`/`>` markers, the output
+/// stream split and the footer exit.
+pub(super) fn fixture_pipeline_sequence() -> Vec<(Duration, GatewayEvent)> {
+    let narration = "Building and filtering the log.\n";
+    let mut stdout: String = (1..=30).map(|i| format!("cc unit{i}.c\n")).collect();
+    stdout.push_str("ERR main.c:12: undefined reference to `foo'\nERR link failed\n");
+    let final_text = "The link failed: `foo` is undefined.";
+    vec![
+        (Duration::from_millis(30), GatewayEvent::MessageStart),
+        (
+            Duration::from_millis(35),
+            GatewayEvent::Token {
+                text: narration.to_owned(),
+            },
+        ),
+        (
+            Duration::from_millis(10),
+            GatewayEvent::ToolStart {
+                name: Some("terminal".into()),
+                tool_id: Some("fx-pipe-1".into()),
+                payload: json!({"context": FIXTURE_PIPELINE_COMMAND, "args": {"command": FIXTURE_PIPELINE_COMMAND}}),
+            },
+        ),
+        (
+            Duration::from_millis(45),
+            GatewayEvent::ToolComplete {
+                name: Some("terminal".into()),
+                tool_id: Some("fx-pipe-1".into()),
+                payload: json!({
+                    "result": {
+                        "stdout": stdout,
+                        "stderr": "make: warning: stale log\n",
+                        "exit_code": 0
+                    }
+                }),
+            },
+        ),
+        (
+            Duration::from_millis(35),
+            GatewayEvent::Token {
+                text: final_text.into(),
+            },
+        ),
+        (
+            Duration::from_millis(25),
+            GatewayEvent::MessageComplete {
+                text: format!("{narration}{final_text}"),
+                reasoning: None,
+                completion_id: Some("fx-pipe-completion".into()),
+                usage: None,
+            },
+        ),
+    ]
+}
+
 impl EngineTask {
     /// Canned kill: flip the registry row to exited on a real kill.
     pub(super) fn canned_kill_result(&mut self, process_id: &str) -> ProcessKillResult {
@@ -447,7 +510,11 @@ impl EngineTask {
     }
 
     pub(super) fn spawn_fixture_turn(&mut self, hold: bool) {
-        let sequence = fixture_turn_sequence(hold);
+        self.spawn_fixture_sequence(fixture_turn_sequence(hold));
+    }
+
+    /// Run one canned event sequence as the turn's gateway stream.
+    pub(super) fn spawn_fixture_sequence(&mut self, sequence: Vec<(Duration, GatewayEvent)>) {
         let tx = self.fixture_tx.clone();
         self.fixture_turn = Some(tokio::spawn(async move {
             for (delay, event) in sequence {

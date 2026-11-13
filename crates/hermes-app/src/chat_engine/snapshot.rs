@@ -72,6 +72,7 @@ impl EngineTask {
                     reasoning: String::new(),
                     detail: String::new(),
                     preview: String::new(),
+                    terminal: None,
                     image_path: String::new(),
                     media: Vec::new(),
                 }),

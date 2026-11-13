@@ -38,7 +38,11 @@ impl EngineTask {
             if !steer {
                 // "hold the turn" (chat screenshot --thinking): the canned tool
                 // never completes, so the indicator's running state stays on screen.
-                self.spawn_fixture_turn(text.contains(FIXTURE_HOLD_MARKER));
+                if text.contains(FIXTURE_PIPELINE_MARKER) {
+                    self.spawn_fixture_sequence(fixture_pipeline_sequence());
+                } else {
+                    self.spawn_fixture_turn(text.contains(FIXTURE_HOLD_MARKER));
+                }
             }
             return;
         }

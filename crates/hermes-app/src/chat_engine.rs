@@ -88,7 +88,7 @@ mod task_loop;
 use self::submit::*;
 mod fixtures;
 use self::fixtures::*;
-pub use self::fixtures::{FIXTURE_HOLD_MARKER, FIXTURE_OPS};
+pub use self::fixtures::{FIXTURE_HOLD_MARKER, FIXTURE_OPS, FIXTURE_PIPELINE_MARKER};
 mod snapshot;
 mod transport;
 use self::transport::*;

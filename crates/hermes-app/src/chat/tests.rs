@@ -390,6 +390,7 @@ fn thinking_label_follows_turn_and_running_tool() {
         reasoning: String::new(),
         detail: String::new(),
         preview: String::new(),
+        terminal: None,
         media: Vec::new(),
     };
     let idle = vec![row(KIND_AGENT, "done", "")];

@@ -29,6 +29,7 @@ use serde_json::{Value, json};
 use crate::chat_prompts::{
     PendingPrompt, approval_prompt, clarify_prompt, clarify_questions_from_push,
 };
+use crate::chat_terminal;
 use crate::usage::{UsageMeter, UsageSnapshot};
 
 pub(crate) use crate::chat_rows::*;
@@ -743,6 +744,7 @@ impl EngineState {
             image_path: String::new(),
             detail: String::new(),
             preview: String::new(),
+            terminal: None,
             media: Vec::new(),
             id: id.clone(),
             kind: KIND_USER,
@@ -777,6 +779,7 @@ impl EngineState {
             image_path: String::new(),
             detail: String::new(),
             preview: String::new(),
+            terminal: None,
             media: Vec::new(),
             id: id.clone(),
             kind: KIND_SYSTEM,
@@ -882,6 +885,7 @@ impl EngineState {
                 image_path: String::new(),
                 detail: String::new(),
                 preview: String::new(),
+                terminal: None,
                 media: Vec::new(),
                 id: stream.id.clone(),
                 kind: KIND_AGENT,
@@ -1028,6 +1032,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 image_path: String::new(),
                 detail: String::new(),
                 preview: String::new(),
+                terminal: None,
                 media: Vec::new(),
                 id,
                 kind: KIND_AGENT,
@@ -1112,6 +1117,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 image_path: String::new(),
                 detail: String::new(),
                 preview: String::new(),
+                terminal: None,
                 media: Vec::new(),
                 id: fresh_id,
                 kind: KIND_AGENT,
@@ -1153,6 +1159,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 reasoning: String::new(),
                 detail: tool_detail(payload),
                 preview: String::new(),
+                terminal: chat_terminal::start_view(name.as_deref(), payload),
             });
             writes.push(WriteAction::Persist(Box::new(message)));
         }
@@ -1163,7 +1170,11 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 .find_tool_row(tool_id, STATUS_RUNNING)
                 .filter(|&idx| state.rows[idx].status == STATUS_RUNNING);
             if let Some(idx) = running {
-                state.rows[idx].preview = live_tail(preview.as_deref().unwrap_or(""));
+                let tail = live_tail(preview.as_deref().unwrap_or(""));
+                if let Some(view) = state.rows[idx].terminal.as_mut() {
+                    view.live = tail.clone();
+                }
+                state.rows[idx].preview = tail;
             }
         }
         GatewayEvent::ToolComplete {
@@ -1184,14 +1195,21 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             state.rows[idx].raw = serde_json::to_string_pretty(payload).unwrap_or_default();
             state.rows[idx].preview.clear();
             state.rows[idx].image_path = tool_image_path(payload).unwrap_or_default();
+            match state.rows[idx].terminal.as_mut() {
+                Some(view) => view.apply_result(payload),
+                None => {
+                    state.rows[idx].terminal = chat_terminal::result_view(name.as_deref(), payload);
+                }
+            }
             if let Some(tool_id) = tool_id {
                 state.rows[idx].key = tool_id.clone();
             }
+            let stored = chat_terminal::with_command(payload, &state.rows[idx].detail);
             let mut message = Message::new(
                 id,
                 state.stored_id.clone(),
                 Role::Tool,
-                serde_json::to_string(payload).unwrap_or_else(|_| "{}".into()),
+                serde_json::to_string(&stored).unwrap_or_else(|_| "{}".into()),
                 now_ms(),
             );
             message.tool_name = name.clone();
@@ -1369,6 +1387,7 @@ fn reduce_complete(
                     image_path: String::new(),
                     detail: String::new(),
                     preview: String::new(),
+                    terminal: None,
                     media: agent.media,
                     id: row_id.clone(),
                     kind: KIND_AGENT,
