@@ -10,6 +10,18 @@
 
 FROM docker.io/library/archlinux:latest
 
+# Use the Omarchy package sources the host uses (see pacman-omarchy.conf), so
+# the package links against the same libraries an Omarchy machine has.
+COPY pacman-omarchy.conf /etc/pacman.conf
+COPY omarchy.gpg /tmp/omarchy.gpg
+# Trust the Omarchy signing key (fingerprint pinned, copied from the host's
+# /usr/share/pacman/keyrings/omarchy.gpg).
+RUN pacman-key --init \
+ && pacman-key --populate archlinux \
+ && pacman-key --add /tmp/omarchy.gpg \
+ && pacman-key --lsign-key 40DFB630FF42BCFFB047046CF0134EE680CAC571 \
+ && rm /tmp/omarchy.gpg
+
 RUN pacman -Syu --noconfirm && \
     pacman -S --noconfirm --needed \
       base-devel \
