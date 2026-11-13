@@ -642,6 +642,7 @@ impl ShellRust {
             | ActionId::KanbanBlock
             | ActionId::KanbanComplete
             | ActionId::KanbanArchive
+            | ActionId::KanbanWorkerOpen
             | ActionId::KanbanConfirm
             | ActionId::KanbanConfirmCancel => {
                 // Registry-resolved: the page runs the named command.

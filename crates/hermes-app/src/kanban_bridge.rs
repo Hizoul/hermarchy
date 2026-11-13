@@ -269,6 +269,14 @@ pub mod qobject {
             READ,
             NOTIFY = kanban_changed
         )]
+        // t_d9c20e3c: the open task's worker session ("" hides the button).
+        #[qproperty(
+            QString,
+            detail_worker_session,
+            cxx_name = "detailWorkerSession",
+            READ,
+            NOTIFY = kanban_changed
+        )]
         #[qproperty(
             QString,
             detail_title,
@@ -637,6 +645,7 @@ pub struct KanbanRust {
     detail_open: bool,
     detail_busy: bool,
     detail_task_id: QString,
+    detail_worker_session: QString,
     detail_title: QString,
     detail_body: QString,
     detail_status: QString,
@@ -721,6 +730,7 @@ impl KanbanRust {
             detail_open: false,
             detail_busy: false,
             detail_task_id: QString::default(),
+            detail_worker_session: QString::default(),
             detail_title: QString::default(),
             detail_body: QString::default(),
             detail_status: QString::default(),
@@ -837,6 +847,7 @@ impl qobject::Kanban {
             rust.detail_open = snapshot.detail_open;
             rust.detail_busy = snapshot.detail_busy;
             rust.detail_task_id = QString::from(snapshot.detail_task_id.as_str());
+            rust.detail_worker_session = QString::from(snapshot.detail_worker_session.as_str());
             rust.detail_title = QString::from(snapshot.detail_title.as_str());
             rust.detail_body = QString::from(snapshot.detail_body.as_str());
             rust.detail_status = QString::from(snapshot.detail_status.as_str());

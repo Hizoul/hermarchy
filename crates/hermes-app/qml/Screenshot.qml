@@ -184,7 +184,7 @@ Window {
     property int promptStage: 0
     // Card t_01bee4c7: `--keys <list>` (chat only) sends keys through the shell
     // sink once the turn has settled, after the transcript takes focus. Names:
-    // up down home end k j enter space esc ctrl-o, comma-separated. e.g.
+    // up down home end k j enter space esc ctrl-o w, comma-separated. e.g.
     // `--keys up,up,enter` focuses the second-newest row and expands it.
     readonly property string keysWanted: argAfter("--keys", 1)
     property bool keysSent: false
@@ -201,6 +201,7 @@ Window {
         case "space": return { key: Qt.Key_Space, mods: 0, text: " " }
         case "esc": return { key: Qt.Key_Escape, mods: 0, text: "" }
         case "ctrl-o": return { key: Qt.Key_O, mods: Qt.ControlModifier, text: "\u000f" }
+        case "w": return { key: Qt.Key_W, mods: 0, text: "w" }
         default: return null
         }
     }
@@ -355,8 +356,21 @@ Window {
             if (root.openTask.length === 0)
                 return true
             lastState = "kanban detail " + kanban.detailTitle + " busy=" + kanban.detailBusy
-            return pageLoader.item !== null && pageLoader.item.drillDepth === 2
-                   && kanban.detailTitle.length > 0 && !kanban.detailBusy
+            if (!(pageLoader.item !== null && pageLoader.item.drillDepth === 2
+                  && kanban.detailTitle.length > 0 && !kanban.detailBusy))
+                return false
+            // t_d9c20e3c: `--keys w` opens the worker view once the detail is
+            // up; the capture waits until the fixture worker's tool output lands.
+            if (root.keysWanted.length > 0) {
+                if (!root.keysSent) {
+                    root.sendKeys()
+                    return false
+                }
+                const worker = pageLoader.item.worker
+                lastState = "worker view " + worker.status + " rows=" + worker.rowIds.length
+                return worker.watching && worker.rowTerminals.join("").indexOf("analytics ok") >= 0
+            }
+            return true
         case "settings":
             lastState = "settings categories=" + config.categories.length
             return config.categories.length > 0

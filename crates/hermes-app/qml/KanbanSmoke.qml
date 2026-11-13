@@ -812,6 +812,67 @@ ApplicationWindow {
             check(kanban.detailActionWire === '{\"status\":\"archived\"}',
                   "Enter confirms: the archive PATCH rides the wire",
                   kanban.detailActionWire)
+            root.step = 53
+            return
+        }
+        case 53: {
+            // ── t_d9c20e3c: the canned blocked card t_k5 has no run, so no
+            // worker session rides its detail (the button and W stay hidden) ──
+            if (kanban.detailBusy || kanban.detailTitle.length === 0)
+                return
+            check(kanban.detailWorkerSession.length === 0,
+                  "a card without a run exposes no worker session",
+                  kanban.detailWorkerSession)
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && pageLoader.item.drillDepth === 1,
+                  "Esc pops the detail back to the board")
+            root.step = 54
+            return
+        }
+        case 54: {
+            // ── the finished-op card t_o2 carries a run and its owner_admitted
+            // session; W opens that worker session read-only ──
+            if (pageLoader.item.drillDepth !== 1 || kanban.refreshSeq < 1)
+                return
+            pageLoader.item.openTaskDetail("t_o2")
+            root.step = 55
+            return
+        }
+        case 55: {
+            if (kanban.detailTaskId !== "t_o2" || kanban.detailBusy
+                    || kanban.detailWorkerSession.length === 0)
+                return
+            check(kanban.detailWorkerSession === "fx-worker-1",
+                  "the run's owner_admitted event names the worker session",
+                  kanban.detailWorkerSession)
+            check(pageLoader.item.worker.watching === false,
+                  "the worker view is closed until W is pressed")
+            check(shell.handleKey(Qt.Key_W, 0, "w") === true,
+                  "W is a registry key on the kanban screen")
+            root.step = 56
+            return
+        }
+        case 56: {
+            // The fixture worker: canned history, then two event batches
+            // (a tool call, its output, then streamed text).
+            const worker = pageLoader.item.worker
+            if (!worker.watching || worker.rowIds.length < 2)
+                return
+            if (worker.rowTerminals.join("").indexOf("analytics ok") < 0)
+                return
+            check(worker.sessionId === "fx-worker-1" && worker.status === "Live",
+                  "the worker view watches the worker session live",
+                  worker.sessionId + " " + worker.status)
+            check(worker.rowKinds.indexOf("tool") >= 0,
+                  "the tool call renders as a tool row while the worker runs")
+            check(typeof worker.send === "undefined"
+                  && typeof worker.interrupt === "undefined"
+                  && typeof worker.submitPrompt === "undefined",
+                  "the viewer exposes no session-control invokables")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && worker.watching === false
+                  && pageLoader.item.drillDepth === 2,
+                  "Esc closes the worker view first and keeps the detail")
             root.finish()
             return
         }

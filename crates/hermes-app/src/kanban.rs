@@ -854,6 +854,8 @@ pub struct TaskDetailView {
     pub error: String,
     /// A comment/answer/action fetch in flight (buttons disable).
     pub busy: bool,
+    /// t_d9c20e3c: the worker session of the open run ("" = no run, hidden).
+    pub worker_session: String,
     /// The deferred task-log tail + its tail_state-style debug line
     /// (`exists=<bool> truncated=<bool> size=<n>`). `log_loaded` gates a
     /// second fetch.
@@ -868,6 +870,33 @@ pub struct TaskDetailView {
 /// Map a typed detail response into the view (the ONLY mapper both fixture
 /// and real fetches run through — wire-shape honesty).
 pub fn detail_view_from(response: KanbanTaskDetailResponse) -> TaskDetailView {
+    let worker_session = worker_session_id(!response.runs.is_empty(), &response.events);
+    let mut view = detail_view_inner(response);
+    view.worker_session = worker_session;
+    view
+}
+
+/// t_d9c20e3c: the worker session the open task is running in, read from the
+/// newest `owner_admitted` event (its payload carries `session_id`). "" when
+/// the task has no run or the event carries no session.
+pub fn worker_session_id(has_run: bool, events: &[KanbanDetailEvent]) -> String {
+    if !has_run {
+        return String::new();
+    }
+    events
+        .iter()
+        .filter(|event| event.kind == "owner_admitted")
+        .max_by_key(|event| event.created_at)
+        .and_then(|event| event.payload.as_ref())
+        .and_then(|payload| payload.get("session_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|sid| !sid.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn detail_view_inner(response: KanbanTaskDetailResponse) -> TaskDetailView {
     let Some(task) = response.task else {
         return TaskDetailView::default();
     };
@@ -1024,6 +1053,8 @@ pub struct KanbanSnapshot {
     // ── E2.5 task detail (the drill-in page; parallel vectors on the bridge) ──
     pub detail_open: bool,
     pub detail_task_id: String,
+    /// t_d9c20e3c: the open task's worker session ("" = hidden).
+    pub detail_worker_session: String,
     pub detail_title: String,
     pub detail_body: String,
     pub detail_status: String,
@@ -1417,6 +1448,7 @@ impl EngineTask {
             board,
             detail_open: self.detail.is_some(),
             detail_task_id: detail.id,
+            detail_worker_session: detail.worker_session,
             detail_title: detail.title,
             detail_body: detail.body,
             detail_status: detail.status,
@@ -2755,9 +2787,11 @@ impl EngineTask {
                     {"id": 21, "kind": "created", "payload": {"status": "todo"}, "created_at": 10},
                     {"id": 22, "kind": "unblocked",
                      "payload": {"status": "ready", "resume_status": "ready"}, "created_at": 20},
-                    {"id": 23, "kind": "completed", "created_at": 30}
+                    {"id": 23, "kind": "completed", "created_at": 30},
+                    {"id": 24, "kind": "owner_admitted", "created_at": 15,
+                     "payload": {"session_id": "fx-worker-1"}}
                 ],
-                "runs": []
+                "runs": [{"id": 9, "status": "done"}]
             })),
             _ => None,
         };

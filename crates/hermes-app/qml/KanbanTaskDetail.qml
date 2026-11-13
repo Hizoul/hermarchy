@@ -40,6 +40,9 @@ Item {
     // The confirm-scrim's pending action (local presentational state; the
     // engine re-gates the same matrix).
     property string confirmAction: ""
+    // The read-only worker view button (KanbanScreen opens it).
+    signal openWorkerRequested()
+
     // The summary dialog is a Complete-only gate.
     property bool summaryOpen: false
 
@@ -444,6 +447,16 @@ Item {
                     wrapMode: Text.Wrap
                     color: Theme.colorError
                     font.pixelSize: Theme.fontSmall
+                }
+
+                // t_d9c20e3c: the read-only live view of the run's worker session
+                // (shown only when the task has a run; the W key does the same).
+                HButton {
+                    Layout.leftMargin: Theme.spaceSm
+                    visible: kanban.detailWorkerSession.length > 0
+                    text: qsTr("Open worker session")
+                    activeFocusOnTab: true
+                    onClicked: root.openWorkerRequested()
                 }
 
                 // ── actions (the gate table's button truth; Repeater

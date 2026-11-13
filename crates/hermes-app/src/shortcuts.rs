@@ -58,6 +58,9 @@ pub enum ActionId {
     KanbanBlock,
     KanbanComplete,
     KanbanArchive,
+    /// t_d9c20e3c: open the highlighted card's worker session as a read-only
+    /// live view (the QML page runs it; falls back to opening the card).
+    KanbanWorkerOpen,
     /// Confirm prompt open on the kanban detail: Enter runs the gated action.
     KanbanConfirm,
     /// Confirm prompt open on the kanban detail: Esc / Backspace cancel it.
@@ -473,6 +476,7 @@ const KEYS_KANBAN_U: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'U'), "u")];
 const KEYS_KANBAN_B: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'B'), "b")];
 const KEYS_KANBAN_D: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'D'), "d")];
 const KEYS_KANBAN_X: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'X'), "x")];
+const KEYS_KANBAN_W: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'W'), "w")];
 // Confirm prompt (scope ConfirmDialog, listed before the kanban screen rows so
 // it shadows Enter (kanban.open) and Esc (kanban.close) while it is open).
 const KEYS_CONFIRM_ENTER: [KeyCombo; 2] = [
@@ -521,7 +525,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 99] = [
+pub static REGISTRY: [ShortcutAction; 100] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -838,6 +842,15 @@ pub static REGISTRY: [ShortcutAction; 99] = [
         label: "Open selected card",
         sequence: "Enter",
         keys: &KEYS_KANBAN_OPEN,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    // t_d9c20e3c: W opens the highlighted card's worker session read-only.
+    ShortcutAction {
+        id: "kanban.worker_open",
+        action_id: ActionId::KanbanWorkerOpen,
+        label: "Open worker session (read-only)",
+        sequence: "W",
+        keys: &KEYS_KANBAN_W,
         scopes: &SCOPE_SCREEN_KANBAN,
     },
     ShortcutAction {
@@ -1423,6 +1436,7 @@ pub fn kanban_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::KanbanBlock => "kanban.block",
         ActionId::KanbanComplete => "kanban.complete",
         ActionId::KanbanArchive => "kanban.archive",
+        ActionId::KanbanWorkerOpen => "kanban.worker_open",
         ActionId::KanbanConfirm => "kanban.confirm",
         ActionId::KanbanConfirmCancel => "kanban.confirm_cancel",
         _ => return None,
@@ -2107,11 +2121,15 @@ mod tests {
         let closed = ids(false);
         assert!(!closed.contains(&"kanban.confirm"));
         assert!(!closed.contains(&"kanban.confirm_cancel"));
-        assert_eq!(closed.len(), 40, "the closed listing is unchanged");
+        assert_eq!(
+            closed.len(),
+            41,
+            "the closed listing is unchanged (+ t_d9c20e3c worker open)"
+        );
         let open = ids(true);
         assert!(open.contains(&"kanban.confirm"));
         assert!(open.contains(&"kanban.confirm_cancel"));
-        assert_eq!(open.len(), 42);
+        assert_eq!(open.len(), 43); // + t_d9c20e3c worker open
         let filtered: Vec<&str> = fuzzy_filter("kanban", true, "cancel")
             .iter()
             .map(|a| a.id)
@@ -2246,7 +2264,7 @@ mod tests {
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
         assert_eq!(cron.len(), 20); // E2.2: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
-        assert_eq!(kanban.len(), 40); // E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
+        assert_eq!(kanban.len(), 41); // t_d9c20e3c W worker open; E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
         assert_eq!(settings.len(), 20); // E3.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(analytics.len(), 25); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N; Q7: + 8 shell
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));
