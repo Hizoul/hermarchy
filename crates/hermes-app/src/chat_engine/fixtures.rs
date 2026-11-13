@@ -1,8 +1,42 @@
 //! Fixture harness for the chatsmoke canned gateway and the test seams: canned usage, process registry, turn sequence, prompts and the fixture wire log (second pass, no behaviour change).
 
 use super::*;
+use crate::chat_rows::RowView;
+use hermes_store::{Message, Role};
 
 pub(super) const FX_STORED_ID: &str = "fx-stored";
+/// Simulated dashboard round trip for a fixture session switch (ms).
+pub(super) const FIXTURE_RESUME_MS: u64 = 250;
+
+/// Canned history of the fixture sessions (the switch smoke's targets).
+/// Unknown ids have no history.
+pub(super) fn fixture_history(stored_id: &str) -> Vec<(Role, &'static str)> {
+    match stored_id {
+        // Long enough to overflow the smoke's transcript: B must open at the bottom.
+        "fx-other" => vec![
+            (Role::User, "B question: what changed in beta?"),
+            (
+                Role::Assistant,
+                "B answer: the beta migration landed. Schema v7 is in, the sync job reruns nightly, and the old importer is gone.",
+            ),
+            (Role::User, "B follow-up one: which tables moved?"),
+            (
+                Role::Assistant,
+                "B answer one: sessions, messages and the usage rollups moved; the registry rows stayed put.",
+            ),
+            (Role::User, "B follow-up two: any rollback path?"),
+            (
+                Role::Assistant,
+                "B answer two: yes, the previous build still reads v6, so a rollback is one restart away.",
+            ),
+        ],
+        "fx-third" => vec![
+            (Role::User, "C question: how is the bot room?"),
+            (Role::Assistant, "C answer: the bot room is idle."),
+        ],
+        _ => Vec::new(),
+    }
+}
 
 pub(super) const FX_RUNTIME_ID: &str = "fx-runtime";
 
@@ -334,6 +368,33 @@ impl EngineTask {
             )
             .await;
         }
+    }
+
+    /// Fixture session switch: the canned histories of the fixture sessions,
+    /// after a simulated dashboard round trip (`FIXTURE_RESUME_MS`). A
+    /// superseded switch drops its result, like the real flow.
+    pub(super) async fn fixture_resume(&mut self, stored_id: &str, generation: u64) -> bool {
+        tokio::time::sleep(Duration::from_millis(FIXTURE_RESUME_MS)).await;
+        if generation != self.current_gen() {
+            return false;
+        }
+        let rows: Vec<RowView> = fixture_history(stored_id)
+            .iter()
+            .enumerate()
+            .map(|(index, (role, text))| {
+                let message = Message::new(
+                    format!("fx-hist-{stored_id}-{index}"),
+                    stored_id.to_owned(),
+                    *role,
+                    (*text).to_owned(),
+                    core::now_ms() + index as i64,
+                );
+                RowView::from_message(&message)
+            })
+            .collect();
+        self.state.rows = rows;
+        self.state.bind_runtime(FX_RUNTIME_ID, false);
+        true
     }
 
     pub(super) fn start_fixture(&mut self) {

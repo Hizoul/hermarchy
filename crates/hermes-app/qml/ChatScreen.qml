@@ -244,15 +244,25 @@ Item {
             // `chat` here would resolve to this object's own (required)
             // property, not the page's bridge — hence the named alias.
             chat: root.bridge
-            visible: root.bridge.rowIds.length > 0
+            // t_dea8565b: a switch in flight hides the previous chat's rows.
+            visible: root.bridge.rowIds.length > 0 && !root.bridge.loading
             Layout.fillWidth: true
             Layout.fillHeight: true
+        }
+
+        // t_dea8565b: shown from the moment a switch starts until the target
+        // chat's history is in (the old transcript never stands in for it).
+        LoadingState {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: chat.loading
+            subtitle: qsTr("Loading chat…")
         }
 
         EmptyState {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: chat.rowIds.length === 0 && !chat.turning
+            visible: chat.rowIds.length === 0 && !chat.turning && !chat.loading
             title: chat.canSubmit ? qsTr("New chat") : qsTr("Chat offline")
             subtitle: chat.canSubmit
                       ? qsTr("Send the first message — the agent streams live.")

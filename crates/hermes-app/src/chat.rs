@@ -493,6 +493,12 @@ pub struct ChatSnapshot {
     /// composer toolbar shows it. None until live usage or a `/model reset`
     /// echo names a model.
     pub session_model: Option<String>,
+    /// The switch generation the transcript rows belong to (see
+    /// `ChatEngine::switch_gen`). The bridge shows rows only when this is the
+    /// newest switch and `loading` is false.
+    pub rows_gen: u64,
+    /// A session switch is loading its history: the rows are not ready yet.
+    pub loading: bool,
 }
 
 impl ChatSnapshot {
@@ -522,9 +528,11 @@ pub enum ChatOp {
     },
     Interrupt,
     NewSession,
-    /// Session switch / restore (stored id).
+    /// Session switch / restore (stored id). `generation` is the switch generation
+    /// the request was made under; a superseded request is dropped.
     ResumeSession {
         session_id: String,
+        generation: u64,
     },
     /// (Re)load the registry from the store.
     ReloadSessions,

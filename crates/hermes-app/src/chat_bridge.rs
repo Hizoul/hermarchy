@@ -195,6 +195,9 @@ pub mod qobject {
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // The composer toolbar's model label (empty until a model is known).
         #[qproperty(QString, session_model, cxx_name = "sessionModel", READ, NOTIFY = chat_changed)]
+        // A session switch is loading its history: the transcript is cleared
+        // and the screen shows the loading state until the new rows arrive.
+        #[qproperty(bool, loading, READ, NOTIFY = chat_changed)]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
         // ── chat export: the save dialog's starting file URL (folder +
@@ -500,6 +503,7 @@ pub struct ChatRust {
     usage_unavailable: bool,
     export_url: QString,
     session_model: QString,
+    loading: bool,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
     engine: ChatEngine,
@@ -584,6 +588,7 @@ impl Default for ChatRust {
             export_url: QString::default(),
             pending_export: None,
             session_model: QString::default(),
+            loading: false,
             chatsmoke,
             engine,
             engine_rx,
@@ -619,9 +624,19 @@ impl qobject::Chat {
             }
             last.map(|snapshot| (snapshot, exported))
         };
-        let Some((snapshot, exported)) = newest else {
+        let Some((mut snapshot, exported)) = newest else {
             return;
         };
+        // Switch gate: rows (and the identity they belong to) show only for
+        // the newest switch once its load finished. A snapshot from an older
+        // switch, or from a load still in flight, keeps the cleared transcript.
+        let loaded =
+            !snapshot.loading && snapshot.rows_gen == self.as_ref().rust().engine.switch_gen();
+        if !loaded {
+            snapshot.rows.clear();
+            snapshot.stored_id.clear();
+            snapshot.title.clear();
+        }
         let gateway_label = snapshot.gateway_label;
         self.as_mut().rust_set(|rust| {
             rust.row_ids = qsl(snapshot.rows.iter().map(|r| r.id.clone()));
@@ -711,6 +726,7 @@ impl qobject::Chat {
             rust.usage_unavailable = snapshot.usage.unavailable;
             rust.session_model =
                 QString::from(snapshot.session_model.as_deref().unwrap_or_default());
+            rust.loading = !loaded;
         });
         if let Some(file) = exported {
             let url = chat_export::path_to_file_url(
@@ -777,8 +793,27 @@ impl qobject::Chat {
         self.as_mut().chat_changed();
     }
 
+    /// Session switch. The old transcript leaves the screen right here, on
+    /// click, before the engine has started loading the new history: the
+    /// loading state shows until the pump applies the target's rows.
     pub fn open_session(mut self: Pin<&mut Self>, session_id: &QString) {
         self.as_mut().rust_mut().get_mut().end_recall();
+        self.as_mut().rust_set(|rust| {
+            rust.row_ids = QStringList::default();
+            rust.row_kinds = QStringList::default();
+            rust.row_texts = QStringList::default();
+            rust.row_code_blocks = QStringList::default();
+            rust.row_statuses = QStringList::default();
+            rust.row_raws = QStringList::default();
+            rust.row_times = QStringList::default();
+            rust.row_reasonings = QStringList::default();
+            rust.row_image_paths = QStringList::default();
+            rust.row_details = QStringList::default();
+            rust.row_media = QStringList::default();
+            rust.stored_id = QString::default();
+            rust.title = QString::default();
+            rust.loading = true;
+        });
         self.as_ref()
             .rust()
             .engine
