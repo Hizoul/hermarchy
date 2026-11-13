@@ -856,12 +856,116 @@ ApplicationWindow {
                   "t_184026a8: hover does not change the message geometry",
                   JSON.stringify(hiddenGeom) + " vs " + JSON.stringify(shownGeom))
             keys.mouseMove(root.contentItem, -1, -1)
-            root.finish()
+            root.step = 150
+            return
+        }
+        case 150: {
+            // t_dea8565b: switch A -> B. The fixture resume takes a simulated
+            // round trip; the old chat must be gone from the first frame of
+            // the switch on, and B's rows must come in when they are ready.
+            check(chat.storedId === "fx-stored" && root.rowsHaveText("check the system state"),
+                  "switch: chat A is on screen before the switch")
+            root.switchStart = Date.now()
+            root.frames = 0
+            root.leaks = 0
+            chat.openSession("fx-other")
+            check(chat.loading && chat.rowIds.length === 0 && chat.storedId === "",
+                  "switch: the transcript clears on click, before the load",
+                  "loading=" + chat.loading + " rows=" + chat.rowIds.length)
+            root.step = 151
+            return
+        }
+        case 151: {
+            // One pump tick = one frame of the switch.
+            root.frames++
+            if (root.rowsHaveText("check the system state") || (chat.loading && chat.rowIds.length > 0))
+                root.leaks++
+            var elapsed = Date.now() - root.switchStart
+            if (chat.loading)
+                return
+            if (chat.storedId === "fx-other" && chat.rowIds.length > 0) {
+                root.switchMs = elapsed
+                root.step = 152
+                return
+            }
+            if (elapsed > 5000) {
+                check(false, "switch: B never loaded", "storedId=" + chat.storedId)
+                root.step = 152
+            }
+            return
+        }
+        case 152: {
+            check(root.leaks === 0, "switch: no frame showed chat A's rows after the switch started",
+                  root.leaks + " leaking frames of " + root.frames)
+            check(chat.rowTexts.length >= 1 && chat.rowTexts[0].indexOf("B question") === 0,
+                  "switch: chat B's rows arrive", chat.rowTexts.join(" | "))
+            report.push("perf: click -> first B row " + root.switchMs + " ms (fixture round trip "
+                        + root.resumeMs + " ms, pump tick 30 ms)")
+            // Stale switch: B is clicked, then C before B's load finishes.
+            // B must never paint; only C's history may land.
+            root.step = 153
+            return
+        }
+        case 153: {
+            // B opens at the bottom (stick-to-bottom), even though A was
+            // scrolled up when the switch started.
+            check(transcript.stick && Math.abs(transcript.flick.contentY - transcript.maxY()) <= 2,
+                  "switch: chat B opens at the bottom",
+                  "stick=" + transcript.stick + " y=" + transcript.flick.contentY + " max=" + transcript.maxY())
+            // Stale switch: B is clicked, then C before B's load finishes.
+            // B must never paint; only C's history may land.
+            root.leaks = 0
+            chat.openSession("fx-other")
+            root.bClickedAt = Date.now()
+            root.step = 160
+            return
+        }
+        case 160: {
+            // Wait until B's load is in flight inside the engine, then supersede it.
+            if (Date.now() - root.bClickedAt < 120)
+                return
+            chat.openSession("fx-third")
+            root.switchStart = Date.now()
+            root.step = 161
+            return
+        }
+        case 161: {
+            if (root.rowsHaveText("B question"))
+                root.leaks++
+            if (chat.loading)
+                return
+            if (chat.storedId === "fx-third" && chat.rowIds.length > 0) {
+                check(root.leaks === 0, "stale switch: the superseded load (B) never paints",
+                      root.leaks + " leaking frames")
+                check(chat.rowTexts[0].indexOf("C question") === 0,
+                      "stale switch: the newest switch (C) wins", chat.rowTexts.join(" | "))
+                root.finish()
+                return
+            }
+            if (Date.now() - root.switchStart > 5000) {
+                check(false, "stale switch: C never loaded", "storedId=" + chat.storedId)
+                root.finish()
+            }
             return
         }
         default:
             return
         }
+    }
+
+    // t_dea8565b switch smoke helpers.
+    property real switchStart: 0
+    property real switchMs: -1
+    property real bClickedAt: 0
+    property int frames: 0
+    property int leaks: 0
+    readonly property int resumeMs: 250
+    function rowsHaveText(sub) {
+        for (var i = 0; i < chat.rowTexts.length; ++i) {
+            if (chat.rowTexts[i].indexOf(sub) !== -1)
+                return true
+        }
+        return false
     }
 
     // Card t_184026a8: the layout geometry of an agent row and its Copy
