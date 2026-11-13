@@ -308,6 +308,12 @@ pub mod qobject {
         #[cxx_name = "setSlashOpen"]
         fn set_slash_open(self: Pin<&mut Self>, open: bool);
 
+        /// The kanban task detail reports whether its confirm prompt is open,
+        /// so Enter / Esc / Backspace are live only then (ConfirmDialog scope).
+        #[qinvokable]
+        #[cxx_name = "setConfirmOpen"]
+        fn set_confirm_open(self: Pin<&mut Self>, open: bool);
+
         /// Card t_517f88be: the QML page calls this while a chat command is
         /// being routed (synchronously, inside the `chatCommandRequested`
         /// emit) when nothing took it. `handleKey` then reports the key as
@@ -336,6 +342,8 @@ pub struct ShellRust {
     prompt_pending: bool,
     /// Q11: the slash-command popup is open (reported by the chat page).
     slash_open: bool,
+    /// The kanban detail's confirm prompt is open (reported by the page).
+    confirm_open: bool,
     /// Card t_517f88be: the page declined the chat command being routed.
     key_declined: bool,
     switcher_query: QString,
@@ -400,6 +408,7 @@ impl Default for ShellRust {
             switcher_open: false,
             prompt_pending: false,
             slash_open: false,
+            confirm_open: false,
             key_declined: false,
             switcher_query: QString::default(),
             switcher_index: 0,
@@ -436,7 +445,7 @@ impl ShellRust {
     fn refresh_palette(&mut self) {
         let screen = self.current_screen.to_string();
         let query = self.palette_query.to_string();
-        let actions = shortcuts::fuzzy_filter(&screen, &query);
+        let actions = shortcuts::fuzzy_filter(&screen, self.confirm_open, &query);
         self.filtered = actions.iter().map(|a| a.id).collect();
         self.palette_ids = qsl(actions.iter().map(|a| a.id));
         self.palette_labels = qsl(actions.iter().map(|a| a.label));
@@ -549,6 +558,7 @@ impl ShellRust {
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
+            confirm_open: self.confirm_open,
             current_screen: &screen,
         };
         match shortcuts::dispatch(&ctx, event) {
@@ -620,7 +630,9 @@ impl ShellRust {
             | ActionId::KanbanUnblock
             | ActionId::KanbanBlock
             | ActionId::KanbanComplete
-            | ActionId::KanbanArchive => {
+            | ActionId::KanbanArchive
+            | ActionId::KanbanConfirm
+            | ActionId::KanbanConfirmCancel => {
                 // Registry-resolved: the page runs the named command.
                 shortcuts::kanban_command_name(id)
                     .map(Effect::Kanban)
@@ -799,6 +811,7 @@ impl ShellRust {
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
+            confirm_open: self.confirm_open,
             current_screen: &screen,
         };
         let event = KeyEvent { key, mods, text };
@@ -1033,6 +1046,16 @@ impl qobject::Shell {
     /// Q11: the chat page reports the slash popup state (drives its scope).
     pub fn set_slash_open(mut self: Pin<&mut Self>, open: bool) {
         self.as_mut().rust_mut().get_mut().slash_open = open;
+    }
+
+    /// The kanban detail reports its confirm prompt (drives the ConfirmDialog
+    /// scope). The palette rows are refreshed so `?` lists the keys live.
+    pub fn set_confirm_open(mut self: Pin<&mut Self>, open: bool) {
+        let state = self.as_mut().rust_mut().get_mut();
+        state.confirm_open = open;
+        if state.palette_open {
+            state.refresh_palette();
+        }
     }
 
     /// Card t_517f88be: the page declined the chat command being routed
@@ -1714,7 +1737,7 @@ mod tests {
 
     #[test]
     fn q6_chat_keys_are_listed_for_the_palette_on_chat_only() {
-        let chat_ids: Vec<&str> = shortcuts::listed_actions("chat")
+        let chat_ids: Vec<&str> = shortcuts::listed_actions("chat", false)
             .iter()
             .map(|a| a.id)
             .collect();
@@ -1737,7 +1760,7 @@ mod tests {
         ] {
             assert!(chat_ids.contains(&id), "{id} must be listed on chat");
         }
-        let kanban_ids: Vec<&str> = shortcuts::listed_actions("kanban")
+        let kanban_ids: Vec<&str> = shortcuts::listed_actions("kanban", false)
             .iter()
             .map(|a| a.id)
             .collect();

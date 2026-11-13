@@ -58,6 +58,10 @@ pub enum ActionId {
     KanbanBlock,
     KanbanComplete,
     KanbanArchive,
+    /// Confirm prompt open on the kanban detail: Enter runs the gated action.
+    KanbanConfirm,
+    /// Confirm prompt open on the kanban detail: Esc / Backspace cancel it.
+    KanbanConfirmCancel,
     /// Q5 chat transcript: scroll one page up/down, jump to the top/bottom,
     /// copy the last agent message. Resolved to a QML command by
     /// `chat_command_name` (the transcript runs it, see ChatTranscript.qml).
@@ -289,6 +293,9 @@ pub enum Scope {
     /// Q11: the chat screen is current and the slash-command popup is open
     /// (the chat screen reports the flag through the shell).
     SlashPopup,
+    /// The kanban task detail is current and its confirm prompt (archive,
+    /// block, complete) is open. The page reports the flag through the shell.
+    ConfirmDialog,
 }
 
 /// One registered action.
@@ -337,6 +344,7 @@ const KEYS_ALT_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), ALT)];
 const KEYS_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, 0)];
 const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
 const SCOPE_CHAT_PROMPT: [Scope; 1] = [Scope::ChatPrompt];
+const SCOPE_CONFIRM_DIALOG: [Scope; 1] = [Scope::ConfirmDialog];
 const SCOPE_SLASH_POPUP: [Scope; 1] = [Scope::SlashPopup];
 const KEYS_SLASH_ACCEPT: [KeyCombo; 3] = [
     KeyCombo::key(qt::KEY_TAB, 0),
@@ -448,6 +456,16 @@ const KEYS_KANBAN_U: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'U'), "u")];
 const KEYS_KANBAN_B: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'B'), "b")];
 const KEYS_KANBAN_D: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'D'), "d")];
 const KEYS_KANBAN_X: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'X'), "x")];
+// Confirm prompt (scope ConfirmDialog, listed before the kanban screen rows so
+// it shadows Enter (kanban.open) and Esc (kanban.close) while it is open).
+const KEYS_CONFIRM_ENTER: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_RETURN, 0),
+    KeyCombo::key(qt::KEY_ENTER, 0),
+];
+const KEYS_CONFIRM_CANCEL: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_ESCAPE, 0),
+    KeyCombo::key(qt::KEY_BACKSPACE, 0),
+];
 const KEYS_PAGE_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_UP, 0)];
 const KEYS_PAGE_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_DOWN, 0)];
 const KEYS_CTRL_HOME: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_HOME, CTRL)];
@@ -466,7 +484,7 @@ const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 90] = [
+pub static REGISTRY: [ShortcutAction; 92] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -708,6 +726,25 @@ pub static REGISTRY: [ShortcutAction; 90] = [
         sequence: "Esc",
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_PALETTE,
+    },
+    // Confirm prompt on the kanban detail (scope ConfirmDialog: only while the
+    // page reports an open confirm). Listed before the kanban screen rows so
+    // Enter and Esc resolve here first; the palette lists them while it is open.
+    ShortcutAction {
+        id: "kanban.confirm",
+        action_id: ActionId::KanbanConfirm,
+        label: "Confirm the open task action",
+        sequence: "Enter",
+        keys: &KEYS_CONFIRM_ENTER,
+        scopes: &SCOPE_CONFIRM_DIALOG,
+    },
+    ShortcutAction {
+        id: "kanban.confirm_cancel",
+        action_id: ActionId::KanbanConfirmCancel,
+        label: "Cancel the open task action",
+        sequence: "Esc / Backspace",
+        keys: &KEYS_CONFIRM_CANCEL,
+        scopes: &SCOPE_CONFIRM_DIALOG,
     },
     // Q3 kanban keyboard (scope: the kanban screen; palette lists them there).
     ShortcutAction {
@@ -1286,6 +1323,8 @@ pub fn kanban_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::KanbanBlock => "kanban.block",
         ActionId::KanbanComplete => "kanban.complete",
         ActionId::KanbanArchive => "kanban.archive",
+        ActionId::KanbanConfirm => "kanban.confirm",
+        ActionId::KanbanConfirmCancel => "kanban.confirm_cancel",
         _ => return None,
     })
 }
@@ -1321,6 +1360,8 @@ pub struct MatchCtx<'a> {
     pub prompt_pending: bool,
     /// Q11: the slash-command autocomplete popup is open above the composer.
     pub slash_open: bool,
+    /// The kanban detail's confirm prompt is open (drives the ConfirmDialog scope).
+    pub confirm_open: bool,
     pub current_screen: &'a str,
 }
 
@@ -1371,6 +1412,12 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
                 && ctx.slash_open
                 && ctx.current_screen == SCREENS[0].id
         }
+        Scope::ConfirmDialog => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.confirm_open
+                && ctx.current_screen == SCREENS[5].id
+        }
     })
 }
 
@@ -1388,7 +1435,9 @@ pub fn dispatch(ctx: &MatchCtx, ev: &KeyEvent) -> Option<&'static ShortcutAction
 /// Actions offered as palette commands given the screen it opened from:
 /// `Always`, `Main` and `Screen(current)` scopes. `Palette`-scope bindings
 /// (the palette-internal Up/Down/Enter/Esc) are never listed.
-pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
+/// `confirm_open` is the kanban detail's confirm prompt: while it is set on the
+/// kanban screen, the confirm keys are listed too.
+pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static ShortcutAction> {
     // The slash popup keys are documented on the chat screen, so the listing
     // counts that scope as open (it is only enabled on chat, like the rest).
     let ctx = MatchCtx {
@@ -1396,6 +1445,7 @@ pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
         switcher_open: false,
         prompt_pending: false,
         slash_open: true,
+        confirm_open,
         current_screen,
     };
     registry()
@@ -1404,7 +1454,11 @@ pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
             a.scopes.iter().any(|s| {
                 matches!(
                     s,
-                    Scope::Always | Scope::Main | Scope::Screen(_) | Scope::SlashPopup
+                    Scope::Always
+                        | Scope::Main
+                        | Scope::Screen(_)
+                        | Scope::SlashPopup
+                        | Scope::ConfirmDialog
                 )
             }) && scope_enabled(a.scopes, &ctx)
         })
@@ -1413,8 +1467,12 @@ pub fn listed_actions(current_screen: &str) -> Vec<&'static ShortcutAction> {
 
 /// [`listed_actions`] filtered by a fuzzy query, best match first. An empty
 /// query returns the full list in registry order.
-pub fn fuzzy_filter(current_screen: &str, query: &str) -> Vec<&'static ShortcutAction> {
-    let commands = listed_actions(current_screen);
+pub fn fuzzy_filter(
+    current_screen: &str,
+    confirm_open: bool,
+    query: &str,
+) -> Vec<&'static ShortcutAction> {
+    let commands = listed_actions(current_screen, confirm_open);
     if query.is_empty() {
         return commands;
     }
@@ -1480,6 +1538,7 @@ mod tests {
             palette_open: false,
             switcher_open: false,
             slash_open: false,
+            confirm_open: false,
             prompt_pending: false,
             current_screen: screen,
         }
@@ -1490,6 +1549,7 @@ mod tests {
             palette_open: true,
             switcher_open: false,
             slash_open: false,
+            confirm_open: false,
             prompt_pending: false,
             current_screen: screen,
         }
@@ -1523,11 +1583,20 @@ mod tests {
     /// sits earlier in the table and `dispatch` takes the first match.
     #[test]
     fn no_key_combo_collides_within_a_scope() {
-        const INTENTIONAL_SHADOWS: &[(&str, &str)] = &[("kanban.refresh", "app.refresh")];
+        const INTENTIONAL_SHADOWS: &[(&str, &str)] = &[
+            ("kanban.refresh", "app.refresh"),
+            // The confirm prompt sits over the kanban detail: while it is open
+            // Enter and Esc are its keys (listed earlier, so dispatch takes them).
+            ("kanban.confirm", "kanban.open"),
+            ("kanban.confirm_cancel", "kanban.close"),
+        ];
         fn overlaps(a: Scope, b: Scope) -> bool {
             match (a, b) {
                 (Scope::Always, _) | (_, Scope::Always) => true,
                 (Scope::Main, Scope::Screen(_)) | (Scope::Screen(_), Scope::Main) => true,
+                (Scope::Main, Scope::ConfirmDialog) | (Scope::ConfirmDialog, Scope::Main) => true,
+                (Scope::ConfirmDialog, Scope::Screen(x))
+                | (Scope::Screen(x), Scope::ConfirmDialog) => x == SCREENS[5].id,
                 (Scope::Screen(x), Scope::Screen(y)) => x == y,
                 (x, y) => x == y,
             }
@@ -1618,6 +1687,7 @@ mod tests {
             palette_open: false,
             switcher_open: false,
             slash_open: false,
+            confirm_open: false,
             prompt_pending: pending,
             current_screen: screen,
         }
@@ -1736,6 +1806,67 @@ mod tests {
         }
     }
 
+    /// The confirm prompt keys live only while the kanban detail's confirm is
+    /// open: Enter confirms, Esc and Backspace cancel, and nothing else changes.
+    #[test]
+    fn confirm_keys_live_only_while_the_confirm_is_open() {
+        let enter = ev(qt::KEY_RETURN, 0, "\r");
+        let keypad_enter = ev(qt::KEY_ENTER, qt::MOD_KEYPAD, "\r");
+        let esc = ev(qt::KEY_ESCAPE, 0, "");
+        let backspace = ev(qt::KEY_BACKSPACE, 0, "");
+        fn open(screen: &str) -> MatchCtx<'_> {
+            MatchCtx {
+                confirm_open: true,
+                ..ctx(screen)
+            }
+        }
+        let id = |c: MatchCtx, e: &KeyEvent| dispatch(&c, e).map(|a| a.id);
+        assert_eq!(id(open("kanban"), &enter), Some("kanban.confirm"));
+        assert_eq!(id(open("kanban"), &keypad_enter), Some("kanban.confirm"));
+        assert_eq!(id(open("kanban"), &esc), Some("kanban.confirm_cancel"));
+        assert_eq!(
+            id(open("kanban"), &backspace),
+            Some("kanban.confirm_cancel")
+        );
+        // Closed: Enter and Esc keep their kanban meanings, Backspace is unbound.
+        assert_eq!(id(ctx("kanban"), &enter), Some("kanban.open"));
+        assert_eq!(id(ctx("kanban"), &esc), Some("kanban.close"));
+        assert_eq!(id(ctx("kanban"), &backspace), None);
+        // Other screens never see the confirm keys, even with the flag set.
+        assert_eq!(id(open("chat"), &backspace), None);
+        assert_ne!(id(open("chat"), &esc), Some("kanban.confirm_cancel"));
+        // A palette over the prompt is modal: the confirm keys stand down.
+        let palette = MatchCtx {
+            palette_open: true,
+            ..open("kanban")
+        };
+        assert_eq!(id(palette, &esc), Some("palette.cancel"));
+    }
+
+    /// `?` lists the confirm keys only while the confirm prompt is open.
+    #[test]
+    fn confirm_keys_are_listed_only_while_the_confirm_is_open() {
+        let ids = |open: bool| -> Vec<&'static str> {
+            listed_actions("kanban", open)
+                .iter()
+                .map(|a| a.id)
+                .collect()
+        };
+        let closed = ids(false);
+        assert!(!closed.contains(&"kanban.confirm"));
+        assert!(!closed.contains(&"kanban.confirm_cancel"));
+        assert_eq!(closed.len(), 40, "the closed listing is unchanged");
+        let open = ids(true);
+        assert!(open.contains(&"kanban.confirm"));
+        assert!(open.contains(&"kanban.confirm_cancel"));
+        assert_eq!(open.len(), 42);
+        let filtered: Vec<&str> = fuzzy_filter("kanban", true, "cancel")
+            .iter()
+            .map(|a| a.id)
+            .collect();
+        assert!(filtered.contains(&"kanban.confirm_cancel"));
+    }
+
     #[test]
     fn screen_scopes() {
         let l = qt::key_ascii(b'L');
@@ -1804,7 +1935,7 @@ mod tests {
         assert!(dispatch(&ctx("chat"), &ev(qt::KEY_RETURN, 0, "\r")).is_none());
         assert!(dispatch(&ctx("chat"), &ev(qt::KEY_ENTER, qt::MOD_KEYPAD, "\r")).is_none());
         // The palette lists the same keys the keyboard does.
-        let listed = listed_actions("chat")
+        let listed = listed_actions("chat", false)
             .into_iter()
             .find(|a| a.id == "chat.send")
             .expect("chat.send is listed on chat");
@@ -1849,14 +1980,14 @@ mod tests {
 
     #[test]
     fn command_listing_per_screen() {
-        let chat = listed_actions("chat");
-        let sessions = listed_actions("sessions");
-        let connect = listed_actions("connect");
-        let logs = listed_actions("logs");
-        let cron = listed_actions("cron");
-        let kanban = listed_actions("kanban");
-        let settings = listed_actions("settings");
-        let analytics = listed_actions("analytics");
+        let chat = listed_actions("chat", false);
+        let sessions = listed_actions("sessions", false);
+        let connect = listed_actions("connect", false);
+        let logs = listed_actions("logs", false);
+        let cron = listed_actions("cron", false);
+        let kanban = listed_actions("kanban", false);
+        let settings = listed_actions("settings", false);
+        let analytics = listed_actions("analytics", false);
         // Q8 adds one palette-only Main action (desktop toggle) to every screen.
         assert_eq!(chat.len(), 40); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue
         assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
@@ -1937,20 +2068,23 @@ mod tests {
             );
             assert!(dispatch(&ctx("chat"), &ev(qt::key_ascii(code), qt::MOD_ALT, "")).is_none());
         }
-        assert_eq!(fuzzy_filter("chat", "").len(), chat.len());
-        assert_eq!(fuzzy_filter("sessions", "").len(), sessions.len());
-        assert_eq!(fuzzy_filter("connect", "").len(), connect.len());
-        assert_eq!(fuzzy_filter("logs", "").len(), logs.len());
-        assert_eq!(fuzzy_filter("cron", "").len(), cron.len());
-        assert_eq!(fuzzy_filter("kanban", "").len(), kanban.len());
-        assert_eq!(fuzzy_filter("settings", "").len(), settings.len());
-        assert_eq!(fuzzy_filter("analytics", "").len(), analytics.len());
+        assert_eq!(fuzzy_filter("chat", false, "").len(), chat.len());
+        assert_eq!(fuzzy_filter("sessions", false, "").len(), sessions.len());
+        assert_eq!(fuzzy_filter("connect", false, "").len(), connect.len());
+        assert_eq!(fuzzy_filter("logs", false, "").len(), logs.len());
+        assert_eq!(fuzzy_filter("cron", false, "").len(), cron.len());
+        assert_eq!(fuzzy_filter("kanban", false, "").len(), kanban.len());
+        assert_eq!(fuzzy_filter("settings", false, "").len(), settings.len());
+        assert_eq!(fuzzy_filter("analytics", false, "").len(), analytics.len());
     }
 
     #[test]
     fn fuzzy_query_results() {
         let ids = |q: &str| -> Vec<&'static str> {
-            fuzzy_filter("chat", q).iter().map(|a| a.id).collect()
+            fuzzy_filter("chat", false, q)
+                .iter()
+                .map(|a| a.id)
+                .collect()
         };
         assert_eq!(ids("conn"), vec!["nav.connect"]);
         assert_eq!(

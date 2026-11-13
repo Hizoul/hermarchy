@@ -168,6 +168,8 @@ Desktop notifications have no key; toggle them from the palette.
 | `kanban.last` | Select last card in column | `End` |
 | `kanban.open` | Open selected card | `Enter` |
 | `kanban.close` | Close task detail | `Esc` |
+| `kanban.confirm` | Confirm the open task action | `Enter` |
+| `kanban.confirm_cancel` | Cancel the open task action | `Esc / Backspace` |
 | `kanban.refresh` | Refresh board | `R / F5` |
 | `kanban.tab_prev` | Previous board tab | `[` |
 | `kanban.tab_next` | Next board tab | `]` |
