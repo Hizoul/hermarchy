@@ -5255,6 +5255,7 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 - Screenshot hook: `--screenshot kanban out.png --open-task <id>` opens that
   task's drill-in before the capture (Screenshot.qml; the Rust parser ignores
   the extra argv).
+- Confirm prompt keys (registry scope `ConfirmDialog`): while the drill-in's confirm (Block or Archive) is open, Enter runs the gated action, Esc and Backspace cancel it. The detail reports the flag with `shell.setConfirmOpen`; the scope needs the kanban screen and no palette/switcher. Screenshot hook: `--screenshot kanban out.png --open-task <id> --confirm Archive` raises the prompt before the capture (`--overlay palette` adds the `?` list).
 
 ## Chat transcript view (card Q5)
 

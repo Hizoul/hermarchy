@@ -43,6 +43,11 @@ Item {
     // The summary dialog is a Complete-only gate.
     property bool summaryOpen: false
 
+    // The shell's ConfirmDialog scope (Enter / Esc / Backspace) is live only
+    // while this page reports an open confirm.
+    onConfirmActionChanged: shell.setConfirmOpen(root.confirmAction.length > 0)
+    Component.onDestruction: shell.setConfirmOpen(false)
+
     // Mobile confirmRes copy (KanbanScreen.kt labelRes/confirmRes port).
     function confirmMessage(actionLabel) {
         if (actionLabel === "Block")
@@ -91,8 +96,19 @@ Item {
         case "kanban.block": root.pressAction("Block"); break
         case "kanban.complete": root.pressAction("Complete"); break
         case "kanban.archive": root.pressAction("Archive"); break
+        case "kanban.confirm": root.confirmRun(); break
+        case "kanban.confirm_cancel": root.confirmAction = ""; break
         default: break
         }
+    }
+
+    // Enter (registry kanban.confirm): run the gated action, same as the
+    // confirm button. Only meaningful while the confirm is open.
+    function confirmRun() {
+        if (root.confirmAction.length === 0)
+            return
+        kanban.applyAction(root.confirmAction, "")
+        root.confirmAction = ""
     }
 
     // Esc: an open confirm or summary scrim closes first (returns true);
@@ -650,6 +666,18 @@ Item {
         anchors.fill: parent
         visible: root.confirmAction.length > 0
         color: Theme.colorScrim
+        // The scrim takes the keyboard while open, so a focused comment box
+        // never sees Backspace/Enter; the keys go to the registry instead.
+        onVisibleChanged: {
+            if (visible)
+                forceActiveFocus()
+            else
+                root.forceActiveFocus()
+        }
+        Keys.onPressed: (event) => {
+            if (shell.handleKey(event.key, event.modifiers, event.text))
+                event.accepted = true
+        }
 
         Rectangle {
             id: confirmPanel
@@ -690,16 +718,15 @@ Item {
                     HButton {
                         id: confirmCancel
                         text: qsTr("Cancel")
-                        activeFocusOnTab: true
+                        // Mouse only: keyboard focus stays on the scrim so
+                        // Enter confirms and Esc/Backspace cancel.
+                        focusPolicy: Qt.NoFocus
                         onClicked: root.confirmAction = ""
                     }
                     HButton {
                         text: root.confirmAction
-                        activeFocusOnTab: true
-                        onClicked: {
-                            kanban.applyAction(root.confirmAction, "")
-                            root.confirmAction = ""
-                        }
+                        focusPolicy: Qt.NoFocus
+                        onClicked: root.confirmRun()
                     }
                 }
             }

@@ -56,6 +56,7 @@ ApplicationWindow {
 
     property var report: []
     property int failures: 0
+    property bool reopenedForEnter: false
 
     function check(cond, name, detail) {
         const ok = !!cond
@@ -478,6 +479,39 @@ ApplicationWindow {
             page.pressAction("Archive")
             check(page.confirmAction === "Archive",
                   "Archive demands the confirm dialog", page.confirmAction)
+            // ── confirm keys (registry ConfirmDialog scope). The scope is
+            // the kanban screen, so the shell moves there first (the smoke's
+            // shell is otherwise parked on chat). Esc cancels: the popup
+            // closes, nothing reaches the wire, the page stays. ──
+            check(shell.navTo(5), "the shell is on the kanban screen for the confirm keys")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && page.confirmAction === ""
+                  && pageLoader.item.drillDepth === 2
+                  && kanban.detailActionWire.length === 0,
+                  "Esc cancels the confirm (popup closes, no wire)",
+                  page.confirmAction + "/" + kanban.detailActionWire)
+            // Backspace cancels the same way and is consumed (never reaches
+            // another handler).
+            page.pressAction("Archive")
+            check(shell.handleKey(Qt.Key_Backspace, 0, "") === true
+                  && page.confirmAction === ""
+                  && kanban.detailActionWire.length === 0,
+                  "Backspace cancels the confirm and is consumed",
+                  page.confirmAction + "/" + kanban.detailActionWire)
+            // The ? palette lists the confirm keys while the confirm is open.
+            page.pressAction("Archive")
+            check(shell.handleKey(Qt.Key_Question, 0, "?") === true
+                  && shell.paletteOpen
+                  && shell.paletteIds.indexOf("kanban.confirm") >= 0
+                  && shell.paletteIds.indexOf("kanban.confirm_cancel") >= 0,
+                  "? lists the confirm keys while the confirm is open",
+                  shell.paletteIds.join(","))
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && !shell.paletteOpen && page.confirmAction === "Archive",
+                  "Esc closes the palette first; the confirm stays open")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && page.confirmAction === "",
+                  "Esc then cancels the confirm")
             page.confirmAction = ""
             // An illegal local move from a stale binding: engine-refused,
             // nothing on the wire, everything left as-is.
@@ -743,6 +777,41 @@ ApplicationWindow {
             if (kanban.selectedBoardId !== root.probeBoard)
                 return
             check(true, "[ moves back to the previous board tab")
+            root.step = 51
+            return
+        }
+        case 51: {
+            // ── Enter confirms: the gated action runs through the same
+            // applyAction seam as the button, and the popup closes. Last
+            // step on purpose: it archives the open card. The earlier steps
+            // popped the detail, so reopen the blocked card first. ──
+            if (pageLoader.item.drillDepth !== 2) {
+                if (!root.reopenedForEnter) {
+                    root.reopenedForEnter = true
+                    pageLoader.item.openTaskDetail("t_k5")
+                }
+                return
+            }
+            const page = pageLoader.item.detailPage
+            if (page === null || kanban.detailBusy || kanban.detailTitle.length === 0)
+                return
+            page.pressAction("Archive")
+            check(page.confirmAction === "Archive",
+                  "Archive opens the confirm again for the Enter check")
+            check(shell.handleKey(Qt.Key_Return, 0, "\r") === true
+                  && page.confirmAction === "",
+                  "Enter consumed and the popup closes",
+                  page.confirmAction)
+            root.step = 52
+            return
+        }
+        case 52: {
+            // The archive rides the wire (async: poll for it).
+            if (kanban.detailActionWire.length === 0)
+                return
+            check(kanban.detailActionWire === '{\"status\":\"archived\"}',
+                  "Enter confirms: the archive PATCH rides the wire",
+                  kanban.detailActionWire)
             root.finish()
             return
         }

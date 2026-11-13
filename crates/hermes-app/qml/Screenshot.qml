@@ -160,6 +160,10 @@ Window {
     readonly property string openTask: argAfter("--open-task", 1)
     // Q6: `--overlay palette|switcher` opens that popup before the capture.
     readonly property string overlay: argAfter("--overlay", 1)
+    // Kanban confirm: `--confirm <Action>` (with --open-task) opens that
+    // action's confirm prompt on the drill-in before the capture.
+    readonly property string confirmWanted: argAfter("--confirm", 1)
+    property bool confirmStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
@@ -520,6 +524,14 @@ Window {
                     root.taskOpened = true
                     pageLoader.item.openTaskDetail(root.openTask)
                 }
+                root.readySince = -1
+                return
+            }
+            // Kanban confirm (`--confirm Archive`): raise the prompt once the
+            // drill-in is up, then capture it.
+            if (root.confirmWanted.length > 0 && !root.confirmStaged) {
+                root.confirmStaged = true
+                pageLoader.item.detailPage.pressAction(root.confirmWanted)
                 root.readySince = -1
                 return
             }
