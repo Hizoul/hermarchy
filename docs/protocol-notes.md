@@ -6044,3 +6044,4 @@ modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
   clarify no longer shows "choose".
 - Unit tests: `choice_hint_names_exactly_the_keys_that_answer` and
   `prompt_hint_follows_the_real_option_count` (chat_prompts.rs).
+- Shell tool rows (t_3db6ec4f, `crates/hermes-app/src/chat_terminal.rs`): the command block is read from `args.command` (else `context`) on `tool.start`, and the output from the `tool.complete` payload: `result` as an object (or a JSON string holding one) with `stdout` / `output` / `result_text`, `stderr`, `exit_code` / `exit`; a plain string `result` is stdout; optional `exit_codes` gives per-command codes. ASSUMED, not traced: the mobile tree has no shell-output shape (grep of ../mobile found none), so this follows the chatsmoke fixture and the terminal tool's own `{output, exit_code}` result. Confirm against a live gateway before relying on stdout/stderr separation (a combined `output` shows as stdout).

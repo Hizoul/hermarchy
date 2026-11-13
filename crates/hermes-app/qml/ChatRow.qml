@@ -28,6 +28,10 @@ Item {
     readonly property string reasoning: chat.rowReasonings[index]
     // Tool rows: the command, or the live tail while the call runs.
     readonly property string detail: chat.rowDetails[index]
+    // Shell tool rows (card t_3db6ec4f): the command block Rust built, as
+    // {cmds:[{m,t,x}], out:[{e,t}], exit, more, live}; null for other rows.
+    readonly property var terminal: (chat.rowTerminals[index] || "") !== ""
+        ? JSON.parse(chat.rowTerminals[index]) : null
     // mobile #459: host image of a tool result ("" = none; tool rows only).
     readonly property string imagePath: chat.rowImagePaths[index] || ""
     readonly property var codeBlocks: JSON.parse(chat.rowCodeBlocks[index] || "[]")
@@ -349,7 +353,9 @@ Item {
         Item {
             id: toolRoot
             property alias edit: detailEdit
-            property bool open: false
+            // `toolsOpen` (ChatTranscript) starts every row expanded: the
+            // `--tool-open` capture flag; a click still toggles the row.
+            property bool open: row.transcript.toolsOpen
             width: row.width
             height: toolBlock.height + 2 * Theme.spaceXs
 
@@ -359,7 +365,7 @@ Item {
                 id: toolBlock
                 y: Theme.spaceXs
                 width: parent.width
-                height: toolHead.height + toolDetail.height + toolImage.height + detailEdit.height + Theme.spaceXs
+                height: toolHead.height + toolDetail.height + termBlock.height + toolImage.height + detailEdit.height + Theme.spaceXs
                 color: Theme.colorSurface
                 border.width: Theme.borderWidth
                 border.color: Theme.colorBorder
@@ -436,7 +442,7 @@ Item {
                     y: toolHead.height
                     width: parent.width - 2 * Theme.spaceMd
                     height: visible ? implicitHeight : 0
-                    visible: row.detail.length > 0
+                    visible: row.terminal === null && row.detail.length > 0
                     text: row.detail
                     elide: Text.ElideRight
                     textFormat: Text.PlainText
@@ -444,13 +450,137 @@ Item {
                     font.family: Theme.fontMonoFamily
                     font.pixelSize: Theme.fontSmall
                 }
+                // Shell tool rows (card t_3db6ec4f): one line per command with a
+                // monospace pipeline-marker column (`<` reads the previous
+                // stdout, `>` feeds the next, `<>` both), the live tail while
+                // the call runs, then the FULL output: stdout in the text
+                // colour, stderr in the warning token, in a box that scrolls
+                // past its cap. Rust decides every line; this only lays out.
+                Column {
+                    id: termBlock
+                    x: Theme.spaceMd
+                    y: toolDetail.y + toolDetail.height
+                    width: parent.width - 2 * Theme.spaceMd
+                    visible: row.terminal !== null
+                    spacing: Theme.spaceXs
+
+                    TextMetrics {
+                        id: markerMetrics
+                        font.family: Theme.fontMonoFamily
+                        font.pixelSize: Theme.fontSmall
+                        text: "<> "
+                    }
+                    Column {
+                        id: termCmds
+                        width: parent.width
+                        Repeater {
+                            model: row.terminal ? row.terminal.cmds : []
+                            delegate: Row {
+                                width: termCmds.width
+                                Text {
+                                    width: markerMetrics.advanceWidth
+                                    text: modelData.m
+                                    color: Theme.colorTextDim
+                                    font.family: Theme.fontMonoFamily
+                                    font.pixelSize: Theme.fontSmall
+                                }
+                                Text {
+                                    id: cmdText
+                                    width: parent.width - markerMetrics.advanceWidth - cmdExit.width
+                                    text: modelData.t
+                                    wrapMode: Text.WrapAnywhere
+                                    textFormat: Text.PlainText
+                                    color: Theme.colorText
+                                    font.family: Theme.fontMonoFamily
+                                    font.pixelSize: Theme.fontSmall
+                                }
+                                Text {
+                                    id: cmdExit
+                                    text: modelData.x === null ? "" : "exit " + modelData.x
+                                    color: modelData.x === 0 ? Theme.colorSuccess : Theme.colorError
+                                    font.family: Theme.fontMonoFamily
+                                    font.pixelSize: Theme.fontSmall
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        id: termLive
+                        width: parent.width
+                        visible: text.length > 0
+                        text: row.terminal && row.terminal.live ? row.terminal.live : ""
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        color: Theme.colorTextDim
+                        font.family: Theme.fontMonoFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    Rectangle {
+                        id: termOutBox
+                        width: parent.width
+                        visible: row.terminal !== null && row.terminal.out.length > 0
+                        property real termOutCap: Theme.fontSmall * 14
+                        height: visible ? Math.min(termOutCol.height + 2 * Theme.spaceXs, termOutCap) : 0
+                        color: Theme.colorBackground
+                        border.width: Theme.borderWidth
+                        border.color: Theme.colorBorder
+
+                        Flickable {
+                            id: termOutFlick
+                            anchors.fill: parent
+                            anchors.margins: Theme.spaceXs
+                            clip: true
+                            contentWidth: width
+                            contentHeight: termOutCol.height
+                            boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: HScrollBar {
+                                implicitWidth: Theme.spaceSm
+                                height: termOutFlick.height
+                                x: termOutFlick.width - width
+                            }
+                            Column {
+                                id: termOutCol
+                                width: termOutFlick.width
+                                Repeater {
+                                    model: row.terminal ? row.terminal.out : []
+                                    delegate: Text {
+                                        width: termOutCol.width
+                                        text: modelData.t
+                                        wrapMode: Text.WrapAnywhere
+                                        textFormat: Text.PlainText
+                                        color: modelData.e ? Theme.colorWarning : Theme.colorText
+                                        font.family: Theme.fontMonoFamily
+                                        font.pixelSize: Theme.fontSmall
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text {
+                        id: termFoot
+                        width: parent.width
+                        visible: text.length > 0
+                        text: {
+                            var t = row.terminal;
+                            if (!t) return "";
+                            var parts = [];
+                            if (t.exit !== null && t.cmds.length > 1) parts.push("exit " + t.exit);
+                            if (t.more > 0) parts.push("… " + t.more + " more lines (expand for the raw output)");
+                            return parts.join("  ·  ");
+                        }
+                        textFormat: Text.PlainText
+                        color: Theme.colorTextDim
+                        font.family: Theme.fontMonoFamily
+                        font.pixelSize: Theme.fontSmall
+                    }
+                }
                 // Host image a tool result produced or looked at (mobile #459).
                 // file:// URL built per path segment so spaces and '#' survive.
                 Image {
                     id: toolImage
                     visible: row.imagePath.length > 0 && status !== Image.Error
                     x: Theme.spaceMd
-                    y: toolDetail.y + toolDetail.height
+                    y: termBlock.y + termBlock.height
                     width: parent.width - 2 * Theme.spaceMd
                     height: status === Image.Ready && sourceSize.width > 0
                         ? Math.min(width * sourceSize.height / sourceSize.width, width * toolImage.maxAspect)

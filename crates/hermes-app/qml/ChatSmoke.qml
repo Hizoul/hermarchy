@@ -939,13 +939,42 @@ ApplicationWindow {
                       root.leaks + " leaking frames")
                 check(chat.rowTexts[0].indexOf("C question") === 0,
                       "stale switch: the newest switch (C) wins", chat.rowTexts.join(" | "))
-                root.finish()
+                // Card t_3db6ec4f: the terminal pipeline fixture turn.
+                chat.send("run the pipeline turn")
+                root.step = 170
                 return
             }
             if (Date.now() - root.switchStart > 5000) {
                 check(false, "stale switch: C never loaded", "storedId=" + chat.storedId)
                 root.finish()
             }
+            return
+        }
+        case 170: {
+            // Terminal pipeline turn (card t_3db6ec4f): the shell call renders
+            // as a command block with pipeline markers and the full output.
+            const pipe = root.findRow(function(kind, text, status) {
+                return kind === "tool" && text === "terminal · completed"
+            })
+            if (pipe === -1 || chat.turning)
+                return
+            const t = JSON.parse(chat.rowTerminals[pipe] || "null")
+            check(t !== null, "terminal row carries a command block")
+            if (t === null) {
+                root.finish()
+                return
+            }
+            check(JSON.stringify(t.cmds.map(function(c) { return c.m })) === '["",">","<>","<"]',
+                  "pipeline: markers are \"\", >, <>, <", JSON.stringify(t.cmds.map(function(c) { return c.m })))
+            check(t.cmds.length === 4 && t.cmds[0].t === "cd x" && t.cmds[1].t === "make 2>&1"
+                  && t.cmds[2].t === "tee log" && t.cmds[3].t === "grep ERR",
+                  "pipeline: one command per line, split at && and |", JSON.stringify(t.cmds))
+            check(t.out.length === 33 && t.out[31].t === "ERR link failed" && t.out[31].e === false,
+                  "output: all 32 stdout lines shown", t.out.length + " lines")
+            check(t.out[32].e === true && t.out[32].t.indexOf("make: warning") === 0,
+                  "output: stderr line is flagged as stderr", JSON.stringify(t.out[32]))
+            check(t.exit === 0 && t.more === 0, "exit code and no truncation", t.exit + "/" + t.more)
+            root.finish()
             return
         }
         default:

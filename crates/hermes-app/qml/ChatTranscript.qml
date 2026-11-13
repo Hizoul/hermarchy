@@ -24,6 +24,9 @@ Item {
     // end sets it again. unstuckRows: transcript length when it cleared, so
     // the jump button can count the messages that arrived since.
     property bool stick: true
+    // Card t_3db6ec4f: rows open expanded (raw payload visible). Set only by
+    // the `--tool-open` capture flag; a click still toggles a row.
+    property bool toolsOpen: Qt.application.arguments.indexOf("--tool-open") >= 0
     property int unstuckRows: 0
     property bool autoFollow: false
     property real lastY: 0
