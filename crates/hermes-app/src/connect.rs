@@ -35,6 +35,22 @@ pub const AUTH_STALE_MESSAGE: &str = "Authentication token has expired. Please l
 /// Mobile `auth_login_error_unreachable`.
 const UNREACHABLE_MESSAGE: &str = "Dashboard unreachable — check IP and port";
 
+/// Install the process-wide session-rotation hook (once, at startup): when
+/// the dashboard rotates a gated profile's `hermes_session_at` cookie, the new
+/// value is written back to the saved profile so the next launch replays it.
+pub fn install_session_rotation_hook() {
+    hermes_proto::rest::set_session_rotation_hook(persist_rotated_cookie);
+}
+
+fn persist_rotated_cookie(base_url: &str, cookie: &str) {
+    let result = ProfileStore::open_default()
+        .and_then(|store| store.update_session_cookie(base_url, cookie));
+    // Never print the cookie value; the error text carries no secrets.
+    if let Err(err) = result {
+        eprintln!("rotated session cookie not saved: {err}");
+    }
+}
+
 /// GUI-facing view of one saved connection profile (mobile
 /// "Enter as %1" list entries).
 #[derive(Debug, Clone)]

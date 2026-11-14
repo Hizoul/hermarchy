@@ -75,6 +75,10 @@ fn main() {
                 // Card E2.5 kanban task detail (the drill-in page):
                 "qml/KanbanTaskDetail.qml",
                 "qml/KanbanWheelScroll.qml",
+                // t_d9c20e3c: read-only live view of a kanban worker session
+                "qml/WorkerWatch.qml",
+                // t_4379e8a5: the maximized live worker log over the kanban page
+                "qml/KanbanLogView.qml",
                 // Card E4.3 analytics screen + smoke driver:
                 "qml/AnalyticsScreen.qml",
                 "qml/AnalyticsSmoke.qml",
@@ -117,6 +121,7 @@ fn main() {
         "src/analytics_bridge.rs",
         "src/cron_bridge.rs",
         "src/kanban_bridge.rs",
+        "src/worker_bridge.rs",
         "src/settings_bridge.rs",
         "src/config_bridge.rs",
         "src/model_bridge.rs",

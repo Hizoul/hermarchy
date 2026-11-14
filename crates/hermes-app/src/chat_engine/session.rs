@@ -274,11 +274,20 @@ impl EngineTask {
     /// Session switch / restore: fresh binding + transcript reload + the
     /// canonical merge (the resume result carries the projected history when
     /// `omit_messages` is unset). Returns success.
-    pub(super) async fn resume_flow(&mut self, stored_id: String) -> bool {
-        if self.profile.is_none() {
-            self.fail_error("Connect to a dashboard first (Connect screen).");
-            return false;
-        }
+    ///
+    /// `generation` is the switch generation this flow serves. The transcript is
+    /// cleared and a loading snapshot is flushed BEFORE the network call, so
+    /// the previous chat's rows never reach the screen for the new one. A
+    /// flow whose generation is superseded while it waits drops its result.
+    pub(super) async fn resume_flow(&mut self, stored_id: String, generation: u64) -> bool {
+        self.rows_gen = generation;
+        self.loading = true;
+        let ok = self.resume_flow_inner(stored_id, generation).await;
+        self.loading = false;
+        ok
+    }
+
+    async fn resume_flow_inner(&mut self, stored_id: String, generation: u64) -> bool {
         let was_turning = self.state.streaming.is_some();
         if was_turning {
             // A switch cancels any open turn state (mobile resets streaming
@@ -295,6 +304,15 @@ impl EngineTask {
             .map(|s| s.title.clone())
             .unwrap_or_default();
         self.mark_dirty();
+        // The loading frame: old rows are gone, the new history is pending.
+        self.flush();
+        if self.fixture {
+            return self.fixture_resume(&stored_id, generation).await;
+        }
+        if self.profile.is_none() {
+            self.fail_error("Connect to a dashboard first (Connect screen).");
+            return false;
+        }
         let raw = self
             .ws()
             .expect("profile checked")
@@ -322,6 +340,11 @@ impl EngineTask {
         let runtime = decoded.session_id.unwrap_or_default();
         if runtime.is_empty() {
             self.fail_error("session.resume returned no runtime id.");
+            return false;
+        }
+        if generation != self.current_gen() {
+            // Superseded by a newer switch while the call was in flight: the
+            // newer flow owns the engine state now, so this answer is dropped.
             return false;
         }
         self.state.bind_runtime(&runtime, false);
@@ -412,7 +435,8 @@ impl EngineTask {
     pub(super) async fn restore_last(&mut self) {
         self.reload_registry().await;
         if let Some(latest) = self.sessions.first().cloned() {
-            let _ = self.resume_flow(latest.session_id).await;
+            let generation = self.current_gen();
+            let _ = self.resume_flow(latest.session_id, generation).await;
             self.mark_dirty();
         }
     }

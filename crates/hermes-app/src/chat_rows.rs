@@ -6,6 +6,7 @@
 use hermes_store::{Message, Role, ToolStatus};
 use serde_json::Value;
 
+use crate::chat_terminal::{self, TerminalView};
 use crate::media::{self, MediaRef};
 
 // ── Transcript row view (bridge-mirroring types) ────────────────────────────
@@ -69,6 +70,9 @@ pub struct RowView {
     /// agent row (images inline, other files as chips). Empty for every other
     /// row. Derived from the stored text, so live and replayed rows agree.
     pub media: Vec<MediaRef>,
+    /// Shell tool rows: the command block (commands with pipeline markers,
+    /// full output, exit). `None` for every other row.
+    pub terminal: Option<TerminalView>,
 }
 
 /// Agent-row view fields for a finished assistant text: markdown HTML plus
@@ -204,6 +208,12 @@ impl RowView {
         } else {
             String::new()
         };
+        // Shell tool rows: the command block, from the stored payload (the
+        // complete payload carries the command merged in, see `with_command`).
+        let terminal = (kind == KIND_TOOL)
+            .then(|| serde_json::from_str::<Value>(&message.content).ok())
+            .flatten()
+            .and_then(|v| chat_terminal::result_view(message.tool_name.as_deref(), &v));
         // Image a tool result points at (mobile #459), from the stored payload.
         let image_path = if kind == KIND_TOOL {
             serde_json::from_str::<Value>(&message.content)
@@ -230,6 +240,7 @@ impl RowView {
             },
             detail,
             preview: String::new(),
+            terminal,
             media,
         }
     }

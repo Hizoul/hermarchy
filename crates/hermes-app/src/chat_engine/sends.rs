@@ -38,7 +38,11 @@ impl EngineTask {
             if !steer {
                 // "hold the turn" (chat screenshot --thinking): the canned tool
                 // never completes, so the indicator's running state stays on screen.
-                self.spawn_fixture_turn(text.contains(FIXTURE_HOLD_MARKER));
+                if text.contains(FIXTURE_PIPELINE_MARKER) {
+                    self.spawn_fixture_sequence(fixture_pipeline_sequence());
+                } else {
+                    self.spawn_fixture_turn(text.contains(FIXTURE_HOLD_MARKER));
+                }
             }
             return;
         }
@@ -83,7 +87,7 @@ impl EngineTask {
             // The runtime binding was reclaimed (gateway restart): re-resume
             // the stored session first for a fresh runtime id.
             let stored = self.state.stored_id.clone();
-            if !self.resume_flow(stored).await {
+            if !self.resume_flow(stored, self.current_gen()).await {
                 self.remove_live_row(&row_id).await;
                 return;
             }

@@ -21,13 +21,12 @@ impl EngineTask {
         if let Some(server_id) = prompt.server_request_id.as_deref() {
             let body =
                 serde_json::to_value(ApprovalAnswer::choice(&choice)).unwrap_or_else(|_| json!({}));
-            if self.respond_server_request(server_id, body) {
-                self.state.remove_prompt(&prompt_id);
-                self.prompt_notice(approval_record(&choice, approval));
-                self.mark_dirty();
-            } else {
-                self.prompt_notice(
-                    "Could not send the approval answer. It stays open; check the connection and try again.",
+            if self.clarify_inflight.insert(prompt_id.clone()) {
+                self.spawn_server_reply(
+                    prompt_id,
+                    server_id.to_owned(),
+                    body,
+                    approval_record(&choice, approval),
                 );
             }
             return;
@@ -65,14 +64,14 @@ impl EngineTask {
             return;
         }
         if let Some(server_id) = prompt.server_request_id.as_deref() {
-            let body = ClarifyAnswer::Single(answer.clone()).to_result();
-            if self.respond_server_request(server_id, body) {
-                self.close_and_remove_prompt(&prompt_id);
-                self.prompt_notice(clarify_record(&question, &answer));
-                self.mark_dirty();
-            } else {
-                self.prompt_notice(
-                    "Could not send the answer. It stays open; check the connection and try again.",
+            // The Answered row waits for the socket ack (`PromptSettled`).
+            if self.clarify_inflight.insert(prompt_id.clone()) {
+                let body = ClarifyAnswer::Single(answer.clone()).to_result();
+                self.spawn_server_reply(
+                    prompt_id,
+                    server_id.to_owned(),
+                    body,
+                    clarify_record(&question, &answer),
                 );
             }
             return;
@@ -157,18 +156,11 @@ impl EngineTask {
                 );
             }
             Some(server_id) => {
-                let body = ClarifyAnswer::Batch(answers).to_result();
-                if self.respond_server_request(server_id, body) {
-                    self.close_and_remove_prompt(&prompt_id);
-                    for record in records {
-                        self.prompt_notice(record);
-                    }
-                    self.mark_dirty();
-                } else {
-                    self.prompt_notice(
-                        "Could not send the answers. They stay open; check the connection and try again.",
-                    );
+                if !self.clarify_inflight.insert(prompt_id.clone()) {
+                    return;
                 }
+                let body = ClarifyAnswer::Batch(answers).to_result();
+                self.spawn_server_reply(prompt_id, server_id.to_owned(), body, records.join("\n"));
             }
             None => {
                 // Legacy batch: one clarify.respond per open question, as
@@ -203,13 +195,12 @@ impl EngineTask {
         const DISMISSED: &str = "Clarify dismissed — no answer sent.";
         match prompt.server_request_id.as_deref() {
             Some(server_id) => {
-                if self.respond_server_request(server_id, ClarifyAnswer::Dismiss.to_result()) {
-                    self.close_and_remove_prompt(&prompt_id);
-                    self.prompt_notice(DISMISSED);
-                    self.mark_dirty();
-                } else {
-                    self.prompt_notice(
-                        "Could not send the dismissal. It stays open; check the connection and try again.",
+                if self.clarify_inflight.insert(prompt_id.clone()) {
+                    self.spawn_server_reply(
+                        prompt_id,
+                        server_id.to_owned(),
+                        ClarifyAnswer::Dismiss.to_result(),
+                        DISMISSED.to_owned(),
                     );
                 }
             }
@@ -229,7 +220,9 @@ impl EngineTask {
         }
     }
 
-    /// Settle a legacy reply. Success removes the card and, after an
+    /// Settle a reply. Success removes the card and records its row, but only
+    /// when the card is still open: a request the gateway expired or cancelled
+    /// while the reply was in flight never shows as answered. After a legacy
     /// approval, re-reads the queue for the next parked one (mobile
     /// `respondToApproval` → `replayPendingApproval`). Failure keeps the card.
     pub(super) async fn on_prompt_settled(
@@ -242,17 +235,19 @@ impl EngineTask {
         self.clarify_inflight.remove(&prompt_id);
         match error {
             None => {
-                let was_approval = matches!(
-                    self.state.prompt(&prompt_id).map(|p| &p.kind),
-                    Some(PromptKind::Approval(_))
-                );
+                let Some(prompt) = self.state.prompt(&prompt_id).cloned() else {
+                    self.mark_dirty();
+                    return;
+                };
+                let was_approval = matches!(prompt.kind, PromptKind::Approval(_));
+                let server_side = prompt.server_request_id.is_some();
                 self.close_and_remove_prompt(&prompt_id);
                 if !record.is_empty() {
                     self.prompt_notice(record);
                 }
                 self.mark_dirty();
                 let runtime = self.state.runtime_id.clone();
-                if was_approval && !runtime.is_empty() {
+                if was_approval && !server_side && !runtime.is_empty() {
                     self.replay_pending_prompts(&runtime, &Value::Null).await;
                 }
             }

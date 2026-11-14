@@ -160,16 +160,64 @@ Window {
     readonly property string openTask: argAfter("--open-task", 1)
     // Q6: `--overlay palette|switcher` opens that popup before the capture.
     readonly property string overlay: argAfter("--overlay", 1)
+    // Kanban confirm: `--confirm <Action>` (with --open-task) opens that
+    // action's confirm prompt on the drill-in before the capture.
+    readonly property string confirmWanted: argAfter("--confirm", 1)
+    property bool confirmStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
     // while the fixture's tool still runs.
     readonly property bool thinkingWanted: Qt.application.arguments.indexOf("--thinking") >= 0
+    // Card t_3db6ec4f: `--pipeline` (chat only) captures the terminal
+    // pipeline fixture turn (`cd x && make 2>&1 | tee log | grep ERR`).
+    readonly property bool pipelineWanted: Qt.application.arguments.indexOf("--pipeline") >= 0
     // Card Q11: `--slash <text>` stages a composer prefix (e.g. "/") and
     // waits for the slash popup to open on it (chat only).
     readonly property string slashWanted: argAfter("--slash", 1)
     property bool slashStaged: false
+    // Card t_394fe281: `--draft-lines <n>` (chat only) stages an n-line
+    // draft ("line 1" .. "line n") and waits until the composer overflows
+    // its capped height, so the capture shows the scrolled field.
+    readonly property int draftLines: parseInt(argAfter("--draft-lines", 1)) || 0
+    property bool draftStaged: false
     property int promptStage: 0
+    // Card t_01bee4c7: `--keys <list>` (chat only) sends keys through the shell
+    // sink once the turn has settled, after the transcript takes focus. Names:
+    // up down home end k j enter space esc ctrl-o w, comma-separated. e.g.
+    // `--keys up,up,enter` focuses the second-newest row and expands it.
+    readonly property string keysWanted: argAfter("--keys", 1)
+    property bool keysSent: false
+
+    function keyFor(name) {
+        switch (name) {
+        case "up": return { key: Qt.Key_Up, mods: 0, text: "" }
+        case "down": return { key: Qt.Key_Down, mods: 0, text: "" }
+        case "k": return { key: Qt.Key_K, mods: 0, text: "k" }
+        case "j": return { key: Qt.Key_J, mods: 0, text: "j" }
+        case "home": return { key: Qt.Key_Home, mods: 0, text: "" }
+        case "end": return { key: Qt.Key_End, mods: 0, text: "" }
+        case "enter": return { key: Qt.Key_Return, mods: 0, text: "\r" }
+        case "space": return { key: Qt.Key_Space, mods: 0, text: " " }
+        case "esc": return { key: Qt.Key_Escape, mods: 0, text: "" }
+        case "ctrl-o": return { key: Qt.Key_O, mods: Qt.ControlModifier, text: "\u000f" }
+        case "w": return { key: Qt.Key_W, mods: 0, text: "w" }
+        // t_4379e8a5: O maximizes the open detail's live worker log.
+        case "o": return { key: Qt.Key_O, mods: 0, text: "o" }
+        default: return null
+        }
+    }
+
+    function sendKeys() {
+        const names = keysWanted.split(",")
+        for (let i = 0; i < names.length; ++i) {
+            const k = keyFor(names[i].trim())
+            if (k === null)
+                fail("unknown --keys name \"" + names[i] + "\"")
+            shell.handleKey(k.key, k.mods, k.text)
+        }
+        keysSent = true
+    }
 
     // Q10 capture stages: 0 = not sent, 1 = all three fixture prompts pending
     // (answer the other two), 2 = the wanted prompt alone. Returns true when
@@ -225,6 +273,20 @@ Window {
         return pageLoader.item.slashPopupOpen
     }
 
+    function pumpDraft() {
+        if (pageLoader.item === null)
+            return false
+        if (!draftStaged) {
+            draftStaged = true
+            var lines = []
+            for (var i = 1; i <= draftLines; ++i)
+                lines.push("line " + i)
+            pageLoader.item.stageComposer(lines.join("\n"))
+        }
+        lastState = "draft overflowing=" + pageLoader.item.composerOverflowing
+        return pageLoader.item.composerOverflowing
+    }
+
     property bool captured: false
     property bool chatSent: false
     property real readySince: -1
@@ -247,6 +309,7 @@ Window {
                 // `--thinking`: the fixture holds its tool open (see
                 // FIXTURE_HOLD_MARKER) so the live indicator is on screen.
                 chat.send(thinkingWanted ? "hold the turn"
+                                         : pipelineWanted ? "run the pipeline turn"
                                          : "check the system state")
                 return false
             }
@@ -265,6 +328,19 @@ Window {
                 return false
             // Card Q11: `--slash /` stages that text in the composer and
             // waits for the slash popup to open on it.
+            if (draftLines > 0 && !pumpDraft())
+                return false
+            // The transcript's keys need the transcript to hold focus, which
+            // needs an active window: ask for both and wait until they land.
+            if (keysWanted.length > 0 && !keysSent) {
+                if (!pageLoader.item.transcriptFocused) {
+                    root.requestActivate()
+                    pageLoader.item.focusTranscript()
+                    lastState = "chat waiting for transcript focus"
+                    return false
+                }
+                sendKeys()
+            }
             return slashWanted.length === 0 || pumpSlash()
         case "sessions":
             lastState = "sessions refreshSeq=" + sessions.refreshSeq
@@ -282,8 +358,34 @@ Window {
             if (root.openTask.length === 0)
                 return true
             lastState = "kanban detail " + kanban.detailTitle + " busy=" + kanban.detailBusy
-            return pageLoader.item !== null && pageLoader.item.drillDepth === 2
-                   && kanban.detailTitle.length > 0 && !kanban.detailBusy
+            if (!(pageLoader.item !== null && pageLoader.item.drillDepth === 2
+                  && kanban.detailTitle.length > 0 && !kanban.detailBusy))
+                return false
+            // t_4379e8a5: `--keys o` maximizes the live log; the capture waits
+            // for the first poll and the pinned newest line.
+            if (root.keysWanted.split(",").indexOf("o") >= 0) {
+                if (!root.keysSent) {
+                    root.sendKeys()
+                    return false
+                }
+                lastState = "live log maximized=" + kanban.logMaximized + " rev=" + kanban.logRev
+                // The first poll's line is on screen (the window may fit the
+                // whole fixture log, so no scroll gate here).
+                return kanban.logMaximized && kanban.logRev >= 1
+                       && kanban.logText.indexOf("live tick 1") >= 0
+            }
+            // t_d9c20e3c: `--keys w` opens the worker view once the detail is
+            // up; the capture waits until the fixture worker's tool output lands.
+            if (root.keysWanted.length > 0) {
+                if (!root.keysSent) {
+                    root.sendKeys()
+                    return false
+                }
+                const worker = pageLoader.item.worker
+                lastState = "worker view " + worker.status + " rows=" + worker.rowIds.length
+                return worker.watching && worker.rowTerminals.join("").indexOf("analytics ok") >= 0
+            }
+            return true
         case "settings":
             lastState = "settings categories=" + config.categories.length
             return config.categories.length > 0
@@ -495,6 +597,14 @@ Window {
                     root.taskOpened = true
                     pageLoader.item.openTaskDetail(root.openTask)
                 }
+                root.readySince = -1
+                return
+            }
+            // Kanban confirm (`--confirm Archive`): raise the prompt once the
+            // drill-in is up, then capture it.
+            if (root.confirmWanted.length > 0 && !root.confirmStaged) {
+                root.confirmStaged = true
+                pageLoader.item.detailPage.pressAction(root.confirmWanted)
                 root.readySince = -1
                 return
             }

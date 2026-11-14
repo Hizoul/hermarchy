@@ -297,7 +297,7 @@ pub mod qobject {
         fn set_kanban_alerts(self: Pin<&mut Self>, enabled: bool);
 
         /// Q10: the chat page reports whether an inline prompt waits, so the
-        /// prompt keys (Alt+Y, Alt+1..4, Tab) are live only then.
+        /// prompt keys (Alt+Y, Alt+1..9, Tab) are live only then.
         #[qinvokable]
         #[cxx_name = "setPromptPending"]
         fn set_prompt_pending(self: Pin<&mut Self>, pending: bool);
@@ -307,6 +307,25 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "setSlashOpen"]
         fn set_slash_open(self: Pin<&mut Self>, open: bool);
+
+        /// The kanban task detail reports whether its confirm prompt is open,
+        /// so Enter / Esc / Backspace are live only then (ConfirmDialog scope).
+        #[qinvokable]
+        #[cxx_name = "setConfirmOpen"]
+        fn set_confirm_open(self: Pin<&mut Self>, open: bool);
+
+        /// t_4379e8a5: the kanban page reports whether the maximized live log
+        /// is open, so its Esc (KanbanLog scope) is live only then.
+        #[qinvokable]
+        #[cxx_name = "setLogOpen"]
+        fn set_log_open(self: Pin<&mut Self>, open: bool);
+
+        /// t_01bee4c7: the chat page reports whether the transcript holds
+        /// keyboard focus, so the transcript keys (ChatTranscript scope) are
+        /// live only then. The composer never reports it.
+        #[qinvokable]
+        #[cxx_name = "setTranscriptFocus"]
+        fn set_transcript_focus(self: Pin<&mut Self>, focused: bool);
 
         /// Card t_517f88be: the QML page calls this while a chat command is
         /// being routed (synchronously, inside the `chatCommandRequested`
@@ -336,6 +355,12 @@ pub struct ShellRust {
     prompt_pending: bool,
     /// Q11: the slash-command popup is open (reported by the chat page).
     slash_open: bool,
+    /// The kanban detail's confirm prompt is open (reported by the page).
+    confirm_open: bool,
+    /// t_4379e8a5: the kanban maximized live log is open (KanbanLog scope).
+    log_open: bool,
+    /// t_01bee4c7: the chat transcript holds keyboard focus (reported by the page).
+    transcript_focus: bool,
     /// Card t_517f88be: the page declined the chat command being routed.
     key_declined: bool,
     switcher_query: QString,
@@ -400,6 +425,9 @@ impl Default for ShellRust {
             switcher_open: false,
             prompt_pending: false,
             slash_open: false,
+            confirm_open: false,
+            log_open: false,
+            transcript_focus: false,
             key_declined: false,
             switcher_query: QString::default(),
             switcher_index: 0,
@@ -436,7 +464,7 @@ impl ShellRust {
     fn refresh_palette(&mut self) {
         let screen = self.current_screen.to_string();
         let query = self.palette_query.to_string();
-        let actions = shortcuts::fuzzy_filter(&screen, &query);
+        let actions = shortcuts::fuzzy_filter(&screen, self.confirm_open, &query);
         self.filtered = actions.iter().map(|a| a.id).collect();
         self.palette_ids = qsl(actions.iter().map(|a| a.id));
         self.palette_labels = qsl(actions.iter().map(|a| a.label));
@@ -549,6 +577,9 @@ impl ShellRust {
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
+            confirm_open: self.confirm_open,
+            log_open: self.log_open,
+            transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
         match shortcuts::dispatch(&ctx, event) {
@@ -620,7 +651,12 @@ impl ShellRust {
             | ActionId::KanbanUnblock
             | ActionId::KanbanBlock
             | ActionId::KanbanComplete
-            | ActionId::KanbanArchive => {
+            | ActionId::KanbanArchive
+            | ActionId::KanbanWorkerOpen
+            | ActionId::KanbanLogOpen
+            | ActionId::KanbanLogClose
+            | ActionId::KanbanConfirm
+            | ActionId::KanbanConfirmCancel => {
                 // Registry-resolved: the page runs the named command.
                 shortcuts::kanban_command_name(id)
                     .map(Effect::Kanban)
@@ -658,7 +694,14 @@ impl ShellRust {
             | ActionId::SlashNext
             | ActionId::SlashPrev
             | ActionId::SlashAccept
-            | ActionId::SlashClose => {
+            | ActionId::SlashClose
+            | ActionId::ChatTranscriptUp
+            | ActionId::ChatTranscriptDown
+            | ActionId::ChatTranscriptFirst
+            | ActionId::ChatTranscriptLast
+            | ActionId::ChatTranscriptToggle
+            | ActionId::ChatTranscriptLeave
+            | ActionId::ChatToggleBlocks => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)
@@ -799,6 +842,9 @@ impl ShellRust {
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
+            confirm_open: self.confirm_open,
+            log_open: self.log_open,
+            transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
         let event = KeyEvent { key, mods, text };
@@ -1035,6 +1081,32 @@ impl qobject::Shell {
         self.as_mut().rust_mut().get_mut().slash_open = open;
     }
 
+    /// t_01bee4c7: the transcript reports its keyboard focus (drives the
+    /// ChatTranscript scope).
+    pub fn set_transcript_focus(mut self: Pin<&mut Self>, focused: bool) {
+        self.as_mut().rust_mut().get_mut().transcript_focus = focused;
+    }
+
+    /// The kanban page reports its maximized live log (drives the KanbanLog
+    /// scope); the palette rows are refreshed like the confirm flag's.
+    pub fn set_log_open(mut self: Pin<&mut Self>, open: bool) {
+        let state = self.as_mut().rust_mut().get_mut();
+        state.log_open = open;
+        if state.palette_open {
+            state.refresh_palette();
+        }
+    }
+
+    /// The kanban detail reports its confirm prompt (drives the ConfirmDialog
+    /// scope). The palette rows are refreshed so `?` lists the keys live.
+    pub fn set_confirm_open(mut self: Pin<&mut Self>, open: bool) {
+        let state = self.as_mut().rust_mut().get_mut();
+        state.confirm_open = open;
+        if state.palette_open {
+            state.refresh_palette();
+        }
+    }
+
     /// Card t_517f88be: the page declined the chat command being routed
     /// (only meaningful during the emit inside `handleKey`).
     pub fn decline_key(mut self: Pin<&mut Self>) {
@@ -1228,12 +1300,19 @@ mod tests {
                 "chat.scroll_top",
                 "chat.scroll_bottom",
                 "chat.copy_last_agent",
+                "chat.toggle_blocks",
                 "app.new_chat",
                 "chat.open_switcher",
                 "chat.slash_next",
                 "chat.slash_prev",
                 "chat.slash_accept",
                 "chat.slash_close",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -1282,6 +1361,13 @@ mod tests {
                 "chat.page_down",
                 "chat.scroll_top",
                 "chat.scroll_bottom",
+                "chat.toggle_blocks",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.escape",
             ]
         );
@@ -1315,10 +1401,17 @@ mod tests {
                 "chat.scroll_top",
                 "chat.scroll_bottom",
                 "chat.copy_last_agent",
+                "chat.toggle_blocks",
                 "chat.open_switcher",
                 "chat.slash_prev",
                 "chat.slash_accept",
                 "chat.slash_close",
+                "chat.transcript_up",
+                "chat.transcript_down",
+                "chat.transcript_first",
+                "chat.transcript_last",
+                "chat.transcript_toggle",
+                "chat.transcript_leave",
                 "chat.send",
                 "chat.escape",
                 "chat.interrupt",
@@ -1371,12 +1464,12 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 40 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one)
-        for _ in 0..40 {
+        let mut shell = shell_open(); // 47 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one, t_01bee4c7 seven)
+        for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 39);
-        for _ in 0..40 {
+        assert_eq!(shell.palette_index, 46);
+        for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
         assert_eq!(shell.palette_index, 0);
@@ -1714,7 +1807,7 @@ mod tests {
 
     #[test]
     fn q6_chat_keys_are_listed_for_the_palette_on_chat_only() {
-        let chat_ids: Vec<&str> = shortcuts::listed_actions("chat")
+        let chat_ids: Vec<&str> = shortcuts::listed_actions("chat", false)
             .iter()
             .map(|a| a.id)
             .collect();
@@ -1737,7 +1830,7 @@ mod tests {
         ] {
             assert!(chat_ids.contains(&id), "{id} must be listed on chat");
         }
-        let kanban_ids: Vec<&str> = shortcuts::listed_actions("kanban")
+        let kanban_ids: Vec<&str> = shortcuts::listed_actions("kanban", false)
             .iter()
             .map(|a| a.id)
             .collect();

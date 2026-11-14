@@ -80,6 +80,12 @@
 #
 # Every invocation is a fresh container; cargo registry + target dir live in
 # the hermes-desktop-cache volume so builds stay warm across invocations.
+#
+# Output: gate-style runs (everything except bash/sh and hostnet's shell) print
+# a banner `== [n/N] <command>` before each step and tee the output to the
+# terminal and a log: $HERMES_GATE_LOG, else /tmp/rh-run-<command>.log
+# (overwritten per run). The log always ends with `EXIT=<code>`. Each smoke
+# step is its own container, so a `tail -f` of the log follows the run live.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 net=()
@@ -87,6 +93,8 @@ cache_vol=hermes-desktop-cache
 cache_mount=/cache
 image=localhost/hermes-desktop-dev:latest
 workdir=/work
+steps=()
+dispatch="${1:-bash}"
 case "${1:-bash}" in
   hostnet) net+=("--network" "host"); shift ;;
   release)
@@ -148,24 +156,78 @@ case "${1:-bash}" in
        desktop-file-validate packaging/com.m57.rustyhermes.desktop &&
        xmllint --noout packaging/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg &&
        echo 'packaging-check ok'" ;;
-  smoke)  set -- bash -c "cargo fmt -p hermes-app -- --check &&
-       cargo clippy -p hermes-app --all-targets -- -D warnings &&
-       cargo test -p hermes-app &&
-       scripts/check-color-literals.sh &&
-       cargo run -q -p hermes-app -- --selftest &&
-       cargo run -q -p hermes-app -- --chatsmoke &&
-       cargo run -q -p hermes-app -- --sessionsmoke &&
-       cargo run -q -p hermes-app -- --logssmoke &&
-       cargo run -q -p hermes-app -- --cronsmoke &&
-       cargo run -q -p hermes-app -- --kanbansmoke &&
-       cargo run -q -p hermes-app -- --settingssmoke &&
-       cargo run -q -p hermes-app -- --analyticssmoke" ;;
-  bash|sh) : ;;
+  smoke)
+    # One container per step, so each step gets its own banner and a failure
+    # stops the run (same order and fail-fast as the old single `&&` chain).
+    steps=(
+      "cargo fmt -p hermes-app -- --check"
+      "cargo clippy -p hermes-app --all-targets -- -D warnings"
+      "cargo test -p hermes-app"
+      "scripts/check-color-literals.sh"
+      "cargo run -q -p hermes-app -- --selftest"
+      "cargo run -q -p hermes-app -- --chatsmoke"
+      "cargo run -q -p hermes-app -- --sessionsmoke"
+      "cargo run -q -p hermes-app -- --logssmoke"
+      "cargo run -q -p hermes-app -- --cronsmoke"
+      "cargo run -q -p hermes-app -- --kanbansmoke"
+      "cargo run -q -p hermes-app -- --settingssmoke"
+      "cargo run -q -p hermes-app -- --analyticssmoke"
+    ) ;;
+  bash|sh) logged=0 ;;
 esac
-exec podman run --rm -i \
-  ${net[@]+"${net[@]}"} \
-  --userns=keep-id \
-  -v "$root":/work:z \
-  -v "$cache_vol":"$cache_mount" \
-  -w "$workdir" \
-  "$image" "$@"
+
+# Run one step in a fresh container. PYTHONUNBUFFERED keeps python scripts
+# line-by-line when stdout is a pipe; cargo and bash already flush per line.
+# No `-t`: with a TTY, podman would merge stderr into stdout and add CRs,
+# which would garble the tee'd log.
+podman_step() {
+  podman run --rm -i \
+    ${net[@]+"${net[@]}"} \
+    --userns=keep-id \
+    -e PYTHONUNBUFFERED=1 \
+    -v "$root":/work:z \
+    -v "$cache_vol":"$cache_mount" \
+    -w "$workdir" \
+    "$image" "$@"
+}
+
+# Steps: smoke gives a list of shell strings (run via bash -c); every other
+# command is one step with its argv kept intact.
+if [ "${#steps[@]}" -eq 0 ]; then
+  steps=("$*")
+  argv_mode=1
+else
+  argv_mode=0
+fi
+
+run_steps() {
+  local total=${#steps[@]} n=0 step
+  for step in "${steps[@]}"; do
+    n=$((n + 1))
+    printf '== [%d/%d] %s\n' "$n" "$total" "$step"
+    if [ "$argv_mode" = 1 ]; then
+      podman_step "$@" || return $?
+    else
+      podman_step bash -c "$step" || return $?
+    fi
+  done
+}
+
+if [ "${logged:-1}" = 0 ]; then
+  # Interactive shell: no banner, no log, no tee (keeps the terminal attached).
+  podman_step "$@"
+  exit $?
+fi
+
+# Gate and smoke runs: stream to the terminal and the log at the same time.
+# Log path: $HERMES_GATE_LOG, else /tmp/rh-run-<first word>.log (overwritten
+# per run). The log always ends with EXIT=<code>. The caller's flock is
+# unchanged: this script takes no lock.
+logname="$(printf '%s' "$dispatch" | tr -c 'A-Za-z0-9._-' '_')"
+log="${HERMES_GATE_LOG:-/tmp/rh-run-${logname}.log}"
+set +e
+run_steps "$@" 2>&1 | tee "$log"
+code=${PIPESTATUS[0]}
+set -e
+echo "EXIT=$code" | tee -a "$log"
+exit "$code"

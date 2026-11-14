@@ -4,6 +4,30 @@
 
 use super::*;
 
+/// Debug-only frame capture for clarify/approval answers (`HERMES_CLARIFY_TRACE=1`).
+/// Logs the frame's id and the shape of its result, never the answer text:
+/// the answer's length and the keys only.
+pub(super) fn trace_server_reply(server_id: &str, body: &Value) {
+    if std::env::var_os("HERMES_CLARIFY_TRACE").is_none() {
+        return;
+    }
+    let shape: Vec<String> = match body.as_object() {
+        Some(map) => map
+            .iter()
+            .map(|(key, value)| match value {
+                Value::String(text) => format!("{key}(len={})", text.chars().count()),
+                Value::Object(inner) => format!("{key}(keys={})", inner.len()),
+                other => format!("{key}({})", other.to_string().len()),
+            })
+            .collect(),
+        None => vec!["<non-object>".to_owned()],
+    };
+    eprintln!(
+        "[clarify-trace] server.respond id={server_id} result={{{}}}",
+        shape.join(", ")
+    );
+}
+
 impl EngineTask {
     /// Batch clarify (card Q10b): pick or unpick one choice of one question.
     /// Locked questions and single-question prompts are left alone.
@@ -232,6 +256,54 @@ impl EngineTask {
                 record,
                 error,
             }));
+        });
+    }
+
+    /// Answer a gateway server request and settle the prompt on the ack: the
+    /// `Answered` row is recorded only once the same-id result frame has been
+    /// written to the socket (`PromptSettled { error: None }`). A failed write
+    /// settles with the error, which keeps the prompt open. Fixture mode
+    /// records the frame and settles at once.
+    pub(super) fn spawn_server_reply(
+        &self,
+        prompt_id: String,
+        server_id: String,
+        body: Value,
+        record: String,
+    ) {
+        let inbox = self.inbox_tx.clone();
+        trace_server_reply(&server_id, &body);
+        if self.fixture {
+            record_fixture_call("server.respond", &json!({"id": server_id, "result": body}));
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                record,
+                error: None,
+            }));
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            let _ = inbox.send(Inbox::Op(ChatOp::PromptSettled {
+                prompt_id,
+                record: String::new(),
+                error: Some("not connected to the gateway".to_owned()),
+            }));
+            return;
+        };
+        tokio::spawn(async move {
+            let op = match ws.respond_to_server_request_acked(server_id, body).await {
+                Ok(()) => ChatOp::PromptSettled {
+                    prompt_id,
+                    record,
+                    error: None,
+                },
+                Err(message) => ChatOp::PromptSettled {
+                    prompt_id,
+                    record: String::new(),
+                    error: Some(message),
+                },
+            };
+            let _ = inbox.send(Inbox::Op(op));
         });
     }
 

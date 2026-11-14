@@ -1,8 +1,42 @@
 //! Fixture harness for the chatsmoke canned gateway and the test seams: canned usage, process registry, turn sequence, prompts and the fixture wire log (second pass, no behaviour change).
 
 use super::*;
+use crate::chat_rows::RowView;
+use hermes_store::{Message, Role};
 
 pub(super) const FX_STORED_ID: &str = "fx-stored";
+/// Simulated dashboard round trip for a fixture session switch (ms).
+pub(super) const FIXTURE_RESUME_MS: u64 = 250;
+
+/// Canned history of the fixture sessions (the switch smoke's targets).
+/// Unknown ids have no history.
+pub(super) fn fixture_history(stored_id: &str) -> Vec<(Role, &'static str)> {
+    match stored_id {
+        // Long enough to overflow the smoke's transcript: B must open at the bottom.
+        "fx-other" => vec![
+            (Role::User, "B question: what changed in beta?"),
+            (
+                Role::Assistant,
+                "B answer: the beta migration landed. Schema v7 is in, the sync job reruns nightly, and the old importer is gone.",
+            ),
+            (Role::User, "B follow-up one: which tables moved?"),
+            (
+                Role::Assistant,
+                "B answer one: sessions, messages and the usage rollups moved; the registry rows stayed put.",
+            ),
+            (Role::User, "B follow-up two: any rollback path?"),
+            (
+                Role::Assistant,
+                "B answer two: yes, the previous build still reads v6, so a rollback is one restart away.",
+            ),
+        ],
+        "fx-third" => vec![
+            (Role::User, "C question: how is the bot room?"),
+            (Role::Assistant, "C answer: the bot room is idle."),
+        ],
+        _ => Vec::new(),
+    }
+}
 
 pub(super) const FX_RUNTIME_ID: &str = "fx-runtime";
 
@@ -202,6 +236,69 @@ pub(super) fn fixture_turn_sequence(hold: bool) -> Vec<(Duration, GatewayEvent)>
     ]
 }
 
+/// Prompt marker of the terminal-pipeline fixture turn (card t_3db6ec4f).
+pub const FIXTURE_PIPELINE_MARKER: &str = "pipeline turn";
+
+/// The shell command the pipeline fixture runs (acceptance example).
+pub const FIXTURE_PIPELINE_COMMAND: &str = "cd x && make 2>&1 | tee log | grep ERR";
+
+/// Canned turn with one shell call: `cd x && make 2>&1 | tee log | grep ERR`,
+/// a long stdout (scrolls in the block) and a stderr line, exit 0 from the
+/// last stage. Covers the command split, the `<`/`>` markers, the output
+/// stream split and the footer exit.
+pub(super) fn fixture_pipeline_sequence() -> Vec<(Duration, GatewayEvent)> {
+    let narration = "Building and filtering the log.\n";
+    let mut stdout: String = (1..=30).map(|i| format!("cc unit{i}.c\n")).collect();
+    stdout.push_str("ERR main.c:12: undefined reference to `foo'\nERR link failed\n");
+    let final_text = "The link failed: `foo` is undefined.";
+    vec![
+        (Duration::from_millis(30), GatewayEvent::MessageStart),
+        (
+            Duration::from_millis(35),
+            GatewayEvent::Token {
+                text: narration.to_owned(),
+            },
+        ),
+        (
+            Duration::from_millis(10),
+            GatewayEvent::ToolStart {
+                name: Some("terminal".into()),
+                tool_id: Some("fx-pipe-1".into()),
+                payload: json!({"context": FIXTURE_PIPELINE_COMMAND, "args": {"command": FIXTURE_PIPELINE_COMMAND}}),
+            },
+        ),
+        (
+            Duration::from_millis(45),
+            GatewayEvent::ToolComplete {
+                name: Some("terminal".into()),
+                tool_id: Some("fx-pipe-1".into()),
+                payload: json!({
+                    "result": {
+                        "stdout": stdout,
+                        "stderr": "make: warning: stale log\n",
+                        "exit_code": 0
+                    }
+                }),
+            },
+        ),
+        (
+            Duration::from_millis(35),
+            GatewayEvent::Token {
+                text: final_text.into(),
+            },
+        ),
+        (
+            Duration::from_millis(25),
+            GatewayEvent::MessageComplete {
+                text: format!("{narration}{final_text}"),
+                reasoning: None,
+                completion_id: Some("fx-pipe-completion".into()),
+                usage: None,
+            },
+        ),
+    ]
+}
+
 impl EngineTask {
     /// Canned kill: flip the registry row to exited on a real kill.
     pub(super) fn canned_kill_result(&mut self, process_id: &str) -> ProcessKillResult {
@@ -336,6 +433,33 @@ impl EngineTask {
         }
     }
 
+    /// Fixture session switch: the canned histories of the fixture sessions,
+    /// after a simulated dashboard round trip (`FIXTURE_RESUME_MS`). A
+    /// superseded switch drops its result, like the real flow.
+    pub(super) async fn fixture_resume(&mut self, stored_id: &str, generation: u64) -> bool {
+        tokio::time::sleep(Duration::from_millis(FIXTURE_RESUME_MS)).await;
+        if generation != self.current_gen() {
+            return false;
+        }
+        let rows: Vec<RowView> = fixture_history(stored_id)
+            .iter()
+            .enumerate()
+            .map(|(index, (role, text))| {
+                let message = Message::new(
+                    format!("fx-hist-{stored_id}-{index}"),
+                    stored_id.to_owned(),
+                    *role,
+                    (*text).to_owned(),
+                    core::now_ms() + index as i64,
+                );
+                RowView::from_message(&message)
+            })
+            .collect();
+        self.state.rows = rows;
+        self.state.bind_runtime(FX_RUNTIME_ID, false);
+        true
+    }
+
     pub(super) fn start_fixture(&mut self) {
         self.fixture = true;
         // Q11: the canned gateway serves one catalog entry, so the fixture
@@ -386,7 +510,11 @@ impl EngineTask {
     }
 
     pub(super) fn spawn_fixture_turn(&mut self, hold: bool) {
-        let sequence = fixture_turn_sequence(hold);
+        self.spawn_fixture_sequence(fixture_turn_sequence(hold));
+    }
+
+    /// Run one canned event sequence as the turn's gateway stream.
+    pub(super) fn spawn_fixture_sequence(&mut self, sequence: Vec<(Duration, GatewayEvent)>) {
         let tx = self.fixture_tx.clone();
         self.fixture_turn = Some(tokio::spawn(async move {
             for (delay, event) in sequence {

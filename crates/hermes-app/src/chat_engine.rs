@@ -27,6 +27,7 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -87,7 +88,7 @@ mod task_loop;
 use self::submit::*;
 mod fixtures;
 use self::fixtures::*;
-pub use self::fixtures::{FIXTURE_HOLD_MARKER, FIXTURE_OPS};
+pub use self::fixtures::{FIXTURE_HOLD_MARKER, FIXTURE_OPS, FIXTURE_PIPELINE_MARKER};
 mod snapshot;
 mod transport;
 use self::transport::*;
@@ -189,6 +190,8 @@ pub struct ChatEngine {
     /// Q11: the slash-command catalog of the current connection (empty until
     /// `commands.catalog` answers; the desktop's static local set fills in).
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
+    /// The newest session switch (see [`ChatEngine::switch_gen`]).
+    switch_gen: Arc<AtomicU64>,
     _rt: Runtime,
 }
 
@@ -205,6 +208,7 @@ impl ChatEngine {
         let (fixture_tx, fixture_rx) = tio_mpsc::channel(256);
         let rt = Runtime::new().expect("tokio runtime for the chat engine");
         let catalog = Arc::new(Mutex::new(Vec::new()));
+        let switch_gen = Arc::new(AtomicU64::new(0));
         // Hermetic --selftest: no engine task (T2/T6/T7 parity — no sockets,
         // no config-dir side effects under that smoke).
         if !std::env::args().any(|arg| arg == "--selftest") {
@@ -216,6 +220,7 @@ impl ChatEngine {
                 fixture_rx,
                 snapshot_tx,
                 catalog.clone(),
+                switch_gen.clone(),
             );
             rt.spawn(task.run());
         }
@@ -224,8 +229,16 @@ impl ChatEngine {
             ops: ops_tx,
             fx_tx: fixture_tx,
             catalog,
+            switch_gen,
             _rt: rt,
         }
+    }
+
+    /// The newest session switch. Every `resume_session` bumps it on the GUI
+    /// thread at click time; the engine drops any resume whose generation is
+    /// no longer the newest, and the bridge shows rows only for the newest.
+    pub fn switch_gen(&self) -> u64 {
+        self.switch_gen.load(Ordering::SeqCst)
     }
 
     /// Q11: the autocomplete rows for the composer text (see `slash::suggest`).
@@ -320,10 +333,15 @@ impl ChatEngine {
         let _ = self.ops.send(Inbox::Op(ChatOp::NewSession));
     }
 
-    pub fn resume_session(&self, session_id: &str) {
+    /// Start a switch to `session_id`. Returns the switch generation, which
+    /// is already the newest one when this returns (click time).
+    pub fn resume_session(&self, session_id: &str) -> u64 {
+        let generation = self.switch_gen.fetch_add(1, Ordering::SeqCst) + 1;
         let _ = self.ops.send(Inbox::Op(ChatOp::ResumeSession {
             session_id: session_id.to_owned(),
+            generation,
         }));
+        generation
     }
 
     pub fn reload_sessions(&self) {
@@ -370,6 +388,7 @@ impl ChatEngine {
 }
 
 /// Build the engine task with the inbox it consumes.
+#[allow(clippy::too_many_arguments)] // the handle-shared Arcs ride the constructor
 fn engine_task(
     cfg: EngineConfig,
     ops_tx: tio_mpsc::UnboundedSender<Inbox>,
@@ -378,6 +397,7 @@ fn engine_task(
     fixture_rx: tio_mpsc::Receiver<GatewayEvent>,
     snapshot_tx: mpsc::Sender<ChatSnapshot>,
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
+    switch_gen: Arc<AtomicU64>,
 ) -> EngineTask {
     EngineTask {
         fixture: cfg.fixture,
@@ -413,6 +433,9 @@ fn engine_task(
         clarify_inflight: HashSet::new(),
         stream_gate: StreamSegmentGate::default(),
         pending_export: None,
+        switch_gen,
+        rows_gen: 0,
+        loading: false,
     }
 }
 
@@ -473,6 +496,13 @@ struct EngineTask {
     clarify_inflight: HashSet<String>,
     /// Chat export result waiting for the next snapshot flush (one-shot).
     pending_export: Option<ExportFile>,
+    /// The newest session switch (shared with the handle; see
+    /// `ChatEngine::switch_gen`).
+    switch_gen: Arc<AtomicU64>,
+    /// The switch generation the transcript rows in `state` belong to.
+    rows_gen: u64,
+    /// A session switch is loading its history (no rows ready yet).
+    loading: bool,
     /// Q11: the slash-command catalog shared with the chat bridge.
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
     /// Stamped stream dedupe (mobile StreamSegmentGate, #382): drops the
@@ -496,3 +526,25 @@ impl EngineTask {
 
 #[cfg(test)]
 mod tests;
+
+/// Read-only worker view (card t_d9c20e3c): the selected saved profile's WS
+/// config and credential, built the same way the chat engine's activate
+/// builds them. The watcher opens its OWN socket and never shares the chat
+/// engine's session state.
+pub(crate) fn selected_watch_wire() -> Result<(WsConfig, Box<dyn CredentialSource>), String> {
+    let profiles = hermes_store::ProfileStore::open_default()
+        .map_err(|e| format!("profile store unavailable: {e}"))?;
+    let snapshot = profiles.snapshot();
+    let profile = snapshot
+        .selected()
+        .cloned()
+        .ok_or_else(|| "No saved connection profile — connect on the Connect screen.".to_owned())?;
+    let secrets = profiles.secrets_for(&profile.id);
+    let auth = transport::WireAuth::from_profile(&profile, &secrets);
+    let ws_config = WsConfig::new(auth.endpoint.to_string());
+    let credential: Box<dyn CredentialSource> = Box::new(CallbackSource::new(move |_generation| {
+        let auth = auth.clone();
+        Box::pin(async move { auth.acquire().await })
+    }));
+    Ok((ws_config, credential))
+}

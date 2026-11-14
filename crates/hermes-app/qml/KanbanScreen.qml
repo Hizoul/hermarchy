@@ -51,7 +51,69 @@ Item {
         root.boardRefocus()
     }
 
+    // t_d9c20e3c: the read-only worker view. "W" opens the open detail's
+    // worker session, or, from the board, opens the highlighted card and
+    // starts the view once its detail (and its run) has loaded.
+    property bool pendingWorkerOpen: false
+
+    function openWorker() {
+        if (kanban.detailOpen) {
+            if (kanban.detailWorkerSession.length > 0)
+                root.startWorker(kanban.detailWorkerSession)
+            return
+        }
+        if (kanban.selectedFlat < 0)
+            return
+        root.pendingWorkerOpen = true
+        root.openSelected()
+    }
+
+    function startWorker(sessionId) {
+        root.pendingWorkerOpen = false
+        if (workerView.watching && workerView.sessionId == sessionId)
+            return
+        workerView.open(sessionId)
+    }
+
+    function closeWorker() {
+        root.pendingWorkerOpen = false
+        workerView.close()
+    }
+
+    Connections {
+        target: kanban
+        function onKanbanChanged() {
+            if (!root.pendingWorkerOpen || !kanban.detailOpen || kanban.detailBusy)
+                return
+            if (kanban.detailWorkerSession.length > 0)
+                root.startWorker(kanban.detailWorkerSession)
+            else
+                root.pendingWorkerOpen = false
+        }
+    }
+
+    // t_4379e8a5: the maximized live worker log (in-app; the card title stays).
+    // `logOpen` mirrors the shell's KanbanLog scope flag, set on open and close.
+    property bool logOpen: false
+
+    function openLog() {
+        if (!kanban.detailOpen || root.logOpen)
+            return
+        root.logOpen = true
+        shell.setLogOpen(true)
+        kanban.openTaskLog()
+    }
+
+    function closeLog() {
+        root.logOpen = false
+        shell.setLogOpen(false)
+        kanban.closeTaskLog()
+        root.boardRefocus()
+    }
+
     function popDetail() {
+        root.closeLog()
+        root.closeWorker()
         drill.pop()
         kanban.closeDetail()
         root.boardRefocus()
@@ -75,6 +137,23 @@ Item {
     }
 
     function command(name) {
+        // t_4379e8a5: the log keys first; while the log is maximized the other
+        // kanban keys wait (Esc is the log's, listed before the detail's).
+        if (name === "kanban.log_open") {
+            root.openLog()
+            return
+        }
+        if (name === "kanban.log_close") {
+            root.closeLog()
+            return
+        }
+        if (root.logOpen)
+            return
+        // t_d9c20e3c: the worker view keys work from the board and the detail.
+        if (name === "kanban.worker_open") {
+            root.openWorker()
+            return
+        }
         // drill.depth counts the board itself: 1 = board, 2 = detail open.
         if (drill.depth > 1) {
             if (name === "kanban.close")
@@ -112,6 +191,11 @@ Item {
     function closeDetailKey() {
         if (drill.depth <= 1)
             return
+        // t_d9c20e3c: Esc closes the worker view first, then the detail.
+        if (workerView.watching) {
+            root.closeWorker()
+            return
+        }
         if (drill.currentItem && drill.currentItem.dismissOverlay())
             return
         root.popDetail()
@@ -177,7 +261,37 @@ Item {
 
     Component {
         id: taskDetailComponent
-        KanbanTaskDetail {}
+        KanbanTaskDetail {
+            onOpenWorkerRequested: root.openWorker()
+            onOpenLogRequested: root.openLog()
+        }
+    }
+
+    WorkerView {
+        id: workerView
+    }
+
+    // The smoke driver reads the worker view through the page.
+    readonly property var worker: workerView
+
+    // t_4379e8a5: the maximized live log sits over the stack while it is open.
+    KanbanLogView {
+        id: logView
+        z: 25
+        anchors.fill: parent
+        onBackRequested: root.closeLog()
+    }
+
+    // The smoke driver reads the maximized log through the page.
+    readonly property var log: logView
+
+    // The read-only live view sits over the stack while a worker is watched.
+    WorkerWatch {
+        id: workerPanel
+        z: 20
+        anchors.fill: parent
+        worker: workerView
+        onCloseRequested: root.closeWorker()
     }
 
     // The stack rides OVER the intact board (no initialItem): it renders

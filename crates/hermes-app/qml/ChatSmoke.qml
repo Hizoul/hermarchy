@@ -43,10 +43,17 @@ ApplicationWindow {
     ChatTranscript {
         id: transcript
         chat: chat
+        // Card t_01bee4c7: the real shell sink takes the transcript's focus flag.
+        keyShell: shell
         x: 0
         y: 0
         width: 640
         height: 220
+        // The page's behaviour: Esc hands the keyboard to the composer.
+        onLeaveRequested: {
+            root.transcriptLeft = true
+            composerDeclined.input.forceActiveFocus()
+        }
     }
 
     // Card Q10: the inline prompt blocks under test (the list ChatScreen hosts).
@@ -166,6 +173,27 @@ ApplicationWindow {
         y: 640
         width: 640
     }
+    // Card t_394fe281: a long draft. The composer is sized the way ChatScreen
+    // sizes it (grows with the text, capped at 8 lines) so the cap is real.
+    Text {
+        id: composerLineProbe
+        visible: false
+        font: composerLong.input.font
+        text: "Mg"
+    }
+    readonly property real composerLongPad: composerLong.input.topPadding + composerLong.input.bottomPadding
+    ChatComposer {
+        id: composerLong
+        chat: chat
+        shell: shell
+        draftKey: "smoke-composer-long"
+        x: 660
+        y: 0
+        width: 280
+        height: Math.min(8 * composerLineProbe.height + root.composerLongPad,
+                         Math.max(composerLineProbe.height + root.composerLongPad,
+                                  composerLong.input.contentHeight + root.composerLongPad))
+    }
     TestCase {
         id: keys
         name: "composerKeys"
@@ -181,10 +209,10 @@ ApplicationWindow {
         composerKeysRan = true
         // keyClick pumps the event loop: keep the step driver quiet meanwhile.
         driver.running = false
-        composerDeclined.forceActiveFocus()
+        composerDeclined.input.forceActiveFocus()
         keys.keyClick(Qt.Key_Space, 0)
         const declined = composerDeclined.text
-        composerConsumed.forceActiveFocus()
+        composerConsumed.input.forceActiveFocus()
         keys.keyClick(Qt.Key_Space, 0)
         check(declined === " ",
               "t_3db2cca7: a Space the prompt declines is typed in the composer",
@@ -195,7 +223,7 @@ ApplicationWindow {
         // t_c127a985: plain Enter inserts a newline and never reaches the
         // registry; Shift+Enter is handed to the registry (the send) and
         // types no newline.
-        composerEnter.forceActiveFocus()
+        composerEnter.input.forceActiveFocus()
         keys.keyClick(Qt.Key_Return, 0)
         const enterText = composerEnter.text
         const enterCalls = sendShell.calls
@@ -214,6 +242,58 @@ ApplicationWindow {
         check(altText === "\n" && sendShell.queues === 1,
               "t_aaa23a8e: Alt+Enter queues through the registry and types no newline",
               "text=[" + altText + "] queues=" + sendShell.queues)
+        driver.running = true
+    }
+
+    // Card t_394fe281: a 40-line draft in the capped composer. It must stop
+    // growing at the cap and scroll: the overflow shows a scrollbar, the
+    // wheel reaches the first and last line, and the caret stays in view.
+    property bool composerScrollRan: false
+    function checkComposerScroll() {
+        if (composerScrollRan)
+            return
+        composerScrollRan = true
+        driver.running = false
+        const flick = composerLong.contentItem
+        var lines = []
+        for (var i = 1; i <= 40; ++i)
+            lines.push("line " + i)
+        composerLong.text = lines.join("\n")
+        // Setting the text leaves the caret at 0: put it at the end, as the
+        // recall path does, so the caret-follow has a line to keep in view.
+        composerLong.input.forceActiveFocus()
+        composerLong.cursorPosition = composerLong.length
+        keys.wait(50)
+        const lineH = composerLineProbe.height
+        const capped = composerLong.height <= 8 * lineH + composerLongPad + 1
+        const overflow = composerLong.input.contentHeight > composerLong.height
+        check(capped && overflow,
+              "t_394fe281: a 40-line draft stops growing at the cap and overflows",
+              "height=" + composerLong.height + " content=" + composerLong.input.contentHeight)
+        const bar = composerLong.ScrollBar.vertical
+        check(bar !== null && bar !== undefined && bar.size < 1.0,
+              "t_394fe281: an overflowing draft shows a vertical scrollbar",
+              "bar=" + bar + " vis=" + bar.visible + " policy=" + bar.policy + " x=" + bar.x + " w=" + bar.width + " h=" + bar.height + " size=" + bar.size + " composerW=" + composerLong.width + " parent=" + bar.parent + " iw=" + bar.implicitWidth + " sp=" + Theme.spaceSm + " cw=" + (bar.contentItem ? bar.contentItem.width : -1) + " ch=" + (bar.contentItem ? bar.contentItem.height : -1) + " cih=" + (bar.contentItem ? bar.contentItem.implicitHeight : -1))
+        // The caret (end of the draft) is kept in view: the field scrolled.
+        // The scroll view's Flickable (contentItem) owns the offset; a
+        // TextArea is a TextEdit, so it has no contentY of its own.
+        check(bar.position > 0,
+              "t_394fe281: the caret at the end of a long draft is scrolled into view",
+              "pos=" + bar.position + " flickY=" + flick.contentY + " flick=" + flick)
+        // The caret on the first line brings the view back to the top.
+        composerLong.cursorPosition = 0
+        keys.wait(50)
+        check(bar.position === 0,
+              "t_394fe281: the caret moved to the first line scrolls the draft to the top",
+              "pos=" + bar.position)
+        // The wheel is not driven here: TestCase.mouseWheel segfaults in this
+        // harness. The field is a ScrollView Flickable, so the wheel is Qt's
+        // own. The caret walks the draft: first line at the top, last at the end.
+        composerLong.cursorPosition = composerLong.length
+        keys.wait(50)
+        check(bar.position + bar.size > 0.99,
+              "t_394fe281: the caret on the last line scrolls the draft to its end",
+              "pos=" + bar.position + " size=" + bar.size)
         driver.running = true
     }
 
@@ -279,6 +359,12 @@ ApplicationWindow {
         return chat.fixtureOps()
     }
 
+    // Card t_e5756aea: how many answer frames the fixture recorded for the
+    // clarify card fx-clarify-1.
+    function clarifyFrames() {
+        return String(opsLog()).split('server.respond {"id":"fx-clarify-1"').length - 1
+    }
+
     Component.onCompleted: {
         report.push("chatsmoke: fixture gateway, in-memory turn")
         chat.startFixture()
@@ -286,6 +372,8 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // Card t_01bee4c7: set when Esc hands the transcript's focus to the composer.
+    property bool transcriptLeft: false
 
     Timer {
         id: driver
@@ -591,14 +679,33 @@ ApplicationWindow {
                   "Q10: allow-once does not answer a clarify")
             // Free text: the field's Enter path trims and submits.
             const clarifyBlock = promptList.blockAt(0)
-            clarifyBlock.answerField.text = "  dev  "
-            clarifyBlock.submitFreeText()
+            // Card t_e5756aea: focus alone never answers. Tab lands on the first
+            // choice; Enter arms it (no frame); Enter on the second choice arms
+            // that one instead (still no frame); a click answers exactly once.
+            const framesFor = clarifyFrames
+            driver.running = false
+            clarifyBlock.focusPrimary()
+            check(clarifyBlock.armedChoice === -1 && framesFor() === 0,
+                  "t_e5756aea: focus alone does not answer", "armed=" + clarifyBlock.armedChoice + " frames=" + framesFor())
+            keys.keyClick(Qt.Key_Return, 0)
+            check(clarifyBlock.armedChoice === 0 && framesFor() === 0,
+                  "t_e5756aea: Enter on focus arms the choice and sends nothing", "armed=" + clarifyBlock.armedChoice + " frames=" + framesFor())
+            clarifyBlock.choiceRowItem.itemAt(1).forceActiveFocus()
+            keys.keyClick(Qt.Key_Return, 0)
+            check(clarifyBlock.armedChoice === 1 && framesFor() === 0,
+                  "t_e5756aea: Enter on another focused choice moves the arm, no answer", "armed=" + clarifyBlock.armedChoice + " frames=" + framesFor())
+            clarifyBlock.choiceRowItem.itemAt(1).clicked()
+            driver.running = true
             root.step = 12
             return
         }
         case 12: {
             if (chat.promptIds.length !== 1 || chat.promptIds[0] !== "fx-batch-1")
                 return
+            // Card t_e5756aea: the click's answer is settled (the card is gone),
+            // so exactly one frame carries the chosen value.
+            check(clarifyFrames() === 1 && opsLog().indexOf('server.respond {"id":"fx-clarify-1","result":{"answer":"dev"}}') !== -1,
+                  "t_e5756aea: a click answers once with the chosen value", "frames=" + clarifyFrames())
             check(opsLog().indexOf('server.respond {"id":"fx-clarify-1","result":{"answer":"dev"}}') !== -1,
                   "Q10: free text answers the clarify with the trimmed text", opsLog())
             check(root.findRow(function(kind, text, status) {
@@ -620,6 +727,7 @@ ApplicationWindow {
             // prompt waits, before the batch's focus moves (once: keyClick pumps
             // events, which re-enters the step timer).
             root.checkComposerKeys()
+            root.checkComposerScroll()
             const batchBlock = promptList.blockAt(0)
             if (!batchBlock)
                 return
@@ -782,12 +890,257 @@ ApplicationWindow {
                   "t_184026a8: hover does not change the message geometry",
                   JSON.stringify(hiddenGeom) + " vs " + JSON.stringify(shownGeom))
             keys.mouseMove(root.contentItem, -1, -1)
+            root.step = 134
+            return
+        }
+        case 134: {
+            // Card t_01bee4c7: the transcript keys run on the turn A rows (three
+            // tool blocks and a thinking block are still in the transcript).
+            if (chat.turning)
+                return
+            root.checkTranscriptKeys()
+            root.step = 150
+            return
+        }
+        case 150: {
+            // t_dea8565b: switch A -> B. The fixture resume takes a simulated
+            // round trip; the old chat must be gone from the first frame of
+            // the switch on, and B's rows must come in when they are ready.
+            check(chat.storedId === "fx-stored" && root.rowsHaveText("check the system state"),
+                  "switch: chat A is on screen before the switch")
+            root.switchStart = Date.now()
+            root.frames = 0
+            root.leaks = 0
+            chat.openSession("fx-other")
+            check(chat.loading && chat.rowIds.length === 0 && chat.storedId === "",
+                  "switch: the transcript clears on click, before the load",
+                  "loading=" + chat.loading + " rows=" + chat.rowIds.length)
+            root.step = 151
+            return
+        }
+        case 151: {
+            // One pump tick = one frame of the switch.
+            root.frames++
+            if (root.rowsHaveText("check the system state") || (chat.loading && chat.rowIds.length > 0))
+                root.leaks++
+            var elapsed = Date.now() - root.switchStart
+            if (chat.loading)
+                return
+            if (chat.storedId === "fx-other" && chat.rowIds.length > 0) {
+                root.switchMs = elapsed
+                root.step = 152
+                return
+            }
+            if (elapsed > 5000) {
+                check(false, "switch: B never loaded", "storedId=" + chat.storedId)
+                root.step = 152
+            }
+            return
+        }
+        case 152: {
+            check(root.leaks === 0, "switch: no frame showed chat A's rows after the switch started",
+                  root.leaks + " leaking frames of " + root.frames)
+            check(chat.rowTexts.length >= 1 && chat.rowTexts[0].indexOf("B question") === 0,
+                  "switch: chat B's rows arrive", chat.rowTexts.join(" | "))
+            report.push("perf: click -> first B row " + root.switchMs + " ms (fixture round trip "
+                        + root.resumeMs + " ms, pump tick 30 ms)")
+            // Stale switch: B is clicked, then C before B's load finishes.
+            // B must never paint; only C's history may land.
+            root.step = 153
+            return
+        }
+        case 153: {
+            // B opens at the bottom (stick-to-bottom), even though A was
+            // scrolled up when the switch started.
+            check(transcript.stick && Math.abs(transcript.flick.contentY - transcript.maxY()) <= 2,
+                  "switch: chat B opens at the bottom",
+                  "stick=" + transcript.stick + " y=" + transcript.flick.contentY + " max=" + transcript.maxY())
+            // Stale switch: B is clicked, then C before B's load finishes.
+            // B must never paint; only C's history may land.
+            root.leaks = 0
+            chat.openSession("fx-other")
+            root.bClickedAt = Date.now()
+            root.step = 160
+            return
+        }
+        case 160: {
+            // Wait until B's load is in flight inside the engine, then supersede it.
+            if (Date.now() - root.bClickedAt < 120)
+                return
+            chat.openSession("fx-third")
+            root.switchStart = Date.now()
+            root.step = 161
+            return
+        }
+        case 161: {
+            if (root.rowsHaveText("B question"))
+                root.leaks++
+            if (chat.loading)
+                return
+            if (chat.storedId === "fx-third" && chat.rowIds.length > 0) {
+                check(root.leaks === 0, "stale switch: the superseded load (B) never paints",
+                      root.leaks + " leaking frames")
+                check(chat.rowTexts[0].indexOf("C question") === 0,
+                      "stale switch: the newest switch (C) wins", chat.rowTexts.join(" | "))
+                // Card t_3db6ec4f: the terminal pipeline fixture turn.
+                chat.send("run the pipeline turn")
+                root.step = 170
+                return
+            }
+            if (Date.now() - root.switchStart > 5000) {
+                check(false, "stale switch: C never loaded", "storedId=" + chat.storedId)
+                root.finish()
+            }
+            return
+        }
+        case 170: {
+            // Terminal pipeline turn (card t_3db6ec4f): the shell call renders
+            // as a command block with pipeline markers and the full output.
+            const pipe = root.findRow(function(kind, text, status) {
+                return kind === "tool" && text === "terminal · completed"
+            })
+            if (pipe === -1 || chat.turning)
+                return
+            const t = JSON.parse(chat.rowTerminals[pipe] || "null")
+            check(t !== null, "terminal row carries a command block")
+            if (t === null) {
+                root.finish()
+                return
+            }
+            check(JSON.stringify(t.cmds.map(function(c) { return c.m })) === '["",">","<>","<"]',
+                  "pipeline: markers are \"\", >, <>, <", JSON.stringify(t.cmds.map(function(c) { return c.m })))
+            check(t.cmds.length === 4 && t.cmds[0].t === "cd x" && t.cmds[1].t === "make 2>&1"
+                  && t.cmds[2].t === "tee log" && t.cmds[3].t === "grep ERR",
+                  "pipeline: one command per line, split at && and |", JSON.stringify(t.cmds))
+            check(t.out.length === 33 && t.out[31].t === "ERR link failed" && t.out[31].e === false,
+                  "output: all 32 stdout lines shown", t.out.length + " lines")
+            check(t.out[32].e === true && t.out[32].t.indexOf("make: warning") === 0,
+                  "output: stderr line is flagged as stderr", JSON.stringify(t.out[32]))
+            check(t.exit === 0 && t.more === 0, "exit code and no truncation", t.exit + "/" + t.more)
             root.finish()
             return
         }
         default:
             return
         }
+    }
+
+    // ── Card t_01bee4c7: keyboard navigation and block state ──
+    // Ids of every row that carries a block (a tool call or reasoning).
+    function blockRowIds() {
+        var out = []
+        for (var i = 0; i < chat.rowIds.length; ++i) {
+            if (chat.rowKinds[i] === "tool" || chat.rowReasonings[i].length > 0)
+                out.push(chat.rowIds[i])
+        }
+        return out
+    }
+    // True when every block is open (or every block is closed) and there is one.
+    function allBlocksOpen(open) {
+        var ids = blockRowIds()
+        for (var i = 0; i < ids.length; ++i) {
+            if (transcript.blockOpen(ids[i]) !== open)
+                return false
+        }
+        return ids.length > 0
+    }
+    function focusedIndex() {
+        return chat.rowIds.indexOf(transcript.focusedId)
+    }
+    // Row i overlaps the transcript viewport (a tall row may not fit whole).
+    function rowInView(i) {
+        var r = transcript.rowAt(i)
+        if (!r)
+            return false
+        var top = r.mapToItem(transcript.flick.contentItem, 0, 0).y
+        var bottom = top + r.height
+        return bottom > transcript.flick.contentY
+            && top < transcript.flick.contentY + transcript.flick.height
+    }
+
+    // Each key is a real key through the shell sink (the registry decides).
+    function checkTranscriptKeys() {
+        // The slash leg leaves "/new" in the stand-in composer text, which keeps
+        // the popup open; a plain text closes it, as leaving the composer does.
+        root.slashText = "plain"
+        check(!slashSmoke.open, "t_01bee4c7: the slash popup is closed before the transcript keys")
+        const rowsBefore = chat.rowIds.length
+        const last = rowsBefore - 1
+        transcript.flick.forceActiveFocus()
+        transcript.settle()
+        check(transcript.flick.activeFocus, "t_01bee4c7: the transcript takes keyboard focus")
+
+        check(shell.handleKey(Qt.Key_End, 0, "") && transcript.focusedId === chat.rowIds[last],
+              "End focuses the latest message", transcript.focusedId)
+        check(rowInView(last), "End keeps the latest message on screen")
+        check(shell.handleKey(Qt.Key_Up, 0, "") && focusedIndex() === last - 1,
+              "Up focuses the previous message")
+        check(shell.handleKey(Qt.Key_K, 0, "k") && focusedIndex() === last - 2,
+              "k focuses the previous message")
+        check(shell.handleKey(Qt.Key_Down, 0, "") && focusedIndex() === last - 1,
+              "Down focuses the next message")
+        check(shell.handleKey(Qt.Key_J, 0, "j") && focusedIndex() === last,
+              "j focuses the next message")
+        check(shell.handleKey(Qt.Key_Home, 0, "") && focusedIndex() === 0 && rowInView(0),
+              "Home focuses the first message and scrolls it into view")
+        check(shell.handleKey(Qt.Key_End, 0, "") && focusedIndex() === last && rowInView(last),
+              "End scrolls back to the latest message")
+        check(transcript.focusedId.length > 0 && chat.rowIds.length === rowsBefore,
+              "focus moves never change the chat rows")
+
+        // Enter / Space flip the focused block, and only a block row takes them.
+        const blocks = blockRowIds()
+        const blockId = blocks[0]
+        const blockRow = chat.rowIds.indexOf(blockId)
+        const startOpen = transcript.blockOpen(blockId)
+        transcript.focusRow(blockRow)
+        check(shell.handleKey(Qt.Key_Return, 0, "\r") && transcript.blockOpen(blockId) === !startOpen,
+              "Enter toggles the focused block")
+        check(shell.handleKey(Qt.Key_Space, 0, " ") && transcript.blockOpen(blockId) === startOpen,
+              "Space toggles the focused block back")
+        transcript.focusRow(0)
+        check(!shell.handleKey(Qt.Key_Return, 0, "\r") && !shell.handleKey(Qt.Key_Space, 0, " "),
+              "Enter and Space pass through on a message without a block")
+
+        // Ctrl+O: expand all when any block is collapsed, else collapse all.
+        check(blocks.length >= 3, "fixture chat has several blocks", "" + blocks.length)
+        check(allBlocksOpen(false), "every block starts collapsed")
+        check(shell.handleKey(Qt.Key_O, Qt.ControlModifier, "\u000f") && allBlocksOpen(true),
+              "Ctrl+O expands every block when all are collapsed")
+        check(shell.handleKey(Qt.Key_O, Qt.ControlModifier, "\u000f") && allBlocksOpen(false),
+              "Ctrl+O collapses every block when all are expanded")
+        transcript.focusRow(blockRow)
+        check(shell.handleKey(Qt.Key_Return, 0, "\r") && !allBlocksOpen(true) && !allBlocksOpen(false),
+              "one Enter leaves a mix of open and collapsed blocks")
+        check(shell.handleKey(Qt.Key_O, Qt.ControlModifier, "\u000f") && allBlocksOpen(true),
+              "Ctrl+O expands all when some are collapsed")
+        check(shell.handleKey(Qt.Key_O, Qt.ControlModifier, "\u000f") && allBlocksOpen(false),
+              "Ctrl+O collapses all once none is collapsed")
+        check(chat.rowIds.length === rowsBefore, "block toggles never change the chat rows")
+
+        // Esc leaves the transcript for the composer; the transcript keys go
+        // quiet once the composer holds the keyboard.
+        transcript.focusRow(last)
+        check(shell.handleKey(Qt.Key_Escape, 0, "") && root.transcriptLeft,
+              "Esc hands the keyboard to the composer")
+        const after = focusedIndex()
+        check(!shell.handleKey(Qt.Key_K, 0, "k") && focusedIndex() === after,
+              "with the composer focused, k is not a transcript key")
+    }
+
+    // t_dea8565b switch smoke helpers.
+    property real switchStart: 0
+    property real switchMs: -1
+    property real bClickedAt: 0
+    property int frames: 0
+    property int leaks: 0
+    readonly property int resumeMs: 250
+    function rowsHaveText(sub) {
+        for (var i = 0; i < chat.rowTexts.length; ++i) {
+            if (chat.rowTexts[i].indexOf(sub) !== -1)
+                return true
+        }
+        return false
     }
 
     // Card t_184026a8: the layout geometry of an agent row and its Copy

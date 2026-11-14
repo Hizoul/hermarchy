@@ -34,15 +34,18 @@ Item {
     property bool restoringDraft: false
 
     // Q6 auto-grow: one line by default, up to eight lines, then the field
-    // scrolls inside (TextArea is a Flickable).
+    // scrolls inside its scroll view (ChatComposer, card t_394fe281).
     TextMetrics {
         id: lineMetrics
-        font: composer.font
+        font: composer.input.font
         text: "Mg"
     }
-    readonly property real composerPad: composer.topPadding + composer.bottomPadding
+    readonly property real composerPad: composer.input.topPadding + composer.input.bottomPadding
     readonly property real composerMinHeight: lineMetrics.height + composerPad
     readonly property real composerMaxHeight: 8 * lineMetrics.height + composerPad
+    // Card t_394fe281: true once the draft is taller than the capped field
+    // (the field scrolls); the screenshot harness waits on it.
+    readonly property bool composerOverflowing: composer.input.contentHeight > composer.height
 
     // Page (re)creation: attach to the SELECTED connection profile (\"\").
     // First visit connects; later visits reconnect/re-resume as needed.
@@ -71,8 +74,8 @@ Item {
         if (text.length === 0)
             return
         chat.send(text)
-        composer.clear()
-        composer.forceActiveFocus()
+        composer.input.clear()
+        composer.input.forceActiveFocus()
     }
 
     // Card t_aaa23a8e: Queue key / button — hold the text until the running
@@ -82,8 +85,8 @@ Item {
         if (text.length === 0)
             return
         chat.queue(text)
-        composer.clear()
-        composer.forceActiveFocus()
+        composer.input.clear()
+        composer.input.forceActiveFocus()
     }
 
     // Recall: the walk's text replaces the composer, caret at the end.
@@ -241,15 +244,31 @@ Item {
             // `chat` here would resolve to this object's own (required)
             // property, not the page's bridge — hence the named alias.
             chat: root.bridge
-            visible: root.bridge.rowIds.length > 0
+            // t_dea8565b: a switch in flight hides the previous chat's rows.
+            visible: root.bridge.rowIds.length > 0 && !root.bridge.loading
             Layout.fillWidth: true
             Layout.fillHeight: true
+            // t_01bee4c7: the transcript reports its keyboard focus here, and
+            // Esc (no running turn) hands the keyboard back to the composer.
+            // keyShell, not shell: a `shell: shell` binding would resolve to the
+            // transcript's own property (the context `shell` is not an id here).
+            keyShell: shell
+            onLeaveRequested: composer.input.forceActiveFocus()
+        }
+
+        // t_dea8565b: shown from the moment a switch starts until the target
+        // chat's history is in (the old transcript never stands in for it).
+        LoadingState {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: chat.loading
+            subtitle: qsTr("Loading chat…")
         }
 
         EmptyState {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: chat.rowIds.length === 0 && !chat.turning
+            visible: chat.rowIds.length === 0 && !chat.turning && !chat.loading
             title: chat.canSubmit ? qsTr("New chat") : qsTr("Chat offline")
             subtitle: chat.canSubmit
                       ? qsTr("Send the first message — the agent streams live.")
@@ -276,7 +295,7 @@ Item {
             id: slashPopup
             chat: root.bridge
             text: composer.text
-            active: composer.activeFocus
+            active: composer.input.activeFocus
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceSm
             Layout.rightMargin: Theme.spaceSm
@@ -284,7 +303,7 @@ Item {
             onCompleted: (text) => {
                 composer.text = text
                 composer.cursorPosition = composer.length
-                composer.forceActiveFocus()
+                composer.input.forceActiveFocus()
             }
             onSubmitRequested: root.submit()
         }
@@ -314,7 +333,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(root.composerMaxHeight,
                                                  Math.max(root.composerMinHeight,
-                                                          contentHeight + root.composerPad))
+                                                          composer.input.contentHeight + root.composerPad))
                 Layout.maximumHeight: root.composerMaxHeight
                 chat: root.bridge
                 shell: shell
@@ -373,7 +392,7 @@ Item {
     Connections {
         target: shell
         function onComposerFocusRequested() {
-            composer.forceActiveFocus()
+            composer.input.forceActiveFocus()
         }
     }
 
@@ -388,20 +407,20 @@ Item {
                 return
             switch (command) {
             case "chat.send":
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.submit()
                 break
             case "chat.queue":
                 // Idle, the engine sends it at once (same as Send).
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.queue()
                 break
             case "chat.recall_prev":
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.recall(chat.recallPrevious())
                 break
             case "chat.recall_next":
-                if (composer.activeFocus)
+                if (composer.input.activeFocus)
                     root.recall(chat.recallNext())
                 break
             case "chat.escape":
@@ -463,10 +482,18 @@ Item {
     // Card Q11 (screenshot / demo staging): put `text` in the composer with
     // focus, which opens the slash popup for a command prefix.
     readonly property bool slashPopupOpen: slashPopup.open
+
+    // Card t_01bee4c7: the keyboard goes to the transcript (the capture's
+    // `--keys` staging; Esc does the same from the composer). The capture
+    // waits on transcriptFocused: focus lands once the window is active.
+    readonly property bool transcriptFocused: transcript.flick.activeFocus
+    function focusTranscript() {
+        transcript.flick.forceActiveFocus()
+    }
     function stageComposer(text) {
         composer.text = text
         composer.cursorPosition = composer.length
-        composer.forceActiveFocus()
+        composer.input.forceActiveFocus()
     }
 
     // ── processes panel (E1.3): the chat-attached side list ──

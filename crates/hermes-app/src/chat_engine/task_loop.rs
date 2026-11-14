@@ -12,6 +12,11 @@ impl EngineTask {
         (!runtime.is_empty()).then(|| runtime.clone())
     }
 
+    /// The newest session switch (see `ChatEngine::switch_gen`).
+    pub(super) fn current_gen(&self) -> u64 {
+        self.switch_gen.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// A chat turn is genuinely open (the `turning` predicate — one source
     /// for the snapshot and the interrupt-sentinel guard).
     pub(super) fn turn_open(&self) -> bool {
@@ -90,9 +95,11 @@ impl EngineTask {
         self.state.error = format!("Transcript resync required: {reason}");
         let stored = self.state.stored_id.clone();
         if !stored.is_empty() {
-            let _ = self
-                .inbox_tx
-                .send(Inbox::Op(ChatOp::ResumeSession { session_id: stored }));
+            let generation = self.current_gen();
+            let _ = self.inbox_tx.send(Inbox::Op(ChatOp::ResumeSession {
+                session_id: stored,
+                generation,
+            }));
         }
         self.mark_dirty();
     }
@@ -104,12 +111,21 @@ impl EngineTask {
             ChatOp::Queue { text } => self.op_queue(text).await,
             ChatOp::Interrupt => self.op_interrupt().await,
             ChatOp::NewSession => self.reset_for_new_session(),
-            ChatOp::ResumeSession { session_id } => {
+            ChatOp::ResumeSession {
+                session_id,
+                generation,
+            } => {
+                // A newer switch was clicked while this one waited in the
+                // inbox: its history must never load (the newer one owns
+                // the transcript).
+                if generation != self.current_gen() {
+                    return;
+                }
                 // Same drop-on-switch rule (the switch intent, before the
                 // flow — mobile's poll refreshes into the new session but
                 // the desktop has no cadence).
                 self.processes.clear();
-                let _ = self.resume_flow(session_id).await;
+                let _ = self.resume_flow(session_id, generation).await;
                 self.mark_dirty();
             }
             ChatOp::ReloadSessions => self.reload_registry().await,

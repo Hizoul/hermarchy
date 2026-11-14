@@ -17,6 +17,7 @@ mod chat_engine;
 mod chat_export;
 mod chat_prompts;
 mod chat_rows;
+mod chat_terminal;
 mod chrome;
 mod config;
 mod config_bridge;
@@ -27,6 +28,7 @@ mod drafts;
 mod kanban;
 mod kanban_bridge;
 mod kanban_events;
+mod kanban_log;
 mod kanban_nav;
 mod keys;
 mod keys_bridge;
@@ -65,6 +67,8 @@ mod toolsets;
 mod toolsets_bridge;
 mod usage;
 mod window_alert;
+mod worker_bridge;
+mod worker_view;
 
 use cxx_qt_lib::{QFont, QGuiApplication, QQmlApplicationEngine, QString, QUrl};
 use std::sync::atomic::Ordering;
@@ -131,6 +135,16 @@ fn screenshot_qml_url() -> String {
 }
 
 fn main() {
+    connect::install_session_rotation_hook();
+    // Qt's font database logs "OpenType support missing ... script 18" (script 18
+    // = Sinhala) for installed monospace faces while it resolves the generic
+    // "monospace" family. It is a font-selection notice, not a rendering failure.
+    // Silence only that category; other Qt warnings stay visible. Set before any
+    // Qt object exists and only when the user has not set rules.
+    if std::env::var_os("QT_LOGGING_RULES").is_none() {
+        // SAFETY: single-threaded startup, before any Qt object or thread exists.
+        unsafe { std::env::set_var("QT_LOGGING_RULES", "qt.text.font.db.warning=false") };
+    }
     // Parse and isolate BEFORE any Qt object exists (card Q0 --screenshot).
     let screenshot = match screenshot::parse_args(&std::env::args().collect::<Vec<_>>()) {
         Ok(request) => request,
@@ -291,8 +305,9 @@ fn main() {
         // KanbanSmoke driver quits (verdict in the KANBANSMOKE_* statics).
         // A plain thread watchdog covers a BROKEN page load (CronSmoke
         // precedent).
+        // t_4379e8a5: 60 s, the live-log steps wait on real 2.5 s polls.
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_secs(60));
             if !KANBANSMOKE_DONE.load(Ordering::SeqCst) {
                 eprintln!("kanbansmoke FAILED: watchdog timeout — the driver never finished");
                 std::process::exit(2);

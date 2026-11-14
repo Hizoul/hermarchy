@@ -35,14 +35,25 @@ HScrollView {
     // Whether Tab lands on the chips. A multi-select row sits inside its
     // section's own focus order, so it turns this off.
     property bool tabStops: true
+    // Answer prompts: a click always picks (even on `selectedIndex`), and
+    // Enter/Space never answer straight from focus. The first Enter/Space on
+    // a focused option emits `keySelected` (the caller arms it, drawn with the
+    // selected fill); Enter/Space on the armed option emits `picked`.
+    property bool armOnKey: false
+    property bool alwaysPick: false
 
     readonly property int count: labels.length
 
     signal picked(int index, string text)
+    signal keySelected(int index)
     signal spaceToggled(int index, var event)
 
     function isOn(index) {
         return row.multi && row.selectedTexts.indexOf(row.labels[index]) !== -1
+    }
+
+    function isActivateKey(key) {
+        return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
     }
 
     // The option button at `index`, or null when it is not built yet.
@@ -87,7 +98,7 @@ HScrollView {
                 highlighted: !row.multi && index === row.selectedIndex
                 activeFocusOnTab: row.tabStops
                 onClicked: {
-                    if (row.multi || index !== row.selectedIndex)
+                    if (row.multi || row.alwaysPick || index !== row.selectedIndex)
                         row.picked(index, text)
                 }
                 onActiveFocusChanged: {
@@ -96,10 +107,23 @@ HScrollView {
                 }
                 // Space toggles a multi-select chip; the caller accepts the key
                 // when it consumed it, so the button's own click does not fire.
+                // An answer row takes Enter/Space itself (armOnKey), so the
+                // button's built-in key-to-click never answers from focus.
                 Keys.priority: Keys.BeforeItem
                 Keys.onPressed: (event) => {
-                    if (row.multi && event.key === Qt.Key_Space)
+                    if (row.multi && event.key === Qt.Key_Space) {
                         row.spaceToggled(index, event)
+                    } else if (row.armOnKey && row.isActivateKey(event.key)) {
+                        event.accepted = true
+                        if (index === row.selectedIndex)
+                            row.picked(index, text)
+                        else
+                            row.keySelected(index)
+                    }
+                }
+                Keys.onReleased: (event) => {
+                    if (row.armOnKey && row.isActivateKey(event.key))
+                        event.accepted = true
                 }
             }
         }

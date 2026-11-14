@@ -199,6 +199,13 @@ struct Files {
     secrets: SecretsDoc,
 }
 
+type OpenRegistry = Mutex<std::collections::HashMap<PathBuf, std::sync::Weak<Mutex<Files>>>>;
+
+fn open_registry() -> &'static OpenRegistry {
+    static REGISTRY: std::sync::OnceLock<OpenRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
 /// Mutable handle over the two TOML files. Cheap to clone (shares state);
 /// a fresh [`ProfileStore::open`] is the "restart" path (state re-read from
 /// disk). All read-modify-write cycles run under one lock.
@@ -248,9 +255,25 @@ impl ProfileStore {
             }
         };
 
+        // Share the live in-memory state per directory: a second open while
+        // one handle is alive must not persist a stale copy over newer data
+        // (e.g. a session cookie rotated through the other handle).
+        let key = dir.to_path_buf();
+        let files = {
+            let mut registry = open_registry().lock().expect("profile registry poisoned");
+            registry.retain(|_, weak| weak.strong_count() > 0);
+            match registry.get(&key).and_then(std::sync::Weak::upgrade) {
+                Some(shared) => shared,
+                None => {
+                    let shared = std::sync::Arc::new(Mutex::new(Files { profiles, secrets }));
+                    registry.insert(key, std::sync::Arc::downgrade(&shared));
+                    shared
+                }
+            }
+        };
         let store = Self {
             dir: dir.to_path_buf(),
-            files: std::sync::Arc::new(Mutex::new(Files { profiles, secrets })),
+            files,
         };
         // Persist the fresh empty docs so the files exist with 0600 from the
         // very first run (a missing-file read is tolerable, but writing the
@@ -318,6 +341,34 @@ impl ProfileStore {
             files.secrets.profiles.insert(id, secrets);
         }
         self.persist(&files)
+    }
+
+    /// Replace the session cookie of the Ticket-mode profile saved for
+    /// `base_url`, when the dashboard rotated it. Returns `Ok(true)` when a
+    /// value was written; unknown endpoints, token-mode profiles and an
+    /// unchanged cookie are no-ops (`Ok(false)`).
+    pub fn update_session_cookie(&self, base_url: &str, cookie: &str) -> Result<bool, StoreError> {
+        let cookie = cookie.trim();
+        if cookie.is_empty() {
+            return Ok(false);
+        }
+        let mut files = self.lock_files();
+        let Some(profile) = files
+            .profiles
+            .profiles
+            .iter()
+            .find(|p| p.base_url == base_url && p.auth_mode == ProfileAuthMode::Ticket)
+            .map(|p| p.id.clone())
+        else {
+            return Ok(false);
+        };
+        let entry = files.secrets.profiles.entry(profile).or_default();
+        if entry.session_cookie.as_deref() == Some(cookie) {
+            return Ok(false);
+        }
+        entry.session_cookie = Some(cookie.to_owned());
+        self.persist(&files)?;
+        Ok(true)
     }
 
     /// Delete a profile and its secrets. Deleting the selected profile
@@ -518,5 +569,126 @@ mod open_default_tests {
     #[test]
     fn open_from_env_without_home_or_xdg_is_an_error() {
         assert!(ProfileStore::open_from_env(None, None).is_err());
+    }
+}
+
+#[cfg(test)]
+mod session_rotation_tests {
+    use super::{ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore};
+    use std::path::PathBuf;
+
+    fn dir(tag: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!(
+            "hermes-rotation-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn profile(id: &str, base: &str, mode: ProfileAuthMode) -> ConnectionProfile {
+        // Test base URLs are always `http://<host>:<port>/`.
+        let authority = base.trim_start_matches("http://").trim_end_matches('/');
+        let (host, port) = authority.rsplit_once(':').unwrap();
+        ConnectionProfile {
+            id: id.to_owned(),
+            name: "t".to_owned(),
+            host: host.to_owned(),
+            port: port.parse().unwrap(),
+            base_url: base.to_owned(),
+            auth_mode: mode,
+        }
+    }
+
+    #[test]
+    fn rotated_cookie_is_written_for_the_matching_gated_profile_only() {
+        let d = dir("write");
+        let store = ProfileStore::open(&d).unwrap();
+        store
+            .upsert(
+                profile("p-gated", "http://10.0.0.2:9119/", ProfileAuthMode::Ticket),
+                Some(ProfileSecrets {
+                    token: None,
+                    session_cookie: Some("login-time".to_owned()),
+                }),
+            )
+            .unwrap();
+        store
+            .upsert(
+                profile("p-token", "http://10.0.0.3:9119/", ProfileAuthMode::Token),
+                Some(ProfileSecrets {
+                    token: Some("bearer".to_owned()),
+                    session_cookie: None,
+                }),
+            )
+            .unwrap();
+
+        // Unknown endpoint and token-mode profile: no-ops.
+        assert!(
+            !store
+                .update_session_cookie("http://10.9.9.9:9119/", "x")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .update_session_cookie("http://10.0.0.3:9119/", "x")
+                .unwrap()
+        );
+        // Matching gated profile: written once, then unchanged.
+        assert!(
+            store
+                .update_session_cookie("http://10.0.0.2:9119/", "rotated")
+                .unwrap()
+        );
+        assert!(
+            !store
+                .update_session_cookie("http://10.0.0.2:9119/", "rotated")
+                .unwrap()
+        );
+        assert_eq!(
+            store.secrets_for("p-gated").session_cookie.as_deref(),
+            Some("rotated")
+        );
+
+        // Survives a restart (fresh open re-reads disk).
+        drop(store);
+        let reopened = ProfileStore::open(&d).unwrap();
+        assert_eq!(
+            reopened.secrets_for("p-gated").session_cookie.as_deref(),
+            Some("rotated")
+        );
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn live_handles_share_state_so_a_stale_copy_cannot_clobber_a_rotation() {
+        let d = dir("shared");
+        let a = ProfileStore::open(&d).unwrap();
+        a.upsert(
+            profile("p-gated", "http://10.0.0.2:9119/", ProfileAuthMode::Ticket),
+            Some(ProfileSecrets {
+                token: None,
+                session_cookie: Some("login-time".to_owned()),
+            }),
+        )
+        .unwrap();
+        // Second handle opened while the first is alive.
+        let b = ProfileStore::open(&d).unwrap();
+        assert!(
+            b.update_session_cookie("http://10.0.0.2:9119/", "rotated")
+                .unwrap()
+        );
+        // The first handle's later write must keep the rotated cookie.
+        a.set_selected(Some("p-gated")).unwrap();
+        assert_eq!(
+            a.secrets_for("p-gated").session_cookie.as_deref(),
+            Some("rotated")
+        );
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

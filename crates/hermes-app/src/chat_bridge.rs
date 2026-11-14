@@ -62,6 +62,9 @@ pub mod qobject {
         // Tool rows: the command (or, while running, the live preview line);
         // "" for other rows. Computed in Rust so QML stays a dumb view.
         #[qproperty(QStringList, row_details, cxx_name = "rowDetails", READ, NOTIFY = chat_changed)]
+        // Shell tool rows: the command block as JSON (`{cmds,out,exit,more}`,
+        // see chat_terminal::TerminalView::to_json); "" for other rows.
+        #[qproperty(QStringList, row_terminals, cxx_name = "rowTerminals", READ, NOTIFY = chat_changed)]
         // mobile #1696: per-row JSON array of resolved `MEDIA:` files
         // ([{url,name,image}]; "[]" = none), parallel to rowIds.
         #[qproperty(QStringList, row_media, cxx_name = "rowMedia", READ, NOTIFY = chat_changed)]
@@ -195,6 +198,9 @@ pub mod qobject {
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // The composer toolbar's model label (empty until a model is known).
         #[qproperty(QString, session_model, cxx_name = "sessionModel", READ, NOTIFY = chat_changed)]
+        // A session switch is loading its history: the transcript is cleared
+        // and the screen shows the loading state until the new rows arrive.
+        #[qproperty(bool, loading, READ, NOTIFY = chat_changed)]
         // ── chatsmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, chatsmoke, READ, NOTIFY = chat_changed)]
         // ── chat export: the save dialog's starting file URL (folder +
@@ -426,6 +432,13 @@ pub mod qobject {
         #[cxx_name = "promptChoiceAt"]
         fn prompt_choice_at(&self, index: i32, section: i32, digit: i32) -> QString;
 
+        /// Card t_9605dcfa: the Alt+digit range the choice row names for prompt
+        /// row `index` ("Alt+1–4"), derived from the same bound that answers
+        /// the digits. Empty when the prompt offers no choices.
+        #[qinvokable]
+        #[cxx_name = "promptChoiceKeys"]
+        fn prompt_choice_keys(&self, index: i32) -> QString;
+
         /// Card t_1f7cf180: Space may toggle the choice of this section.
         #[qinvokable]
         #[cxx_name = "promptCanToggle"]
@@ -455,6 +468,7 @@ pub struct ChatRust {
     row_image_paths: QStringList,
     row_details: QStringList,
     row_media: QStringList,
+    row_terminals: QStringList,
     row_statuses: QStringList,
     active: bool,
     stored_id: QString,
@@ -493,6 +507,7 @@ pub struct ChatRust {
     usage_unavailable: bool,
     export_url: QString,
     session_model: QString,
+    loading: bool,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
     engine: ChatEngine,
@@ -537,6 +552,7 @@ impl Default for ChatRust {
             row_reasonings: QStringList::default(),
             row_image_paths: QStringList::default(),
             row_details: QStringList::default(),
+            row_terminals: QStringList::default(),
             row_media: QStringList::default(),
             row_statuses: QStringList::default(),
             active: false,
@@ -577,6 +593,7 @@ impl Default for ChatRust {
             export_url: QString::default(),
             pending_export: None,
             session_model: QString::default(),
+            loading: false,
             chatsmoke,
             engine,
             engine_rx,
@@ -612,9 +629,19 @@ impl qobject::Chat {
             }
             last.map(|snapshot| (snapshot, exported))
         };
-        let Some((snapshot, exported)) = newest else {
+        let Some((mut snapshot, exported)) = newest else {
             return;
         };
+        // Switch gate: rows (and the identity they belong to) show only for
+        // the newest switch once its load finished. A snapshot from an older
+        // switch, or from a load still in flight, keeps the cleared transcript.
+        let loaded =
+            !snapshot.loading && snapshot.rows_gen == self.as_ref().rust().engine.switch_gen();
+        if !loaded {
+            snapshot.rows.clear();
+            snapshot.stored_id.clear();
+            snapshot.title.clear();
+        }
         let gateway_label = snapshot.gateway_label;
         self.as_mut().rust_set(|rust| {
             rust.row_ids = qsl(snapshot.rows.iter().map(|r| r.id.clone()));
@@ -635,6 +662,10 @@ impl qobject::Chat {
                     r.detail.clone()
                 }
             }));
+            rust.row_terminals = qsl(snapshot
+                .rows
+                .iter()
+                .map(|r| r.terminal.as_ref().map(|t| t.to_json()).unwrap_or_default()));
             rust.row_media = qsl(snapshot
                 .rows
                 .iter()
@@ -704,6 +735,7 @@ impl qobject::Chat {
             rust.usage_unavailable = snapshot.usage.unavailable;
             rust.session_model =
                 QString::from(snapshot.session_model.as_deref().unwrap_or_default());
+            rust.loading = !loaded;
         });
         if let Some(file) = exported {
             let url = chat_export::path_to_file_url(
@@ -770,8 +802,28 @@ impl qobject::Chat {
         self.as_mut().chat_changed();
     }
 
+    /// Session switch. The old transcript leaves the screen right here, on
+    /// click, before the engine has started loading the new history: the
+    /// loading state shows until the pump applies the target's rows.
     pub fn open_session(mut self: Pin<&mut Self>, session_id: &QString) {
         self.as_mut().rust_mut().get_mut().end_recall();
+        self.as_mut().rust_set(|rust| {
+            rust.row_ids = QStringList::default();
+            rust.row_kinds = QStringList::default();
+            rust.row_texts = QStringList::default();
+            rust.row_code_blocks = QStringList::default();
+            rust.row_statuses = QStringList::default();
+            rust.row_raws = QStringList::default();
+            rust.row_times = QStringList::default();
+            rust.row_reasonings = QStringList::default();
+            rust.row_image_paths = QStringList::default();
+            rust.row_details = QStringList::default();
+            rust.row_media = QStringList::default();
+            rust.row_terminals = QStringList::default();
+            rust.stored_id = QString::default();
+            rust.title = QString::default();
+            rust.loading = true;
+        });
         self.as_ref()
             .rust()
             .engine
@@ -858,6 +910,12 @@ impl qobject::Chat {
             .unwrap_or_default()
     }
 
+    pub fn prompt_choice_keys(&self, index: i32) -> QString {
+        self.prompt_model(index)
+            .map(|kind| QString::from(crate::chat_prompts::prompt_choice_keys(kind).as_str()))
+            .unwrap_or_default()
+    }
+
     pub fn prompt_can_toggle(&self, index: i32, section: i32) -> bool {
         let (Some(kind), Some(section)) = (self.prompt_model(index), Self::section_arg(section))
         else {
@@ -887,6 +945,11 @@ impl qobject::Chat {
             palette_open: false,
             switcher_open: false,
             prompt_pending: !self.rust().prompt_ids.is_empty(),
+            // The kanban confirm prompt is never open on the chat screen.
+            confirm_open: false,
+            log_open: false,
+            // The probe answers for the composer (no transcript focus).
+            transcript_focus: false,
             slash_open: false,
             current_screen: crate::shortcuts::SCREENS[0].id,
         };

@@ -62,6 +62,9 @@ use tokio::sync::mpsc as tio_mpsc;
 
 use crate::connect::AUTH_STALE_MESSAGE;
 use crate::kanban_events::{EventsClient, TailDebug, TailStatus};
+use crate::kanban_log::{
+    LOG_TAIL_DEFAULT, LOG_TAIL_FULL, content_digest, meta_line, strip_ansi, truncation_note,
+};
 
 // ── Constants (mobile parity, card-locked) ───────────────────────────────────
 
@@ -854,6 +857,8 @@ pub struct TaskDetailView {
     pub error: String,
     /// A comment/answer/action fetch in flight (buttons disable).
     pub busy: bool,
+    /// t_d9c20e3c: the worker session of the open run ("" = no run, hidden).
+    pub worker_session: String,
     /// The deferred task-log tail + its tail_state-style debug line
     /// (`exists=<bool> truncated=<bool> size=<n>`). `log_loaded` gates a
     /// second fetch.
@@ -868,6 +873,33 @@ pub struct TaskDetailView {
 /// Map a typed detail response into the view (the ONLY mapper both fixture
 /// and real fetches run through — wire-shape honesty).
 pub fn detail_view_from(response: KanbanTaskDetailResponse) -> TaskDetailView {
+    let worker_session = worker_session_id(!response.runs.is_empty(), &response.events);
+    let mut view = detail_view_inner(response);
+    view.worker_session = worker_session;
+    view
+}
+
+/// t_d9c20e3c: the worker session the open task is running in, read from the
+/// newest `owner_admitted` event (its payload carries `session_id`). "" when
+/// the task has no run or the event carries no session.
+pub fn worker_session_id(has_run: bool, events: &[KanbanDetailEvent]) -> String {
+    if !has_run {
+        return String::new();
+    }
+    events
+        .iter()
+        .filter(|event| event.kind == "owner_admitted")
+        .max_by_key(|event| event.created_at)
+        .and_then(|event| event.payload.as_ref())
+        .and_then(|payload| payload.get("session_id"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|sid| !sid.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_default()
+}
+
+fn detail_view_inner(response: KanbanTaskDetailResponse) -> TaskDetailView {
     let Some(task) = response.task else {
         return TaskDetailView::default();
     };
@@ -956,6 +988,18 @@ pub enum KanbanOp {
     ApplyAction { action: String, summary: String },
     /// The log expander's deferred fetch (tail 16384, E1.3 read-only).
     TaskLog,
+    /// t_4379e8a5: the maximized live log opens (polls once at once).
+    LogOpen,
+    /// The live log closes: polling stops (ops are serial, so a tick queued
+    /// behind this op finds the view closed and does nothing).
+    LogClose,
+    /// One live-log poll. `tick` = from the follow timer: skipped unless
+    /// follow mode is on. Explicit polls (open, tail change) always fetch.
+    LogPoll { tick: bool },
+    /// Follow mode on/off (the timer's gate).
+    LogSetFollow { on: bool },
+    /// Tail size: `full` = the "Load full log" tail, else the default tail.
+    LogSetFull { full: bool },
     /// --kanbansmoke: canned boards/board/event batches, no sockets, no
     /// stores.
     StartFixture,
@@ -1024,6 +1068,8 @@ pub struct KanbanSnapshot {
     // ── E2.5 task detail (the drill-in page; parallel vectors on the bridge) ──
     pub detail_open: bool,
     pub detail_task_id: String,
+    /// t_d9c20e3c: the open task's worker session ("" = hidden).
+    pub detail_worker_session: String,
     pub detail_title: String,
     pub detail_body: String,
     pub detail_status: String,
@@ -1052,6 +1098,8 @@ pub struct KanbanSnapshot {
     /// Fixture-only wire introspection ("" in real mode).
     pub detail_action_wire: String,
     pub detail_comment_wire: String,
+    /// t_4379e8a5: the maximized live log (closed = `open: false`).
+    pub log_live: LogLive,
 }
 
 #[derive(Default)]
@@ -1072,7 +1120,39 @@ pub struct KanbanEngineConfig {
 pub struct KanbanEngine {
     rx: Arc<Mutex<mpsc::Receiver<KanbanSnapshot>>>,
     ops: tio_mpsc::UnboundedSender<Inbox>,
+    /// t_4379e8a5: a live-log poll is queued or in flight. A follow tick is
+    /// dropped while one is, so a slow fetch never piles ticks up.
+    log_busy: Arc<std::sync::atomic::AtomicBool>,
     _rt: Runtime,
+}
+
+/// t_4379e8a5: the maximized live log, as the snapshot carries it. `rev`
+/// moves only when the stripped text changed, so the QML re-renders on change.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LogLive {
+    pub open: bool,
+    pub follow: bool,
+    pub full: bool,
+    pub tail: i64,
+    pub text: String,
+    pub rev: i32,
+    pub meta: String,
+    pub note: String,
+    /// Completed polls (successful or failed). Smoke: stops when following stops.
+    pub polls: i32,
+}
+
+/// The engine-owned state of the open live log (None = closed).
+struct LogViewState {
+    task_id: String,
+    follow: bool,
+    tail: i64,
+    text: String,
+    digest: u64,
+    rev: i32,
+    meta: String,
+    note: String,
+    polls: i32,
 }
 
 /// The active events-tail wiring (loop-owned; one per ACTIVATION).
@@ -1151,6 +1231,10 @@ struct EngineTask {
     fixture_nudges: u64,
     fixture_events_seen: u64,
     dirty: bool,
+    /// t_4379e8a5: the open live log (None = closed).
+    log_view: Option<LogViewState>,
+    /// Shared with the handle: a live-log poll is queued or in flight.
+    log_busy: Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn engine_task(
@@ -1160,6 +1244,7 @@ fn engine_task(
     fixture_tx: tio_mpsc::Sender<KanbanFixtureEvent>,
     fixture_rx: tio_mpsc::Receiver<KanbanFixtureEvent>,
     snapshot_tx: mpsc::Sender<KanbanSnapshot>,
+    log_busy: Arc<std::sync::atomic::AtomicBool>,
 ) -> EngineTask {
     EngineTask {
         fixture: false,
@@ -1202,6 +1287,8 @@ fn engine_task(
         fixture_nudges: 0,
         fixture_events_seen: 0,
         dirty: true,
+        log_view: None,
+        log_busy,
     }
 }
 
@@ -1215,6 +1302,7 @@ impl KanbanEngine {
         let (ops_tx, ops_rx) = tio_mpsc::unbounded_channel();
         let (fixture_tx, fixture_rx) = tio_mpsc::channel(16);
         let rt = Runtime::new().expect("tokio runtime for the kanban engine");
+        let log_busy = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if !std::env::args().any(|arg| arg == "--selftest") {
             let task = engine_task(
                 cfg,
@@ -1223,6 +1311,7 @@ impl KanbanEngine {
                 fixture_tx,
                 fixture_rx,
                 snapshot_tx,
+                log_busy.clone(),
             );
             // Spawn via the HANDLE (a plain #[test] thread has no runtime
             // context — tokio::spawn would panic; the sessions/logs rule).
@@ -1231,6 +1320,7 @@ impl KanbanEngine {
         KanbanEngine {
             rx: Arc::new(Mutex::new(rx)),
             ops: ops_tx,
+            log_busy,
             _rt: rt,
         }
     }
@@ -1316,6 +1406,40 @@ impl KanbanEngine {
 
     pub fn fetch_task_log(&self) {
         let _ = self.ops.send(Inbox::Op(KanbanOp::TaskLog));
+    }
+
+    /// Maximize: open the live log for the open detail (polls at once).
+    pub fn open_task_log(&self) {
+        self.log_busy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.ops.send(Inbox::Op(KanbanOp::LogOpen));
+    }
+
+    pub fn close_task_log(&self) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::LogClose));
+    }
+
+    /// The follow timer's tick: dropped while a poll is already queued.
+    pub fn tick_task_log(&self) {
+        if self
+            .log_busy
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let _ = self.ops.send(Inbox::Op(KanbanOp::LogPoll { tick: true }));
+    }
+
+    pub fn set_task_log_follow(&self, on: bool) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::LogSetFollow { on }));
+    }
+
+    /// Switch the tail (1 MiB "Load full log" or back to the default) and
+    /// fetch it at once.
+    pub fn set_task_log_full(&self, full: bool) {
+        self.log_busy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = self.ops.send(Inbox::Op(KanbanOp::LogSetFull { full }));
     }
 }
 
@@ -1417,6 +1541,7 @@ impl EngineTask {
             board,
             detail_open: self.detail.is_some(),
             detail_task_id: detail.id,
+            detail_worker_session: detail.worker_session,
             detail_title: detail.title,
             detail_body: detail.body,
             detail_status: detail.status,
@@ -1444,6 +1569,20 @@ impl EngineTask {
             detail_log_hint: detail.log_hint,
             detail_action_wire: self.detail_wire_action.clone(),
             detail_comment_wire: self.detail_wire_comment.clone(),
+            log_live: self
+                .log_view
+                .as_ref()
+                .map_or_else(LogLive::default, |view| LogLive {
+                    open: true,
+                    follow: view.follow,
+                    full: view.tail == LOG_TAIL_FULL,
+                    tail: view.tail,
+                    text: view.text.clone(),
+                    rev: view.rev,
+                    meta: view.meta.clone(),
+                    note: view.note.clone(),
+                    polls: view.polls,
+                }),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }
@@ -1508,6 +1647,28 @@ impl EngineTask {
                 self.op_apply_action(&action, &summary).await;
             }
             KanbanOp::TaskLog => self.op_task_log().await,
+            KanbanOp::LogOpen => self.op_log_open().await,
+            KanbanOp::LogClose => {
+                self.log_view = None;
+                self.mark_dirty();
+            }
+            KanbanOp::LogPoll { tick } => self.op_log_poll(tick).await,
+            KanbanOp::LogSetFollow { on } => {
+                if let Some(view) = self.log_view.as_mut() {
+                    view.follow = on;
+                }
+                self.mark_dirty();
+            }
+            KanbanOp::LogSetFull { full } => {
+                if let Some(view) = self.log_view.as_mut() {
+                    view.tail = if full {
+                        LOG_TAIL_FULL
+                    } else {
+                        LOG_TAIL_DEFAULT
+                    };
+                }
+                self.op_log_poll(false).await;
+            }
             KanbanOp::StartFixture => self.start_fixture(),
             KanbanOp::DebugEvents => {
                 if self.fixture {
@@ -2115,7 +2276,101 @@ impl EngineTask {
 
     fn op_close_detail(&mut self) {
         self.detail = None;
+        // Closing the detail closes the maximized log with it.
+        self.log_view = None;
         self.mark_dirty();
+    }
+
+    /// Maximize: the live log for the open detail, follow on, one poll now.
+    async fn op_log_open(&mut self) {
+        let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
+            self.log_busy
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+            return;
+        };
+        self.log_view = Some(LogViewState {
+            task_id,
+            follow: true,
+            tail: LOG_TAIL_DEFAULT,
+            text: String::new(),
+            digest: 0,
+            rev: 0,
+            meta: String::new(),
+            note: String::new(),
+            polls: 0,
+        });
+        self.op_log_poll(false).await;
+    }
+
+    /// One live-log fetch. A tick is skipped when follow is off or the view
+    /// is closed; explicit polls fetch whenever the view is open. Only a
+    /// CHANGED text bumps `rev`, so the QML re-renders on change alone.
+    async fn op_log_poll(&mut self, tick: bool) {
+        self.fetch_live_log(tick).await;
+        self.log_busy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    async fn fetch_live_log(&mut self, tick: bool) {
+        let Some(view) = self.log_view.as_ref() else {
+            return;
+        };
+        if tick && !view.follow {
+            return;
+        }
+        let task_id = view.task_id.clone();
+        let tail = view.tail;
+        let board = self.selected_board.clone();
+        let outcome = if self.fixture {
+            Ok(self.fixture_live_log(&task_id))
+        } else {
+            match self.rest.as_ref() {
+                Some(rest) => rest
+                    .get_kanban_task_log(&task_id, tail, board.as_deref())
+                    .await
+                    .map(|log| (log.exists, log.truncated, log.size_bytes, log.content))
+                    .map_err(|err| format!("fetch failed: {err}")),
+                None => Err("no connection".to_owned()),
+            }
+        };
+        let Some(view) = self.log_view.as_mut() else {
+            return;
+        };
+        view.polls += 1;
+        match outcome {
+            Ok((exists, truncated, size_bytes, content)) => {
+                let text = strip_ansi(&content);
+                let digest = content_digest(&text);
+                if digest != view.digest || text != view.text {
+                    view.digest = digest;
+                    view.text = text;
+                    view.rev += 1;
+                }
+                view.meta = meta_line(exists, size_bytes, truncated, tail);
+                view.note = truncation_note(exists, truncated, tail);
+            }
+            Err(note) => view.note = note,
+        }
+        self.mark_dirty();
+    }
+
+    /// Fixture (smoke): the canned log for any task, with one more line per
+    /// poll, so the smoke sees the text move while following and stop
+    /// moving when following stops. Its ANSI codes prove the strip.
+    fn fixture_live_log(&self, _task_id: &str) -> (bool, bool, i64, String) {
+        let polls = self.log_view.as_ref().map_or(0, |view| view.polls);
+        let mut content = String::new();
+        for line in 1..=40 {
+            content.push_str(&format!(
+                "\x1b[2mspawn {line:02}\x1b[0m: canned worker output\n"
+            ));
+        }
+        // `polls` counts the polls before this one: the first poll shows tick 1.
+        for tick in 1..=polls + 1 {
+            content.push_str(&format!("\x1b[32mlive tick {tick}\x1b[0m\n"));
+        }
+        let size = content.len() as i64;
+        (true, false, size, content)
     }
 
     /// The SHARED detail fetch (open / post-mutation re-fetch). Errors
@@ -2755,9 +3010,11 @@ impl EngineTask {
                     {"id": 21, "kind": "created", "payload": {"status": "todo"}, "created_at": 10},
                     {"id": 22, "kind": "unblocked",
                      "payload": {"status": "ready", "resume_status": "ready"}, "created_at": 20},
-                    {"id": 23, "kind": "completed", "created_at": 30}
+                    {"id": 23, "kind": "completed", "created_at": 30},
+                    {"id": 24, "kind": "owner_admitted", "created_at": 15,
+                     "payload": {"session_id": "fx-worker-1"}}
                 ],
-                "runs": []
+                "runs": [{"id": 9, "status": "done"}]
             })),
             _ => None,
         };

@@ -5255,6 +5255,7 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 - Screenshot hook: `--screenshot kanban out.png --open-task <id>` opens that
   task's drill-in before the capture (Screenshot.qml; the Rust parser ignores
   the extra argv).
+- Confirm prompt keys (registry scope `ConfirmDialog`): while the drill-in's confirm (Block or Archive) is open, Enter runs the gated action, Esc and Backspace cancel it. The detail reports the flag with `shell.setConfirmOpen`; the scope needs the kanban screen and no palette/switcher. Screenshot hook: `--screenshot kanban out.png --open-task <id> --confirm Archive` raises the prompt before the capture (`--overlay palette` adds the `?` list).
 
 ## Chat transcript view (card Q5)
 
@@ -5353,7 +5354,7 @@ Traced mobile sources (`../mobile/`, read-only); contract = `crates/hermes-proto
 - Model moved out of `chat.rs` into `chat_prompts.rs` (pure refactor, `:recycle:` commit). The engine (`chat_engine.rs`) still answers prompts; the bridge publishes them as parallel rows.
 - Bridge rows (`chat_bridge.rs`): `promptIds`, `promptKinds`, `promptTitles`, `promptDetails`, `promptChoices`, `promptFlags` (Q9) plus `promptLabels` (button text per choice, `choice_label`: once → "Allow once", session → "Allow for session", always → "Always allow", deny → "Deny") and `promptHints` (smart-denied hint, empty otherwise). Choice lists are U+001F-joined like Q9.
 - Blocks (`qml/ChatPromptList.qml`, `qml/ChatPromptBlock.qml`): one block per pending prompt above the composer, oldest first. Approval: "Approval needed" heading, description, command in a read-only selectable mono TextEdit, smart-denied hint, one button per offered choice, keyboard hint line. Border 1px `Theme.colorWarning`. Clarify: question, choice buttons, free-text field (Enter submits, trimmed; empty input is ignored), border 1px `Theme.colorAccent`.
-- Answering leaves a dim system row in the transcript (`chat_prompts::approval_record` / `clarify_record`): "Approved once: <command>", "Approved for session: …", "Always approved: …", "Denied: …", "Answered “<question>”: <text>". Server-request answers record at send time; legacy answers record when `approval.respond` / `clarify.respond` settles (`ChatOp::PromptSettled { record }`).
+- Answering leaves a dim system row in the transcript (`chat_prompts::approval_record` / `clarify_record`): "Approved once: <command>", "Approved for session: …", "Always approved: …", "Denied: …", "Answered “<question>”: <text>". Server-request answers record only after the same-id result frame is written to the socket (`ChatOp::PromptSettled`, see the card t_e5756aea section at the end); legacy answers record when `approval.respond` / `clarify.respond` settles.
 - Keys (registry, scope `Scope::ChatPrompt`: chat screen current, no popup, a prompt pending; the shell reports the flag through `shell.setPromptPending`, set by ChatScreen on attach and on every chat change): Alt+1..4 choose the n-th choice of the FIRST prompt, Alt+Y allow once, Alt+N deny, Tab moves focus into the first block. Ctrl+Enter is deliberately not an approve key. Alt chords and Tab are forwarded from the composer while a prompt waits. An allow-once on a clarify (no `once` choice) is a no-op and the key falls through.
 - Notifications: a NEW approval (no matching card by server request id or request id; replays and same-id upgrades do not notify) fires `Notice::ApprovalNeeded` through the Q8 gate when the window is inactive. Summary "Hermes needs approval", body = the command (whitespace collapsed, cut). Rate key `approval:<session>`. Clarify prompts do not notify (not in the Q10 spec).
 - `approval.cancelled` (x-notifications, payload `request_ids`) is now parsed (`GatewayEvent::ApprovalCancelled` → `EngineState::cancel_approvals`): listed approvals leave the transcript, clarify prompts and unlisted approvals stay. DEVIATION from mobile, which does not parse it (no reference under `app/src/main/java`); desktop follows the openrpc contract instead.
@@ -5999,8 +6000,8 @@ Desktop as built:
   smokes). `--screenshot chat /tmp/shots/clarify-6-options-light.png --prompts clarify
   --theme-fixture light` shows all six options on one line, no overflow affordance,
   nothing clipped.
-- Known, not changed: the clarify hint still reads "Alt+1–4 choose" while six options
-  are offered; only the first four are digit-keyed. Pre-existing text, separate card.
+- Fixed later in card t_9605dcfa (see "Clarify hint key range" below): the hint text
+  was stale. Digits 1–9 were already registered; only the hint said "Alt+1–4".
 
 ## Mobile v3.0.2 parity audit (card t_68b2cd1e, 2026-11-11)
 
@@ -6026,3 +6027,54 @@ Result: no desktop code changed by this card. The only desktop change from the v
 - Mobile source: multi-select chips are a Compose `FlowRow` that wraps (`app/src/main/java/com/m57/hermescontrol/ui/chat/components/ClarifyBubble.kt`, ~line 147). Desktop intentionally diverges here, per card t_a80f1d9b: the batch chips used a QML `Flow` and wrapped long lists; they now share `HChoiceRow.qml` in multi mode, one line per chip with horizontal scroll and no overflow affordance, matching the single-choice row (`ExpressiveChoiceRow.kt`, ported in t_eb1bd4f5).
 - Multi-select semantics are unchanged: every click toggles its chip and emits `chat.toggleClarifyChoice`; Space on a focused chip is still the registry toggle (card t_1f7cf180).
 - The chip row takes no Tab stop (`tabStops: false`): focus enters the section via `focusFirst()`, as before.
+## Clarify hint key range (card t_9605dcfa, 2026-11-11)
+
+Decision: keep the existing registry scheme, Alt+1..9 for choices (Card Q10b
+batch clarify rows, `shortcuts.rs` `chat.prompt_choice_1`..`_9`). No new
+modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
+
+- Mobile reference: the choice row has no key hint of its own, so there is
+  no mobile shape to match. Desktop-only UI text.
+- `chat_prompts::choice_keys_hint(n)` derives the range from the same bound as
+  `choice_position` (1..=9): "" for 0 choices, "Alt+1" for 1, "Alt+1–N" with
+  N = min(n, 9). Options past 9 are mouse or Tab+Enter only.
+- `prompt_choice_keys` names the widest question of a batch, since the keys
+  answer whichever question is focused.
+- The hint is built in `ChatPromptBlock.qml` from `chat.promptChoiceKeys(index)`
+  (bridge invokable), and each part is omitted when empty: a free-text-only
+  clarify no longer shows "choose".
+- Unit tests: `choice_hint_names_exactly_the_keys_that_answer` and
+  `prompt_hint_follows_the_real_option_count` (chat_prompts.rs).
+- Shell tool rows (t_3db6ec4f, `crates/hermes-app/src/chat_terminal.rs`): the command block is read from `args.command` (else `context`) on `tool.start`, and the output from the `tool.complete` payload: `result` as an object (or a JSON string holding one) with `stdout` / `output` / `result_text`, `stderr`, `exit_code` / `exit`; a plain string `result` is stdout; optional `exit_codes` gives per-command codes. ASSUMED, not traced: the mobile tree has no shell-output shape (grep of ../mobile found none), so this follows the chatsmoke fixture and the terminal tool's own `{output, exit_code}` result. Confirm against a live gateway before relying on stdout/stderr separation (a combined `output` shows as stdout).
+- Worker read-only view probe (t_d9c20e3c, run 222), NOT RUN: the card's live probe needs the Hermes gateway, which the card's sandbox cannot reach. Evidence: `~/.hermes` is absent, and 127.0.0.1:9119, :9219 and :9220 all refuse connections (ConnectionRefusedError). The run's `owner_admitted` event carries `session_id` `local-f291883935a146ebcf9d6ae77cc3c54f4c3eea1e5e5dbb9731f44921ea747c36`; that session lives in the host state DB (`/home/mmb/.hermes/state.db`). Checks still open: `session.history` returns full tool output, `session.events.since` with a `last_seen` watermark returns events while the worker runs, and the worker session appears in `session.list`. Shapes for the first two are documented from mobile source above (`session.events.since` at ~L348, `session.history` at ~L1371) but unverified live.
+
+## Read-only worker view (card t_d9c20e3c, 2026-11-13)
+
+- Live probe: WAIVED by the owner (Matthias, card comment 2026-11-13 13:04: "no gateway test", he verifies manually). The shapes below are NOT verified against a live gateway. The owner checks them by hand. Nothing here was probed from the sandbox.
+- Worker session id: the newest `owner_admitted` event of the open task (`payload.session_id`, the run's session). Only read when the task has a run (`runs` non-empty), else hidden. Code: `kanban::worker_session_id`. The worker's runtime id and stored id are assumed equal for the event filter (unverified).
+- `session.history {session_id}` → `{count, messages: [...]}`, rows consumed by `chat::build_canonical_rows` (same as `session.resume`). Shape from `params.rs` `SessionHistoryResult`; mobile source ref: `WsMethods.kt:9` (name constant) and the ~L1371 history shape noted above. Unverified live: whether full tool output is present in history rows.
+- `session.events.since {session_id, last_seen?}` → `{events: [...], latest_seq, truncated, epoch}`. The viewer omits `last_seen` before the first batch. `truncated` or an epoch change → history refetch. Shape from `params.rs` `SessionEventsSinceResult`; mobile ref `SessionEventsSince.kt` (~L348 per the mobile note above). Unverified live: whether events for a session owned by another client are returned.
+- Viewer calls only `session.history` and `session.events.since` (`worker_view::WATCH_METHODS` names all three, but `session.list` is NOT called by the viewer; it was a probe-only check). Never `session.resume`, `prompt.submit`, `session.steer`, `session.redirect`, `session.interrupt`, or approval/clarify answers. Pinned by `worker_view::tests::viewer_calls_only_read_methods`.
+- Transport: the viewer opens its own WsClient per watch (`chat_engine::selected_watch_wire`, the selected saved profile). The chat engine's socket and session state are not touched. Closing the view aborts the poll task and disconnects.
+- Store writes from the reducer are dropped (`WorkerWatch::apply_events`). The viewer never persists anything.
+- Event shape for tool rows in the fixture (`worker_view::fixture_batches`) follows the chat fixture and the terminal-tool notes above (`tool.start` `context`, `tool.complete` `result.stdout`). Unverified against the live gateway.
+
+## Maximized live worker log (card t_4379e8a5, 2026-11-14)
+
+- Source: `GET api/plugins/kanban/tasks/{id}/log?tail=<n>&board=<slug>` (the existing expander's endpoint, `hermes-proto` `get_kanban_task_log`). Response fields used: `exists`, `size_bytes`, `truncated`, `content`.
+- Default tail: 16384 bytes (the expander's tail, `kanban.rs` `LOG_TAIL_DEFAULT` in `kanban_log.rs`).
+- "Load full log" tail: 1048576 bytes (1 MiB), PROVISIONAL. Owner decision (card comment 2026-11-14 08:51, option b). The server's maximum tail is NOT verified. Follow-up: probe `GET .../log?tail=100000000` against a live gateway, record the returned `size_bytes`/`truncated`, and set `LOG_TAIL_FULL` to the server's maximum if that is lower than 1 MiB. Not verified from the sandbox: no gateway is reachable from it.
+- Live probe against a running worker: NOT RUN (the owner waived it; the fixture screenshot stands in). The live shapes of the `tail` and `truncated` responses are unverified beyond the existing REST test (`rest_auth.rs`, tail=16384).
+- Polling: the QML timer (2.5 s) calls `kanban.logTick()` only while the view is visible and follow is on. The engine drops a tick while a poll is already queued (`log_busy`). Leaving the view stops the timer at once. Ops are serial, so a tick queued behind the close finds the view closed and fetches nothing.
+- Change check: the engine strips ANSI (`kanban_log::strip_ansi`), then compares a digest and the text. Only a changed text bumps `logRev`; the QML sets the text only when `logRev` moved.
+- Truncation: `meta_line` and `truncation_note` (kanban_log.rs) show the log size and the window. The gateway's `truncated` flag is the only truncation signal used.
+
+## Clarify answers: ack before "Answered" (card t_e5756aea, 2026-11-14)
+
+- Symptom traced: the desktop recorded "Answered …" for a server-request answer whose frame was never written. `respond_to_server_request` returned a status check made before the frame was queued, and `on_frame` dropped the frame silently when the connection was gone, so the transcript said answered while the gateway saw nothing. Captured in `~/container/agent_projects/rusty-hermes-divergingchats/`: a clarify ended `cancelled` after 1.4 s and 8 s, not at the ~90 s timeout.
+- The protocol has no reply to a result frame (JSON-RPC: a same-id result is the answer, nothing comes back). The strongest ack available is the socket write. `WsClient::respond_to_server_request_acked` resolves `Ok` only after `stream.send` succeeds; a missing or broken socket is `Err`, never queued (`on_respond_frame`, test `server_request_answer_acks_only_when_written`).
+- Every server-request answer (approval, single clarify, batch, dismiss) now goes through `ChatEngine::spawn_server_reply` and settles through `ChatOp::PromptSettled`: success records the row and removes the card; failure keeps the card with "Could not send the answer (…)". `clarify_inflight` refuses a second answer for the same card while the first is in flight.
+- A success settles only a card that is still open. A card the gateway closed in flight (`clarify.settled`, `clarify.expire`, `request.cancel`) never shows "Answered" (test `fixture_clarify_late_or_failed_reply_never_records_answered`).
+- Debug only: `HERMES_CLARIFY_TRACE=1` logs one line per server-request answer: the id and the result's key shape with string lengths (never the text). Use it for the live check: `[clarify-trace] server.respond id=<srq-…> result={answer(len=N)}`.
+- Focus is not an answer: a clarify choice that holds focus is drawn with the focus border; Enter/Space on it only arms it (selected fill, `HChoiceRow.armOnKey`); a second Enter/Space on the armed choice answers. A click always answers. The clarify first choice is no longer drawn as the accent default (`primaryIndex -1`).
+- Not verified: the gateway's reaction to the frame. No gateway is reachable from the sandbox, so "gateway acknowledged" is only the socket write here; the live check is an answer to a real clarify with `HERMES_CLARIFY_TRACE=1`.

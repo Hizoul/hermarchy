@@ -32,6 +32,11 @@
 //    done) with Complete demanding the summary dialog and Block/Archive
 //    the confirm, the empty/illegal local moves never reach the wire,
 //    the worker-log tail loads, and pop returns to the intact board.
+// 10. t_4379e8a5 maximized live log (steps 57-68, on t_o2): O maximizes
+//    (follow on, first poll), the ANSI-stripped text lands, the timer polls
+//    while following, scrolling up pauses auto-scroll (Jump to latest
+//    returns), Load full log asks for the 1 MiB tail, stopping follow ends
+//    polling, and Esc leaves the view with polling stopped (no poll 6 s on).
 import QtQuick
 import QtQuick.Controls
 
@@ -56,6 +61,7 @@ ApplicationWindow {
 
     property var report: []
     property int failures: 0
+    property bool reopenedForEnter: false
 
     function check(cond, name, detail) {
         const ok = !!cond
@@ -84,6 +90,13 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // t_4379e8a5: live-log probes (poll counts, revisions, a wall-clock stamp).
+    property int pollsAtOpen: -1
+    property int revAtOpen: 0
+    property int revAtPause: 0
+    property int pollsStopped: -1
+    property int pollsClosed: 0
+    property double stampMs: 0
     // Q3 keyboard probes (the column and board the cursor stood on).
     property int probeCol: -1
     property string probeBoard: ""
@@ -478,6 +491,39 @@ ApplicationWindow {
             page.pressAction("Archive")
             check(page.confirmAction === "Archive",
                   "Archive demands the confirm dialog", page.confirmAction)
+            // ── confirm keys (registry ConfirmDialog scope). The scope is
+            // the kanban screen, so the shell moves there first (the smoke's
+            // shell is otherwise parked on chat). Esc cancels: the popup
+            // closes, nothing reaches the wire, the page stays. ──
+            check(shell.navTo(5), "the shell is on the kanban screen for the confirm keys")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && page.confirmAction === ""
+                  && pageLoader.item.drillDepth === 2
+                  && kanban.detailActionWire.length === 0,
+                  "Esc cancels the confirm (popup closes, no wire)",
+                  page.confirmAction + "/" + kanban.detailActionWire)
+            // Backspace cancels the same way and is consumed (never reaches
+            // another handler).
+            page.pressAction("Archive")
+            check(shell.handleKey(Qt.Key_Backspace, 0, "") === true
+                  && page.confirmAction === ""
+                  && kanban.detailActionWire.length === 0,
+                  "Backspace cancels the confirm and is consumed",
+                  page.confirmAction + "/" + kanban.detailActionWire)
+            // The ? palette lists the confirm keys while the confirm is open.
+            page.pressAction("Archive")
+            check(shell.handleKey(Qt.Key_Question, 0, "?") === true
+                  && shell.paletteOpen
+                  && shell.paletteIds.indexOf("kanban.confirm") >= 0
+                  && shell.paletteIds.indexOf("kanban.confirm_cancel") >= 0,
+                  "? lists the confirm keys while the confirm is open",
+                  shell.paletteIds.join(","))
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && !shell.paletteOpen && page.confirmAction === "Archive",
+                  "Esc closes the palette first; the confirm stays open")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && page.confirmAction === "",
+                  "Esc then cancels the confirm")
             page.confirmAction = ""
             // An illegal local move from a stale binding: engine-refused,
             // nothing on the wire, everything left as-is.
@@ -743,6 +789,249 @@ ApplicationWindow {
             if (kanban.selectedBoardId !== root.probeBoard)
                 return
             check(true, "[ moves back to the previous board tab")
+            root.step = 51
+            return
+        }
+        case 51: {
+            // ── Enter confirms: the gated action runs through the same
+            // applyAction seam as the button, and the popup closes. Last
+            // step on purpose: it archives the open card. The earlier steps
+            // popped the detail, so reopen the blocked card first. ──
+            if (pageLoader.item.drillDepth !== 2) {
+                if (!root.reopenedForEnter) {
+                    root.reopenedForEnter = true
+                    pageLoader.item.openTaskDetail("t_k5")
+                }
+                return
+            }
+            const page = pageLoader.item.detailPage
+            if (page === null || kanban.detailBusy || kanban.detailTitle.length === 0)
+                return
+            page.pressAction("Archive")
+            check(page.confirmAction === "Archive",
+                  "Archive opens the confirm again for the Enter check")
+            check(shell.handleKey(Qt.Key_Return, 0, "\r") === true
+                  && page.confirmAction === "",
+                  "Enter consumed and the popup closes",
+                  page.confirmAction)
+            root.step = 52
+            return
+        }
+        case 52: {
+            // The archive rides the wire (async: poll for it).
+            if (kanban.detailActionWire.length === 0)
+                return
+            check(kanban.detailActionWire === '{\"status\":\"archived\"}',
+                  "Enter confirms: the archive PATCH rides the wire",
+                  kanban.detailActionWire)
+            root.step = 53
+            return
+        }
+        case 53: {
+            // ── t_d9c20e3c: the canned blocked card t_k5 has no run, so no
+            // worker session rides its detail (the button and W stay hidden) ──
+            if (kanban.detailBusy || kanban.detailTitle.length === 0)
+                return
+            check(kanban.detailWorkerSession.length === 0,
+                  "a card without a run exposes no worker session",
+                  kanban.detailWorkerSession)
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && pageLoader.item.drillDepth === 1,
+                  "Esc pops the detail back to the board")
+            root.step = 54
+            return
+        }
+        case 54: {
+            // ── the finished-op card t_o2 carries a run and its owner_admitted
+            // session; W opens that worker session read-only ──
+            if (pageLoader.item.drillDepth !== 1 || kanban.refreshSeq < 1)
+                return
+            pageLoader.item.openTaskDetail("t_o2")
+            root.step = 55
+            return
+        }
+        case 55: {
+            if (kanban.detailTaskId !== "t_o2" || kanban.detailBusy
+                    || kanban.detailWorkerSession.length === 0)
+                return
+            check(kanban.detailWorkerSession === "fx-worker-1",
+                  "the run's owner_admitted event names the worker session",
+                  kanban.detailWorkerSession)
+            check(pageLoader.item.worker.watching === false,
+                  "the worker view is closed until W is pressed")
+            check(shell.handleKey(Qt.Key_W, 0, "w") === true,
+                  "W is a registry key on the kanban screen")
+            root.step = 56
+            return
+        }
+        case 56: {
+            // The fixture worker: canned history, then two event batches
+            // (a tool call, its output, then streamed text).
+            const worker = pageLoader.item.worker
+            if (!worker.watching || worker.rowIds.length < 2)
+                return
+            if (worker.rowTerminals.join("").indexOf("analytics ok") < 0)
+                return
+            check(worker.sessionId === "fx-worker-1" && worker.status === "Live",
+                  "the worker view watches the worker session live",
+                  worker.sessionId + " " + worker.status)
+            check(worker.rowKinds.indexOf("tool") >= 0,
+                  "the tool call renders as a tool row while the worker runs")
+            check(typeof worker.send === "undefined"
+                  && typeof worker.interrupt === "undefined"
+                  && typeof worker.submitPrompt === "undefined",
+                  "the viewer exposes no session-control invokables")
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && worker.watching === false
+                  && pageLoader.item.drillDepth === 2,
+                  "Esc closes the worker view first and keeps the detail")
+            root.step = 57
+            return
+        }
+        case 57: {
+            // ── t_4379e8a5: the maximized live worker log. O maximizes the
+            // open detail's log (follow on by default); polling starts there ──
+            if (pageLoader.item.drillDepth !== 2 || kanban.detailBusy
+                    || kanban.detailTaskId !== "t_o2")
+                return
+            check(kanban.logMaximized === false,
+                  "the regular detail view does not poll the log")
+            check(shell.handleKey(Qt.Key_O, 0, "o") === true,
+                  "O maximizes the open detail's live worker log")
+            root.step = 58
+            return
+        }
+        case 58: {
+            // The first poll lands, the text is shown, the view is pinned to
+            // the newest line (the fixture log overflows the view).
+            const log = pageLoader.item.log
+            if (!kanban.logMaximized || kanban.logRev < 1 || log.scroller.contentHeight <= log.scroller.height)
+                return
+            check(kanban.detailTitle.length > 0 && log.visible,
+                  "the maximized log keeps the card title and fills the view")
+            check(kanban.logFollow === true,"follow mode is on by default when maximized")
+            check(kanban.logText.indexOf("spawn 01") >= 0 && kanban.logText.indexOf("live tick 1") >= 0
+                  && kanban.logText.indexOf("\u001b") < 0,
+                  "the live text arrives with its ANSI colour codes stripped")
+            check(kanban.logMeta.indexOf("Log size") === 0 && kanban.logNote.length === 0,
+                  "the log size is shown; a whole log carries no truncation note",
+                  kanban.logMeta)
+            root.step = 59
+            return
+        }
+        case 59: {
+            // ── follow: the timer polls while maximized (about every 2.5 s) ──
+            const log = pageLoader.item.log
+            if (root.pollsAtOpen < 0) {
+                root.pollsAtOpen = kanban.logPolls
+                root.revAtOpen = kanban.logRev
+                return
+            }
+            if (kanban.logPolls < root.pollsAtOpen + 2 || !log.atBottom)
+                return
+            check(kanban.logRev > root.revAtOpen,
+                  "follow polls while maximized and re-renders only on new text",
+                  "polls " + root.pollsAtOpen + "->" + kanban.logPolls)
+            check(log.atBottom, "auto-scroll keeps the newest line in view")
+            root.step = 60
+            return
+        }
+        case 60: {
+            // ── pause on scroll: the user scrolls up; new text no longer pulls
+            // the view down, and Jump to latest appears ──
+            const log = pageLoader.item.log
+            log.scroller.contentY = 0
+            root.revAtPause = kanban.logRev
+            root.step = 61
+            return
+        }
+        case 61: {
+            const log = pageLoader.item.log
+            if (kanban.logRev <= root.revAtPause)
+                return
+            check(log.scroller.contentY < 1 && !log.atBottom && log.jumpButton.visible,
+                  "scrolling up pauses auto-scroll and shows Jump to latest",
+                  "contentY " + log.scroller.contentY)
+            check(kanban.logFollow === true,"pausing the scroll keeps following on")
+            log.jumpButton.click()
+            root.step = 62
+            return
+        }
+        case 62: {
+            const log = pageLoader.item.log
+            check(log.atBottom && !log.jumpButton.visible,
+                  "Jump to latest returns to the newest line and hides itself")
+            log.fullButton.click()
+            root.step = 63
+            return
+        }
+        case 63: {
+            // ── Load full log: the 1 MiB tail is requested at once ──
+            const log = pageLoader.item.log
+            if (!kanban.logFull || log.fullButton.text !== "Show last 16 KiB")
+                return
+            check(kanban.logFull === true,
+                  "Load full log asks for the 1 MiB tail")
+            log.followButton.click()
+            root.step = 64
+            return
+        }
+        case 64: {
+            // ── Stop following: the timer stops; no polls arrive ──
+            if (kanban.logFollow)
+                return
+            check(kanban.logFollow === false
+                  && pageLoader.item.log.followButton.text === "Follow",
+                  "Stop following turns the timer off")
+            root.pollsStopped = -1
+            root.stampMs = Date.now()
+            root.step = 65
+            return
+        }
+        case 65: {
+            // Give an in-flight poll a moment to land, then count from there.
+            if (Date.now() - root.stampMs < 1000)
+                return
+            if (root.pollsStopped < 0) {
+                root.pollsStopped = kanban.logPolls
+                root.stampMs = Date.now()
+                return
+            }
+            if (Date.now() - root.stampMs < 4000)
+                return
+            check(kanban.logPolls === root.pollsStopped,
+                  "no poll arrives while follow is off",
+                  root.pollsStopped + "->" + kanban.logPolls)
+            root.step = 66
+            return
+        }
+        case 66: {
+            // ── Esc leaves the maximized log; the detail stays open ──
+            check(shell.handleKey(Qt.Key_Escape, 0, "") === true
+                  && pageLoader.item.logOpen === false,
+                  "Esc leaves the maximized log")
+            root.step = 67
+            return
+        }
+        case 67: {
+            if (kanban.logMaximized)
+                return
+            check(pageLoader.item.log.visible === false
+                  && pageLoader.item.drillDepth === 2
+                  && kanban.detailTaskId === "t_o2",
+                  "the log view closes and the task detail stays open")
+            root.pollsClosed = kanban.logPolls
+            root.stampMs = Date.now()
+            root.step = 68
+            return
+        }
+        case 68: {
+            // Polling stops on exit: no poll arrives after leaving (6 s window).
+            if (Date.now() - root.stampMs < 6000)
+                return
+            check(kanban.logPolls === root.pollsClosed,
+                  "polling stops on exit: no poll 6 s after Esc",
+                  root.pollsClosed + "->" + kanban.logPolls)
             root.finish()
             return
         }
@@ -759,7 +1048,7 @@ ApplicationWindow {
 
     // QML watchdog (the Rust-side one in main.rs covers a broken page load).
     Timer {
-        interval: 20000
+        interval: 50000
         running: true
         onTriggered: {
             root.failures++

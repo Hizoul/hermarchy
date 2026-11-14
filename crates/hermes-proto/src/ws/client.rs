@@ -104,6 +104,12 @@ enum Command {
         json: String,
         queue_if_disconnected: bool,
     },
+    /// A same-id answer to a gateway server request. Never queued: the ack
+    /// resolves once the frame is written to the socket, or fails.
+    RespondFrame {
+        json: String,
+        ack: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     Connected {
         generation: u64,
         stream: Box<ClientStream>,
@@ -332,6 +338,30 @@ impl WsClient {
         self.respond_with_frame(id, json)
     }
 
+    /// Same-id result for a gateway-originated request, with an ack: `Ok` once
+    /// the frame has been written to the socket, `Err` (not queued) when it
+    /// could not be. The gateway sends no reply to a result frame, so the
+    /// write is the strongest acknowledgement the protocol offers; the
+    /// desktop records an answer only after this returns `Ok`.
+    pub async fn respond_to_server_request_acked(
+        &self,
+        id: impl Into<RpcId>,
+        result: Value,
+    ) -> Result<(), String> {
+        let json = Incoming::respond_result(id.into(), result).to_string();
+        let (ack, rx) = tokio::sync::oneshot::channel();
+        if self
+            .0
+            .commands
+            .send(Command::RespondFrame { json, ack })
+            .is_err()
+        {
+            return Err(CONNECTION_LOST_MESSAGE.to_owned());
+        }
+        rx.await
+            .unwrap_or_else(|_| Err(CONNECTION_LOST_MESSAGE.to_owned()))
+    }
+
     /// Standard JSON-RPC error reply for a gateway-originated request.
     pub fn respond_to_server_request_error(
         &self,
@@ -528,6 +558,7 @@ async fn handle_command(
             json,
             queue_if_disconnected,
         } => on_frame(inner, conn, id, json, queue_if_disconnected).await,
+        Command::RespondFrame { json, ack } => on_respond_frame(inner, conn, json, ack).await,
         Command::Connected { generation, stream } => {
             on_connected(inner, conn, generation, stream).await
         }
@@ -611,6 +642,28 @@ async fn on_disconnect(
         // Best-effort close frame; dropping the stream finishes the teardown.
         let _ = stream.send(WsMessage::Close(None)).await;
     }
+}
+
+/// Write a server-request answer now, or report why it could not go out.
+/// Nothing is queued: a reply to a request the socket no longer carries is
+/// meaningless, so the caller keeps its prompt open and retries.
+async fn on_respond_frame(
+    inner: &Arc<Inner>,
+    conn: &mut Option<(u64, ClientStream)>,
+    json: String,
+    ack: tokio::sync::oneshot::Sender<Result<(), String>>,
+) {
+    let Some((generation, stream)) = conn.as_mut() else {
+        let _ = ack.send(Err("not connected to the gateway".to_owned()));
+        return;
+    };
+    let generation = *generation;
+    if stream.send(WsMessage::Text(json.into())).await.is_ok() {
+        let _ = ack.send(Ok(()));
+        return;
+    }
+    on_connection_lost(inner, conn, generation, false);
+    let _ = ack.send(Err(CONNECTION_LOST_MESSAGE.to_owned()));
 }
 
 async fn on_frame(
@@ -1554,6 +1607,55 @@ mod tests {
         assert!(incoming.is_response());
         assert_eq!(incoming.reply_id().unwrap().as_str(), "srq-7");
         assert_eq!(incoming.result, Some(json!({"answer": "yes"})));
+
+        client.disconnect(true);
+    }
+
+    #[tokio::test]
+    async fn server_request_answer_acks_only_when_written() {
+        let (listener, base) = bind_gateway().await;
+        let client = spawn_client(&base);
+        let server = tokio::spawn(async move {
+            let mut stream = accept_ws(&listener).await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            stream
+                .send(WsMessage::Text(
+                    json!({
+                        "jsonrpc": "2.0",
+                        "id": "srq-8",
+                        "method": "clarify",
+                        "params": {"question": "which?"},
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .unwrap();
+            next_text(&mut stream).await
+        });
+
+        // Not connected: the answer is refused, never queued or reported as sent.
+        let refused = client
+            .respond_to_server_request_acked("srq-8", json!({"answer": "dev"}))
+            .await;
+        assert!(refused.is_err(), "no socket, no ack");
+
+        client.connect();
+        wait_status(&client, ConnectionStatus::Connected).await;
+        let mut events = client.subscribe_events();
+        let id = match recv_event(&mut events).await {
+            WsIncoming::ServerRequest { id, .. } => id,
+            other => panic!("expected ServerRequest, got {other:?}"),
+        };
+        client
+            .respond_to_server_request_acked(id, json!({"answer": "dev"}))
+            .await
+            .expect("written to the socket");
+
+        let incoming = Incoming::parse(&server.await.unwrap()).unwrap();
+        assert!(incoming.is_response());
+        assert_eq!(incoming.reply_id().unwrap().as_str(), "srq-8");
+        assert_eq!(incoming.result, Some(json!({"answer": "dev"})));
 
         client.disconnect(true);
     }
