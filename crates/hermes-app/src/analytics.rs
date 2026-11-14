@@ -958,31 +958,11 @@ pub fn share_copy(percentage: f64) -> String {
 /// render as "never" — epoch 0 is never shown as a date.
 pub fn last_used_copy(last_used_at: Option<f64>) -> String {
     match last_used_at {
-        Some(ts) if ts.is_finite() && ts > 0.0 => format_utc_minute(ts),
+        Some(ts) if ts.is_finite() && ts > 0.0 => {
+            crate::local_time::format_local_minute(ts.floor() as i64)
+        }
         _ => "never".to_owned(),
     }
-}
-
-/// Format epoch seconds as `YYYY-MM-DD HH:MM UTC` with no timezone database.
-/// Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
-pub fn format_utc_minute(epoch_secs: f64) -> String {
-    let secs = epoch_secs.floor() as i64;
-    let days = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400);
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        secs_of_day / 3600,
-        (secs_of_day % 3600) / 60
-    )
 }
 
 /// Top-tools rows as the server ranks them (`tools[]`, order kept):
@@ -1813,7 +1793,10 @@ mod view_tests {
         assert_eq!(skills[0]["views"], "4");
         assert_eq!(skills[0]["manages"], "1");
         assert_eq!(skills[0]["share"], "55.6%");
-        assert_eq!(skills[0]["last_used"], "2026-10-14 17:46 UTC");
+        assert_eq!(
+            skills[0]["last_used"],
+            crate::local_time::format_local_minute(1_792_000_000)
+        );
         assert_eq!(skills[1]["last_used"], "never");
     }
 
@@ -1835,15 +1818,16 @@ mod view_tests {
     }
 
     #[test]
-    fn last_used_formats_utc_minute_without_timezone_database() {
-        assert_eq!(format_utc_minute(0.0), "1970-01-01 00:00 UTC");
-        assert_eq!(format_utc_minute(1_700_000_000.0), "2023-11-14 22:13 UTC");
+    fn last_used_formats_local_minute_without_a_zone_suffix() {
+        use crate::local_time::format_at_offset;
+        // Pinned zone: 2023-11-14 22:13 UTC shown in Berlin (UTC+1).
+        assert_eq!(format_at_offset(1_700_000_000, 3600), "2023-11-14 23:13");
         // Leap day: 2024-02-29 00:00 UTC.
-        assert_eq!(format_utc_minute(1_709_164_800.0), "2024-02-29 00:00 UTC");
-        assert_eq!(
-            last_used_copy(Some(1_700_000_000.9)),
-            "2023-11-14 22:13 UTC"
-        );
+        assert_eq!(format_at_offset(1_709_164_800, 0), "2024-02-29 00:00");
+        // The live path follows the host zone; only its shape is fixed here.
+        let shown = last_used_copy(Some(1_700_000_000.9));
+        assert_eq!(shown.len(), 16, "{shown}");
+        assert!(!shown.contains("UTC"), "{shown}");
     }
 
     #[test]

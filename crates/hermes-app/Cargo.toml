@@ -34,6 +34,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 # plain tungstenite client, NOT the JSON-RPC WsClient channel. Same version
 # line as hermes-proto so one tungstenite build is shared.
 tokio-tungstenite = "0.28"
+# Local wall-clock offset for display copy (local_time.rs: localtime_r).
+libc = "0.2"
 futures-util = "0.3"
 # Card Q4: CommonMark + GFM agent-text renderer (markdown.rs). Parser only —
 # the output is hand-built RichText, so the html/getopts/simd features stay off.

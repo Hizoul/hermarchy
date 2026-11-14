@@ -870,6 +870,7 @@ dependencies = [
  "futures-util",
  "hermes-proto",
  "hermes-store",
+ "libc",
  "notify-rust",
  "pulldown-cmark",
  "rusqlite",

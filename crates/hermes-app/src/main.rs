@@ -34,6 +34,7 @@ mod kanban_nav;
 mod keys;
 mod keys_bridge;
 mod live_work;
+mod local_time;
 mod logs;
 mod logs_bridge;
 mod markdown;

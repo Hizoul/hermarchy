@@ -861,7 +861,10 @@ mod tests {
         assert_eq!(alpha[Column::EstimatedCost.index()], "0.5000");
         assert_eq!(alpha[Column::ActualCost.index()], "0.4000");
         assert_eq!(alpha[Column::AvgTokensPerSession.index()], "75000");
-        assert_eq!(alpha[Column::LastUsed.index()], "2026-10-14 17:46 UTC");
+        assert_eq!(
+            alpha[Column::LastUsed.index()],
+            crate::local_time::format_local_minute(1_792_000_000)
+        );
         assert_eq!(alpha[Column::CostPerMtokIn.index()], "4.17");
         assert_eq!(alpha[Column::CostPerMtokOut.index()], "16.67");
         // cache share = 80000 / (120000 + 80000) = 40.0%

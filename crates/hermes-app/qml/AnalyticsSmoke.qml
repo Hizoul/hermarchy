@@ -163,8 +163,8 @@ ApplicationWindow {
               && v.top_skills[0].views === "4" && v.top_skills[0].manages === "1"
               && v.top_skills[0].total === "5" && v.top_skills[0].share === "55.6%",
               "breakdown: top skill view / manage / total and share")
-        check(v.top_skills[0].last_used === "2026-10-14 17:46 UTC",
-              "breakdown: last used is formatted UTC",
+        check(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(v.top_skills[0].last_used),
+              "breakdown: last used is local time with no zone suffix",
               "got " + v.top_skills[0].last_used)
         check(v.top_skills[1].last_used === "never",
               "breakdown: null last_used reads never")

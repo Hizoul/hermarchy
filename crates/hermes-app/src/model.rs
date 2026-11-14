@@ -266,7 +266,7 @@ pub fn usage_chip(provider: &ModelProvider, now: i64) -> Option<UsageChip> {
     Some(match status {
         UsageStatus::Limited { resets_at } => UsageChip {
             text: match resets_at {
-                Some(at) => format!("Rate-limited until {}", format_utc(at)),
+                Some(at) => format!("Rate-limited until {}", format_local(at)),
                 None => "Rate-limited".to_owned(),
             },
             warn: true,
@@ -276,7 +276,7 @@ pub fn usage_chip(provider: &ModelProvider, now: i64) -> Option<UsageChip> {
             resets_at,
         } => UsageChip {
             text: match resets_at {
-                Some(at) => format!("{percent_left}% left · resets {}", format_utc(at)),
+                Some(at) => format!("{percent_left}% left · resets {}", format_local(at)),
                 None => format!("{percent_left}% left"),
             },
             warn: percent_left <= CRITICAL_QUOTA_PERCENT,
@@ -380,28 +380,9 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
-    let era = (if z >= 0 { z } else { z - 146_096 }) / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + i64::from(month <= 2);
-    (year, month, day)
-}
-
-/// `YYYY-MM-DD HH:MM UTC` for an epoch-seconds instant.
-pub fn format_utc(epoch: i64) -> String {
-    let (year, month, day) = civil_from_days(epoch.div_euclid(86_400));
-    let secs = epoch.rem_euclid(86_400);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        secs / 3600,
-        (secs % 3600) / 60
-    )
+/// `YYYY-MM-DD HH:MM` in the machine's local zone (no suffix).
+pub fn format_local(epoch: i64) -> String {
+    crate::local_time::format_local_minute(epoch)
 }
 
 /// Mobile `ModelCapabilities.daybreak` on any listed model: the Daybreak
@@ -2641,10 +2622,15 @@ mod tests {
     }
 
     #[test]
-    fn format_utc_round_trips_the_instant() {
-        assert_eq!(format_utc(1_794_045_600), "2026-11-07 10:00 UTC");
-        assert_eq!(format_utc(0), "1970-01-01 00:00 UTC");
-        assert_eq!(format_utc(-1), "1969-12-31 23:59 UTC");
+    fn format_local_has_no_zone_suffix_and_matches_the_host_clock() {
+        // Pin the zone so the test is host-independent; the public entry
+        // point adds only the host offset.
+        use crate::local_time::format_at_offset;
+        assert_eq!(format_at_offset(1_794_045_600, 0), "2026-11-07 10:00");
+        assert_eq!(format_at_offset(1_794_045_600, 3600), "2026-11-07 11:00");
+        assert_eq!(format_at_offset(0, 0), "1970-01-01 00:00");
+        assert_eq!(format_at_offset(-1, 0), "1969-12-31 23:59");
+        assert!(!format_local(1_794_045_600).contains("UTC"));
     }
 
     #[test]
@@ -2661,7 +2647,14 @@ mod tests {
             })
         );
         let chip = usage_chip(&p, NOON_2026_11_07).expect("chip");
-        assert_eq!(chip.text, "Rate-limited until 2026-11-07 13:00 UTC");
+        assert_eq!(
+            chip.text,
+            format!(
+                "Rate-limited until {}",
+                crate::local_time::format_local_minute(1_794_045_600 + 3 * 3600)
+            )
+        );
+        assert!(!chip.text.contains("UTC"));
         assert!(chip.warn);
         // Past the reset time the cooldown is stale.
         assert_eq!(provider_usage_status(&p, 1_794_045_600 + 4 * 3600), None);
@@ -2716,7 +2709,13 @@ mod tests {
             })
         );
         let chip = usage_chip(&p, NOON_2026_11_07).expect("chip");
-        assert_eq!(chip.text, "15% left · resets 2026-11-07 15:00 UTC");
+        assert_eq!(
+            chip.text,
+            format!(
+                "15% left · resets {}",
+                crate::local_time::format_local_minute(1_794_045_600 + 5 * 3600)
+            )
+        );
         assert!(!chip.warn, "15% is low but not critical");
 
         let critical = provider_with(
