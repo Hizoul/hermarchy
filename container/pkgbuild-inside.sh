@@ -36,6 +36,7 @@ trap 'rm -f "$src_copy"' EXIT
   git ls-files -z --cached --others --exclude-standard \
     | tar --null -T - --transform "s,^,$top/," \
         --owner=0 --group=0 --numeric-owner \
+        --mtime="@$(date +%s)" \
         -czf "$src_copy"
 )
 echo "--- source archive: $src_name ($(tar -tzf "$src_copy" | wc -l) entries)"
@@ -47,7 +48,13 @@ echo "--- source archive: $src_name ($(tar -tzf "$src_copy" | wc -l) entries)"
 sudo pacman -Syu --noconfirm
 # Old packages are removed first so the single-package check below is exact.
 rm -f /work/dist/rusty-hermes-desktop-*.pkg.tar.zst
-makepkg -sf --noconfirm --cleanbuild
+# No --cleanbuild: it would also wipe the cargo target, which lives outside
+# srcdir (/build/makepkg-target) and must survive between runs. Instead clear
+# only the extracted sources: makepkg keeps $srcdir, so a file deleted from the
+# tree would otherwise survive in it and still compile.
+pkgname=$(awk -F= '/^pkgname=/ {print $2; exit}' PKGBUILD)
+rm -rf "$BUILDDIR/$pkgname/src"
+makepkg -sf --noconfirm
 
 pkgfile=$(makepkg --packagelist)
 if [ "$(printf '%s\n' "$pkgfile" | wc -l)" != 1 ]; then

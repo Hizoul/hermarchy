@@ -36,7 +36,7 @@ Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apa
 | depends | `qt6-base`, `qt6-declarative`, `qt6-wayland`; `sqlite` and `openssl` come in through qt6-base but list them explicitly if the linker needs them. | PODMAN `pacman -Si` output. |
 | checkdepends | `fontconfig`, `ttf-dejavu` (offscreen QML tests need glyphs) | LOCAL `container/Containerfile` comment; PODMAN versions exist. |
 | QMAKE | PKGBUILD exports `QMAKE=/usr/bin/qmake6` | build.rs:7 uses env `QMAKE`, else `qmake` on PATH. Arch has no `/usr/bin/qmake`; only `qmake6` and `/usr/lib/qt6/bin/qmake`. PODMAN file listing. |
-| Build commands | `prepare()`: `cargo fetch --locked --target host-tuple`. `build()`: `cargo build --frozen --release -p hermes-app` with `CARGO_TARGET_DIR=target` (the package build dir, never the shared cache volume). | AW Rust_package_guidelines. |
+| Build commands | `prepare()`: `cargo fetch --locked --target host-tuple`. `build()`: `cargo build --frozen --release -p hermes-app` with `CARGO_TARGET_DIR=/build/makepkg-target` (the persistent private build volume, outside makepkg's srcdir, so dependencies survive across runs; never the shared cache volume). | AW Rust_package_guidelines. |
 | pkgver / pkgrel | `pkgver` from `Cargo.toml` `[workspace.package] version` (currently `0.1.0`). `pkgrel=1`. | LOCAL `Cargo.toml`. |
 | arch | `x86_64` only | OM `install/helpers/pacman.sh` lists aarch64 platforms that Omarchy supports. The app has only been tested on x86_64. aarch64 is an open question. |
 | Omarchy install-time hook | None. Keep runtime detection (T10 theme adapter). Do not add a `theme-set.d` hook or a `themed/*.tpl` template at install time. | See the Omarchy facts below. |
@@ -80,7 +80,7 @@ Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apa
 - Qt private headers are present: `/usr/include/qt6/QtCore/6.12.0/QtCore/private/qobject_p.h` is in `qt6-base`. So `qt6-base-private` does not exist as a separate package on Arch; the headers are in `qt6-base`. Source: PODMAN file listing. This matches the Fedora `qt6-qtbase-private-devel` need in `container/Containerfile`.
 - `qt6-base` depends on `sqlite`, `openssl`, `libgl`, `mesa`, `wayland`, `libxkbcommon`, `fontconfig` and others. Source: PODMAN `pacman -Si qt6-base`.
 - Feasibility conclusion: the Arch build deps all exist. `makepkg` was NOT run in this card (docs-only scope). The first real build is an E5 implementation card, and it should be treated as unverified until it passes.
-- Rust packaging pattern: `makedepends=(cargo)`, `prepare()` runs `cargo fetch --locked --target host-tuple`, `build()` runs `cargo build --frozen --release` with `CARGO_TARGET_DIR=target`. Source: AW `Rust_package_guidelines` (fetched 2026-10-15).
+- Rust packaging pattern: `makedepends=(cargo)`, `prepare()` runs `cargo fetch --locked --target host-tuple`, `build()` runs `cargo build --frozen --release` with `CARGO_TARGET_DIR=/build/makepkg-target`. Source: AW `Rust_package_guidelines` (fetched 2026-10-15).
 - PKGBUILD fields: `license` is recommended; makepkg warns if it is missing. Arch uses SPDX identifiers. Each license needs an entry in `/usr/share/licenses/`. Source: AW `PKGBUILD` (section 3.4).
 - Desktop entries: `desktop-file-validate` (from `desktop-file-utils`) checks the file. Installed system entries go in `/usr/share/applications`. Source: AW `Desktop_entries` (Validation and Installation sections).
 

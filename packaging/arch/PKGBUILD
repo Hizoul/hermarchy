@@ -42,14 +42,16 @@ build() {
   cd "$srcdir/${pkgname}-${pkgver}"
   # qt6-base ships qmake6 only (there is no /usr/bin/qmake); build.rs reads QMAKE.
   export QMAKE=/usr/bin/qmake6
-  export CARGO_TARGET_DIR="$srcdir/target"
+  # Outside $srcdir so makepkg's --cleanbuild cannot wipe the dependency build;
+  # /build is the persistent private volume (container/run.sh pkgbuild).
+  export CARGO_TARGET_DIR=/build/makepkg-target
   cargo build --frozen --release -p hermes-app
 }
 
 package() {
   local top="$srcdir/${pkgname}-${pkgver}"
 
-  install -Dm755 "$srcdir/target/release/hermes-app" \
+  install -Dm755 /build/makepkg-target/release/hermes-app \
     "$pkgdir/usr/bin/hermes-app"
   install -Dm644 "$top/packaging/com.m57.rustyhermes.desktop" \
     "$pkgdir/usr/share/applications/com.m57.rustyhermes.desktop"
