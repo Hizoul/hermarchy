@@ -359,6 +359,12 @@ ApplicationWindow {
         return chat.fixtureOps()
     }
 
+    // Card t_e5756aea: how many answer frames the fixture recorded for the
+    // clarify card fx-clarify-1.
+    function clarifyFrames() {
+        return String(opsLog()).split('server.respond {"id":"fx-clarify-1"').length - 1
+    }
+
     Component.onCompleted: {
         report.push("chatsmoke: fixture gateway, in-memory turn")
         chat.startFixture()
@@ -673,14 +679,33 @@ ApplicationWindow {
                   "Q10: allow-once does not answer a clarify")
             // Free text: the field's Enter path trims and submits.
             const clarifyBlock = promptList.blockAt(0)
-            clarifyBlock.answerField.text = "  dev  "
-            clarifyBlock.submitFreeText()
+            // Card t_e5756aea: focus alone never answers. Tab lands on the first
+            // choice; Enter arms it (no frame); Enter on the second choice arms
+            // that one instead (still no frame); a click answers exactly once.
+            const framesFor = clarifyFrames
+            driver.running = false
+            clarifyBlock.focusPrimary()
+            check(clarifyBlock.armedChoice === -1 && framesFor() === 0,
+                  "t_e5756aea: focus alone does not answer", "armed=" + clarifyBlock.armedChoice + " frames=" + framesFor())
+            keys.keyClick(Qt.Key_Return, 0)
+            check(clarifyBlock.armedChoice === 0 && framesFor() === 0,
+                  "t_e5756aea: Enter on focus arms the choice and sends nothing", "armed=" + clarifyBlock.armedChoice + " frames=" + framesFor())
+            clarifyBlock.choiceRowItem.itemAt(1).forceActiveFocus()
+            keys.keyClick(Qt.Key_Return, 0)
+            check(clarifyBlock.armedChoice === 1 && framesFor() === 0,
+                  "t_e5756aea: Enter on another focused choice moves the arm, no answer", "armed=" + clarifyBlock.armedChoice + " frames=" + framesFor())
+            clarifyBlock.choiceRowItem.itemAt(1).clicked()
+            driver.running = true
             root.step = 12
             return
         }
         case 12: {
             if (chat.promptIds.length !== 1 || chat.promptIds[0] !== "fx-batch-1")
                 return
+            // Card t_e5756aea: the click's answer is settled (the card is gone),
+            // so exactly one frame carries the chosen value.
+            check(clarifyFrames() === 1 && opsLog().indexOf('server.respond {"id":"fx-clarify-1","result":{"answer":"dev"}}') !== -1,
+                  "t_e5756aea: a click answers once with the chosen value", "frames=" + clarifyFrames())
             check(opsLog().indexOf('server.respond {"id":"fx-clarify-1","result":{"answer":"dev"}}') !== -1,
                   "Q10: free text answers the clarify with the trimmed text", opsLog())
             check(root.findRow(function(kind, text, status) {

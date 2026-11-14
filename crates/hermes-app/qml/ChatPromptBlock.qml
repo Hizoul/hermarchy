@@ -22,6 +22,9 @@ Rectangle {
     // The registry shell: keys a field does not take go back to it.
     required property var shell
 
+    // The choice row, for keyboard and click checks (the smoke reads it).
+    property alias choiceRowItem: choiceRow
+
     readonly property bool isApproval: chat.promptKinds[index] === "approval"
     readonly property string promptId: chat.promptIds[index] || ""
     // Card Q10b: the batch payload, or null for an approval / single clarify.
@@ -168,12 +171,21 @@ Rectangle {
     }
 
     // Free-text answer (single clarify only): trimmed, empty input is ignored.
+    // The text stays until the card closes, so a refused send keeps it.
     property alias answerField: field
     function submitFreeText() {
         const text = field.text.trim()
         if (text.length === 0)
             return
         chat.answerClarify(promptId, text)
+    }
+
+    // The choice armed by Enter/Space (-1 when none). Drawn with the selected
+    // fill; focus is drawn with the focus border, so the two never look alike.
+    property int armedChoice: -1
+    // A new prompt at this row starts unarmed and with an empty answer box.
+    onPromptIdChanged: {
+        armedChoice = -1
         field.clear()
     }
 
@@ -329,8 +341,18 @@ Rectangle {
             Layout.fillWidth: true
             visible: !block.isBatch
             labels: block.choiceLabels
-            primaryIndex: block.isApproval ? -1 : 0
-            onPicked: (index) => block.chooseDigit(index + 1)
+            // No accent-filled default: the first choice is not pre-chosen.
+            primaryIndex: -1
+            selectedIndex: block.armedChoice
+            // A click answers; Enter/Space arm the focused choice first, and
+            // a second Enter/Space on the armed choice answers (Alt+digit too).
+            armOnKey: true
+            alwaysPick: true
+            onKeySelected: (index) => block.armedChoice = index
+            onPicked: (index) => {
+                block.armedChoice = -1
+                block.chooseDigit(index + 1)
+            }
         }
 
         // ── card Q10b: one section per question, numbered "1/3 …". The
