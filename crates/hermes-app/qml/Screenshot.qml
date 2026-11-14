@@ -164,6 +164,10 @@ Window {
     // action's confirm prompt on the drill-in before the capture.
     readonly property string confirmWanted: argAfter("--confirm", 1)
     property bool confirmStaged: false
+    // t_83fc458a: `--board-filter` (kanban only) opens the board filter (the
+    // same command Alt+F runs) before the capture.
+    readonly property bool boardFilterWanted: Qt.application.arguments.indexOf("--board-filter") >= 0
+    property bool boardFilterStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
@@ -353,7 +357,7 @@ Window {
             return cron.refreshSeq >= 1 && cron.rowIds.length > 0
         case "kanban":
             lastState = "kanban boards=" + kanban.boardIds.length + " refreshSeq=" + kanban.refreshSeq
-            if (!(kanban.boardIds.length === 2 && kanban.refreshSeq >= 1))
+            if (!(kanban.boardIds.length >= 2 && kanban.refreshSeq >= 1))
                 return false
             if (root.openTask.length === 0)
                 return true
@@ -593,7 +597,7 @@ Window {
                 if (root.targetScreen === "kanban" && root.openTask.length > 0
                         && !root.taskOpened && pageLoader.item !== null
                         && pageLoader.item.drillDepth === 1
-                        && kanban.boardIds.length === 2 && kanban.refreshSeq >= 1) {
+                        && kanban.boardIds.length >= 2 && kanban.refreshSeq >= 1) {
                     root.taskOpened = true
                     pageLoader.item.openTaskDetail(root.openTask)
                 }
@@ -602,6 +606,13 @@ Window {
             }
             // Kanban confirm (`--confirm Archive`): raise the prompt once the
             // drill-in is up, then capture it.
+            if (root.targetScreen === "kanban" && root.boardFilterWanted
+                    && !root.boardFilterStaged && pageLoader.item !== null) {
+                root.boardFilterStaged = true
+                pageLoader.item.command("kanban.board_filter")
+                root.readySince = -1
+                return
+            }
             if (root.confirmWanted.length > 0 && !root.confirmStaged) {
                 root.confirmStaged = true
                 pageLoader.item.detailPage.pressAction(root.confirmWanted)

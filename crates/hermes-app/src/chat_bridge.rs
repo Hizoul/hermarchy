@@ -948,6 +948,7 @@ impl qobject::Chat {
             // The kanban confirm prompt is never open on the chat screen.
             confirm_open: false,
             log_open: false,
+            board_filter_open: false,
             // The probe answers for the composer (no transcript focus).
             transcript_focus: false,
             slash_open: false,

@@ -3280,14 +3280,26 @@ fn fixture_envelope_text(cursor: i64) -> String {
 
 /// The canned switcher list: two boards, the first `current` (the load
 /// flow's target chain answers exactly as against the real backend).
+/// t_83fc458a: `HERMES_KANBAN_FIXTURE_BOARDS=N` (2..=12) adds boards so the
+/// overflow tabs and the filter can be captured; unset keeps the two boards.
 fn fixture_boards() -> Vec<KanbanBoard> {
-    [
-        json!({"slug": "rusty-desktop", "name": "Desktop", "is_current": true}),
-        json!({"slug": "ops-board", "name": "Ops", "is_current": false}),
-    ]
-    .into_iter()
-    .map(|value| serde_json::from_value(value).expect("canned KanbanBoard"))
-    .collect()
+    let count = std::env::var("HERMES_KANBAN_FIXTURE_BOARDS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .unwrap_or(2)
+        .clamp(2, 12);
+    (0..count)
+        .map(|index| match index {
+            0 => json!({"slug": "rusty-desktop", "name": "Desktop", "is_current": true}),
+            1 => json!({"slug": "ops-board", "name": "Ops", "is_current": false}),
+            n => json!({
+                "slug": format!("board-{n}"),
+                "name": format!("Board {n}"),
+                "is_current": false
+            }),
+        })
+        .map(|value| serde_json::from_value(value).expect("canned KanbanBoard"))
+        .collect()
 }
 
 /// The canned snapshot JSON per board slug; exercises every display chain —

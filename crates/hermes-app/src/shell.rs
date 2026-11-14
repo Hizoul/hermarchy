@@ -314,6 +314,12 @@ pub mod qobject {
         #[cxx_name = "setConfirmOpen"]
         fn set_confirm_open(self: Pin<&mut Self>, open: bool);
 
+        /// t_83fc458a: the kanban page reports whether its board filter is
+        /// open, so Enter / Esc are live for the filter only then.
+        #[qinvokable]
+        #[cxx_name = "setBoardFilterOpen"]
+        fn set_board_filter_open(self: Pin<&mut Self>, open: bool);
+
         /// t_4379e8a5: the kanban page reports whether the maximized live log
         /// is open, so its Esc (KanbanLog scope) is live only then.
         #[qinvokable]
@@ -359,6 +365,8 @@ pub struct ShellRust {
     confirm_open: bool,
     /// t_4379e8a5: the kanban maximized live log is open (KanbanLog scope).
     log_open: bool,
+    /// t_83fc458a: the kanban board filter is open (KanbanBoardFilter scope).
+    board_filter_open: bool,
     /// t_01bee4c7: the chat transcript holds keyboard focus (reported by the page).
     transcript_focus: bool,
     /// Card t_517f88be: the page declined the chat command being routed.
@@ -427,6 +435,7 @@ impl Default for ShellRust {
             slash_open: false,
             confirm_open: false,
             log_open: false,
+            board_filter_open: false,
             transcript_focus: false,
             key_declined: false,
             switcher_query: QString::default(),
@@ -579,6 +588,7 @@ impl ShellRust {
             slash_open: self.slash_open,
             confirm_open: self.confirm_open,
             log_open: self.log_open,
+            board_filter_open: self.board_filter_open,
             transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
@@ -632,6 +642,15 @@ impl ShellRust {
             ActionId::AnalyticsRange90 => vec![Effect::AnalyticsRange(90)],
             ActionId::AnalyticsSortNext => vec![Effect::AnalyticsSortNext],
             ActionId::AnalyticsSortDirection => vec![Effect::AnalyticsSortDirection],
+            // t_83fc458a: Alt+F opens the filter; Esc closes it. Enter (commit)
+            // leaves the flag to the page, which reports it once it closes.
+            ActionId::KanbanBoardFilter | ActionId::KanbanBoardFilterCancel => {
+                self.board_filter_open = id == ActionId::KanbanBoardFilter;
+                shortcuts::kanban_command_name(id)
+                    .map(Effect::Kanban)
+                    .into_iter()
+                    .collect()
+            }
             ActionId::KanbanMoveLeft
             | ActionId::KanbanMoveRight
             | ActionId::KanbanMoveUp
@@ -656,7 +675,12 @@ impl ShellRust {
             | ActionId::KanbanLogOpen
             | ActionId::KanbanLogClose
             | ActionId::KanbanConfirm
-            | ActionId::KanbanConfirmCancel => {
+            | ActionId::KanbanConfirmCancel
+            | ActionId::KanbanBoardTab1
+            | ActionId::KanbanBoardTab2
+            | ActionId::KanbanBoardTab3
+            | ActionId::KanbanBoardTab4
+            | ActionId::KanbanBoardFilterCommit => {
                 // Registry-resolved: the page runs the named command.
                 shortcuts::kanban_command_name(id)
                     .map(Effect::Kanban)
@@ -844,6 +868,7 @@ impl ShellRust {
             slash_open: self.slash_open,
             confirm_open: self.confirm_open,
             log_open: self.log_open,
+            board_filter_open: self.board_filter_open,
             transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
@@ -1095,6 +1120,13 @@ impl qobject::Shell {
         if state.palette_open {
             state.refresh_palette();
         }
+    }
+
+    /// t_83fc458a: the kanban page reports its board filter (drives the
+    /// KanbanBoardFilter scope).
+    pub fn set_board_filter_open(mut self: Pin<&mut Self>, open: bool) {
+        let state = self.as_mut().rust_mut().get_mut();
+        state.board_filter_open = open;
     }
 
     /// The kanban detail reports its confirm prompt (drives the ConfirmDialog

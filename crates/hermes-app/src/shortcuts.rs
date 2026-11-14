@@ -69,6 +69,17 @@ pub enum ActionId {
     KanbanConfirm,
     /// Confirm prompt open on the kanban detail: Esc / Backspace cancel it.
     KanbanConfirmCancel,
+    /// t_83fc458a: Alt+1..4 select a visible board tab (kanban scope only).
+    KanbanBoardTab1,
+    KanbanBoardTab2,
+    KanbanBoardTab3,
+    KanbanBoardTab4,
+    /// t_83fc458a: Alt+F opens the board filter (also the "…" tab's list).
+    KanbanBoardFilter,
+    /// t_83fc458a: Enter in the open filter opens the top match.
+    KanbanBoardFilterCommit,
+    /// t_83fc458a: Esc closes the open filter.
+    KanbanBoardFilterCancel,
     /// Q5 chat transcript: scroll one page up/down, jump to the top/bottom,
     /// copy the last agent message. Resolved to a QML command by
     /// `chat_command_name` (the transcript runs it, see ChatTranscript.qml).
@@ -324,6 +335,10 @@ pub enum Scope {
     /// (the page reports the flag through the shell). Its Esc shadows the
     /// detail's Esc while it is open.
     KanbanLog,
+    /// t_83fc458a: the kanban screen is current and its board filter is open
+    /// (the page reports the flag through the shell). Listed before the
+    /// kanban rows so Enter and Esc resolve to the filter while it is open.
+    KanbanBoardFilter,
 }
 
 /// One registered action.
@@ -496,6 +511,13 @@ const KEYS_CONFIRM_CANCEL: [KeyCombo; 2] = [
     KeyCombo::key(qt::KEY_ESCAPE, 0),
     KeyCombo::key(qt::KEY_BACKSPACE, 0),
 ];
+const KEYS_ALT_F: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'F'), ALT)];
+// Board filter (scope KanbanBoardFilter, listed before the kanban rows).
+const KEYS_BOARD_FILTER_ENTER: [KeyCombo; 2] = [
+    KeyCombo::key(qt::KEY_RETURN, 0),
+    KeyCombo::key(qt::KEY_ENTER, 0),
+];
+const KEYS_BOARD_FILTER_CANCEL: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
 const KEYS_PAGE_UP: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_UP, 0)];
 const KEYS_PAGE_DOWN: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_PAGE_DOWN, 0)];
 const KEYS_CTRL_HOME: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_HOME, CTRL)];
@@ -533,9 +555,10 @@ const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
 const SCOPE_KANBAN_LOG: [Scope; 1] = [Scope::KanbanLog];
+const SCOPE_KANBAN_BOARD_FILTER: [Scope; 1] = [Scope::KanbanBoardFilter];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 102] = [
+pub static REGISTRY: [ShortcutAction; 109] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -807,6 +830,66 @@ pub static REGISTRY: [ShortcutAction; 102] = [
         sequence: "Esc / Backspace",
         keys: &KEYS_CONFIRM_CANCEL,
         scopes: &SCOPE_CONFIRM_DIALOG,
+    },
+    // t_83fc458a board filter (scope KanbanBoardFilter: only while open).
+    // Listed before the kanban rows so Enter and Esc resolve here first.
+    ShortcutAction {
+        id: "kanban.board_filter_commit",
+        action_id: ActionId::KanbanBoardFilterCommit,
+        label: "Open the top board match in the filter",
+        sequence: "Enter",
+        keys: &KEYS_BOARD_FILTER_ENTER,
+        scopes: &SCOPE_KANBAN_BOARD_FILTER,
+    },
+    ShortcutAction {
+        id: "kanban.board_filter_cancel",
+        action_id: ActionId::KanbanBoardFilterCancel,
+        label: "Close the board filter",
+        sequence: "Esc",
+        keys: &KEYS_BOARD_FILTER_CANCEL,
+        scopes: &SCOPE_KANBAN_BOARD_FILTER,
+    },
+    // t_83fc458a board tabs: Alt+1..4 pick a visible tab (kanban scope; the
+    // Alt+1..9 prompt keys live in the chat prompt scope, never both at once).
+    ShortcutAction {
+        id: "kanban.board_tab_1",
+        action_id: ActionId::KanbanBoardTab1,
+        label: "Select board tab 1",
+        sequence: "Alt+1",
+        keys: &KEYS_ALT_1,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.board_tab_2",
+        action_id: ActionId::KanbanBoardTab2,
+        label: "Select board tab 2",
+        sequence: "Alt+2",
+        keys: &KEYS_ALT_2,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.board_tab_3",
+        action_id: ActionId::KanbanBoardTab3,
+        label: "Select board tab 3",
+        sequence: "Alt+3",
+        keys: &KEYS_ALT_3,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.board_tab_4",
+        action_id: ActionId::KanbanBoardTab4,
+        label: "Select board tab 4",
+        sequence: "Alt+4",
+        keys: &KEYS_ALT_4,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    ShortcutAction {
+        id: "kanban.board_filter",
+        action_id: ActionId::KanbanBoardFilter,
+        label: "Filter the kanban boards",
+        sequence: "Alt+F",
+        keys: &KEYS_ALT_F,
+        scopes: &SCOPE_SCREEN_KANBAN,
     },
     // Q3 kanban keyboard (scope: the kanban screen; palette lists them there).
     ShortcutAction {
@@ -1471,6 +1554,13 @@ pub fn kanban_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::KanbanLogClose => "kanban.log_close",
         ActionId::KanbanConfirm => "kanban.confirm",
         ActionId::KanbanConfirmCancel => "kanban.confirm_cancel",
+        ActionId::KanbanBoardTab1 => "kanban.board_tab_1",
+        ActionId::KanbanBoardTab2 => "kanban.board_tab_2",
+        ActionId::KanbanBoardTab3 => "kanban.board_tab_3",
+        ActionId::KanbanBoardTab4 => "kanban.board_tab_4",
+        ActionId::KanbanBoardFilter => "kanban.board_filter",
+        ActionId::KanbanBoardFilterCommit => "kanban.board_filter_commit",
+        ActionId::KanbanBoardFilterCancel => "kanban.board_filter_cancel",
         _ => return None,
     })
 }
@@ -1510,6 +1600,8 @@ pub struct MatchCtx<'a> {
     pub confirm_open: bool,
     /// t_4379e8a5: the maximized live worker log is open (drives KanbanLog).
     pub log_open: bool,
+    /// t_83fc458a: the kanban board filter is open (drives KanbanBoardFilter).
+    pub board_filter_open: bool,
     /// t_01bee4c7: the transcript holds keyboard focus on the chat screen
     /// (drives the ChatTranscript scope; the composer never sets it).
     pub transcript_focus: bool,
@@ -1581,6 +1673,12 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
                 && ctx.log_open
                 && ctx.current_screen == SCREENS[5].id
         }
+        Scope::KanbanBoardFilter => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.board_filter_open
+                && ctx.current_screen == SCREENS[5].id
+        }
     })
 }
 
@@ -1611,6 +1709,7 @@ pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static 
         confirm_open,
         // t_4379e8a5: listed as if the log were open, like the slash popup.
         log_open: true,
+        board_filter_open: false,
         // Listed as if the transcript held focus, like the slash popup above.
         transcript_focus: true,
         current_screen,
@@ -1709,6 +1808,7 @@ mod tests {
             slash_open: false,
             confirm_open: false,
             log_open: false,
+            board_filter_open: false,
             transcript_focus: false,
             prompt_pending: false,
             current_screen: screen,
@@ -1722,6 +1822,7 @@ mod tests {
             slash_open: false,
             confirm_open: false,
             log_open: false,
+            board_filter_open: false,
             transcript_focus: false,
             prompt_pending: false,
             current_screen: screen,
@@ -1749,6 +1850,108 @@ mod tests {
         }
     }
 
+    /// t_83fc458a: the board tabs (Alt+1..4, kanban scope) and the prompt
+    /// keys (Alt+1..9, chat prompt scope) share combos but never fire
+    /// together: the prompt scope is live only on the chat screen, the tabs
+    /// only on kanban, so each combo resolves to one of them per screen.
+    #[test]
+    fn board_tab_and_prompt_keys_never_fire_together() {
+        let reg = registry();
+        let tabs: Vec<&ShortcutAction> = reg
+            .iter()
+            .filter(|a| a.id.starts_with("kanban.board_tab_"))
+            .collect();
+        assert_eq!(tabs.len(), 4, "Alt+1..4 board tabs");
+        for tab in &tabs {
+            assert!(
+                tab.scopes.contains(&Scope::Screen(SCREENS[5].id)),
+                "{}",
+                tab.id
+            );
+        }
+        // The combos do overlap (Alt+1..4 are also prompt keys), so the rule
+        // is the scope: on every screen, with a prompt pending or not, Alt+1
+        // resolves to at most one of the two, and only on its own screen.
+        let alt_1 = ev(qt::key_ascii(b'1'), ALT, "");
+        for screen in SCREENS {
+            for pending in [false, true] {
+                let mut c = ctx(screen.id);
+                c.prompt_pending = pending;
+                let hit = dispatch(&c, &alt_1).map(|a| a.id);
+                let is_tab = hit.is_some_and(|id| id.starts_with("kanban.board_tab_"));
+                let is_prompt = hit.is_some_and(|id| id.starts_with("chat.prompt_"));
+                assert!(!(is_tab && is_prompt), "{} pending={pending}", screen.id);
+                if is_tab {
+                    assert_eq!(screen.id, SCREENS[5].id, "tab outside kanban");
+                }
+                if is_prompt {
+                    assert_eq!(screen.id, SCREENS[0].id, "prompt outside chat");
+                }
+            }
+        }
+        let mut on_kanban = ctx(SCREENS[5].id);
+        on_kanban.prompt_pending = true;
+        assert_eq!(
+            dispatch(&on_kanban, &alt_1).map(|a| a.id),
+            Some("kanban.board_tab_1")
+        );
+    }
+
+    /// t_83fc458a: the board filter keys. Enter and Esc belong to the filter
+    /// only while it is open on the kanban screen; Alt+F is bound to the
+    /// filter on kanban and to nothing on any other screen.
+    #[test]
+    fn board_filter_keys_live_only_while_the_filter_is_open() {
+        let enter = ev(qt::KEY_RETURN, 0, "\r");
+        let esc = ev(qt::KEY_ESCAPE, 0, "");
+        let alt_f = ev(qt::key_ascii(b'F'), ALT, "");
+        fn open(screen: &str) -> MatchCtx<'_> {
+            MatchCtx {
+                board_filter_open: true,
+                ..ctx(screen)
+            }
+        }
+        let kanban = SCREENS[5].id;
+        assert_eq!(
+            dispatch(&open(kanban), &enter).map(|a| a.id),
+            Some("kanban.board_filter_commit")
+        );
+        assert_eq!(
+            dispatch(&open(kanban), &esc).map(|a| a.id),
+            Some("kanban.board_filter_cancel")
+        );
+        assert_eq!(
+            dispatch(&ctx(kanban), &enter).map(|a| a.id),
+            Some("kanban.open")
+        );
+        assert_eq!(
+            dispatch(&ctx(kanban), &esc).map(|a| a.id),
+            Some("kanban.close")
+        );
+        assert_ne!(
+            dispatch(&open(SCREENS[0].id), &enter).map(|a| a.id),
+            Some("kanban.board_filter_commit")
+        );
+        assert_eq!(
+            dispatch(&ctx(kanban), &alt_f).map(|a| a.id),
+            Some("kanban.board_filter")
+        );
+        for screen in SCREENS {
+            if screen.id != kanban {
+                assert_ne!(
+                    dispatch(&ctx(screen.id), &alt_f).map(|a| a.id),
+                    Some("kanban.board_filter"),
+                    "Alt+F must stay kanban-only ({})",
+                    screen.id
+                );
+            }
+        }
+        // The filter rows are not offered in the palette while it is closed.
+        let listed: Vec<&str> = listed_actions(kanban, false).iter().map(|a| a.id).collect();
+        assert!(!listed.contains(&"kanban.board_filter_commit"));
+        assert!(listed.contains(&"kanban.board_filter"));
+    }
+
     /// Q12: two actions collide when some event could be claimed by both — a
     /// shared scope (or one of them `Always`), and an identical key/mods pair.
     /// `Main` and `Screen(_)` are both live on a plain screen, so they overlap.
@@ -1774,6 +1977,10 @@ mod tests {
             ("chat.transcript_toggle", "chat.prompt_toggle"),
             // t_4379e8a5: the maximized log's Esc shadows the detail's Esc.
             ("kanban.log_close", "kanban.close"),
+            // t_83fc458a: the open board filter's Enter and Esc shadow the
+            // kanban rows (listed earlier, so dispatch takes them).
+            ("kanban.board_filter_commit", "kanban.open"),
+            ("kanban.board_filter_cancel", "kanban.close"),
         ];
         fn overlaps(a: Scope, b: Scope) -> bool {
             match (a, b) {
@@ -1781,6 +1988,10 @@ mod tests {
                 (Scope::Main, Scope::Screen(_)) | (Scope::Screen(_), Scope::Main) => true,
                 (Scope::Main, Scope::ConfirmDialog) | (Scope::ConfirmDialog, Scope::Main) => true,
                 (Scope::Main, Scope::KanbanLog) | (Scope::KanbanLog, Scope::Main) => true,
+                (Scope::Main, Scope::KanbanBoardFilter)
+                | (Scope::KanbanBoardFilter, Scope::Main) => true,
+                (Scope::KanbanBoardFilter, Scope::Screen(x))
+                | (Scope::Screen(x), Scope::KanbanBoardFilter) => x == SCREENS[5].id,
                 (Scope::KanbanLog, Scope::Screen(x)) | (Scope::Screen(x), Scope::KanbanLog) => {
                     x == SCREENS[5].id
                 }
@@ -1888,6 +2099,7 @@ mod tests {
             slash_open: false,
             confirm_open: false,
             log_open: false,
+            board_filter_open: false,
             transcript_focus: false,
             prompt_pending: pending,
             current_screen: screen,
@@ -2135,6 +2347,7 @@ mod tests {
             MatchCtx {
                 confirm_open: true,
                 log_open: false,
+                board_filter_open: false,
                 transcript_focus: false,
                 ..ctx(screen)
             }
@@ -2203,16 +2416,17 @@ mod tests {
         assert!(!closed.contains(&"kanban.confirm"));
         assert!(!closed.contains(&"kanban.confirm_cancel"));
         // t_d9c20e3c worker open (+1); t_4379e8a5 log open + log close (+2),
-        // listed like the slash popup (the palette always lists its keys).
+        // listed like the slash popup (the palette always lists its keys);
+        // t_83fc458a board tabs 1-4 + Alt+F (+5).
         assert_eq!(
             closed.len(),
-            43,
+            48,
             "the closed listing (+ worker, + log keys)"
         );
         let open = ids(true);
         assert!(open.contains(&"kanban.confirm"));
         assert!(open.contains(&"kanban.confirm_cancel"));
-        assert_eq!(open.len(), 45); // + t_d9c20e3c worker open; the log keys are listed in both
+        assert_eq!(open.len(), 50); // + t_d9c20e3c worker open; the log keys are listed in both; t_83fc458a tabs + Alt+F (+5)
         let filtered: Vec<&str> = fuzzy_filter("kanban", true, "cancel")
             .iter()
             .map(|a| a.id)
@@ -2347,7 +2561,7 @@ mod tests {
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
         assert_eq!(cron.len(), 20); // E2.2: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
-        assert_eq!(kanban.len(), 43); // t_4379e8a5 O log open + Esc log close; t_d9c20e3c W worker open; E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
+        assert_eq!(kanban.len(), 48); // t_83fc458a Alt+1..4 tabs + Alt+F filter; t_4379e8a5 O log open + Esc log close; t_d9c20e3c W worker open; E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
         assert_eq!(settings.len(), 20); // E3.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(analytics.len(), 25); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N; Q7: + 8 shell
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));

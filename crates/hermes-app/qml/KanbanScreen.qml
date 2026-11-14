@@ -154,6 +154,12 @@ Item {
             root.openWorker()
             return
         }
+        // t_83fc458a: board tabs and the filter live on the board only.
+        if (name.indexOf("kanban.board_") === 0) {
+            if (drill.depth <= 1)
+                root.boardCommand(name)
+            return
+        }
         // drill.depth counts the board itself: 1 = board, 2 = detail open.
         if (drill.depth > 1) {
             if (name === "kanban.close")
@@ -199,6 +205,45 @@ Item {
         if (drill.currentItem && drill.currentItem.dismissOverlay())
             return
         root.popDetail()
+    }
+
+    // t_83fc458a: the board tab and filter commands (Alt+1..4, Alt+F, and
+    // Enter / Esc while the filter is open).
+    function boardCommand(name) {
+        switch (name) {
+        case "kanban.board_tab_1": kanban.selectBoardTab(1); break
+        case "kanban.board_tab_2": kanban.selectBoardTab(2); break
+        case "kanban.board_tab_3": kanban.selectBoardTab(3); break
+        case "kanban.board_tab_4": kanban.selectBoardTab(4); break
+        case "kanban.board_filter": root.openFilter(); break
+        case "kanban.board_filter_commit":
+            kanban.boardFilterCommit()
+            root.syncFilter()
+            break
+        case "kanban.board_filter_cancel": root.closeFilter(); break
+        default: break
+        }
+    }
+
+    // The filter opens empty with the field focused (Alt+F and the "…" tab).
+    function openFilter() {
+        if (!kanban.boardFilterOpen) {
+            kanban.openBoardFilter()
+            boardFilterInput.clear()
+        }
+        root.syncFilter()
+        boardFilterInput.forceActiveFocus()
+    }
+
+    function closeFilter() {
+        kanban.closeBoardFilter()
+        root.syncFilter()
+        root.boardRefocus()
+    }
+
+    // The shell's Enter / Esc are live only while the filter is open.
+    function syncFilter() {
+        shell.setBoardFilterOpen(kanban.boardFilterOpen)
     }
 
     // [ and ]: the neighbouring board tab (wraps around).
@@ -446,27 +491,29 @@ Item {
         }
 
         // ── boards switcher (mobile tab row, displayName per tab) ──
+        // t_83fc458a: fewer than five boards show every tab; from five on,
+        // the first four plus a "…" tab that opens the filter (Alt+F).
         Row {
             id: boardTabs
-            visible: kanban.boardLabels.length > 0
+            visible: kanban.boardTabLabels.length > 0
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceSm
             Layout.rightMargin: Theme.spaceSm
             spacing: Theme.spaceXs
 
             Repeater {
-                model: kanban.boardLabels.length
+                model: kanban.boardTabLabels.length
 
                 delegate: TabAction {
                     id: boardTab
                     required property int index
 
                     // The parallel array's selected flag ("true"/"false").
-                    readonly property bool active: kanban.boardSelected[boardTab.index]
+                    readonly property bool active: kanban.boardTabSelected[boardTab.index]
                                                    === "true"
 
                     contentItem: Text {
-                        text: kanban.boardLabels[boardTab.index]
+                        text: kanban.boardTabLabels[boardTab.index]
                         color: boardTab.active ? Theme.colorText : Theme.colorTextDim
                         font.pixelSize: Theme.fontSmall
                         font.bold: boardTab.active
@@ -474,7 +521,97 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    onClicked: kanban.selectBoard(kanban.boardIds[boardTab.index])
+                    onClicked: kanban.selectBoard(kanban.boardTabIds[boardTab.index])
+                }
+            }
+
+            TabAction {
+                id: boardOverflowTab
+                visible: kanban.boardOverflow
+                activeFocusOnTab: false
+
+                contentItem: Text {
+                    text: "…"
+                    color: kanban.boardFilterOpen ? Theme.colorText : Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                    font.bold: kanban.boardFilterOpen
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                onClicked: root.openFilter()
+            }
+        }
+
+        // ── t_83fc458a board filter: opened by Alt+F or the "…" tab. Typing
+        // narrows the list; Enter opens the top match; Esc closes. Printable
+        // keys go to the field; Enter, Esc and Alt combos go to the registry. ──
+        Rectangle {
+            id: boardFilterPanel
+            visible: kanban.boardFilterOpen
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            implicitHeight: filterColumn.implicitHeight + 2 * Theme.spaceXs
+            color: Theme.colorSurface
+            border.width: 1
+            border.color: Theme.colorBorder
+
+            ColumnLayout {
+                id: filterColumn
+                anchors.fill: parent
+                anchors.margins: Theme.spaceXs
+                spacing: Theme.spaceXs
+
+                HTextField {
+                    id: boardFilterInput
+                    Layout.fillWidth: true
+                    activeFocusOnTab: true
+                    placeholderText: qsTr("Filter boards")
+                    onTextChanged: kanban.setBoardFilterQuery(text)
+
+                    Keys.onPressed: (event) => {
+                        var registry = event.key === Qt.Key_Return
+                                       || event.key === Qt.Key_Enter
+                                       || event.key === Qt.Key_Escape
+                                       || (event.modifiers & Qt.AltModifier)
+                        if (registry && shell.handleKey(event.key, event.modifiers, event.text))
+                            event.accepted = true
+                    }
+                }
+
+                Repeater {
+                    model: kanban.boardFilterLabels.length
+
+                    delegate: TabAction {
+                        id: filterRow
+                        required property int index
+                        Layout.fillWidth: true
+                        readonly property bool active: kanban.boardFilterSelected[filterRow.index]
+                                                       === "true"
+
+                        contentItem: Text {
+                            text: kanban.boardFilterLabels[filterRow.index]
+                            color: filterRow.active ? Theme.colorText : Theme.colorTextDim
+                            font.pixelSize: Theme.fontSmall
+                            font.bold: filterRow.active
+                            elide: Text.ElideRight
+                            verticalAlignment: Text.AlignVCenter
+                        }
+
+                        onClicked: {
+                            kanban.selectBoard(kanban.boardFilterIds[filterRow.index])
+                            root.closeFilter()
+                        }
+                    }
+                }
+
+                Label {
+                    visible: kanban.boardFilterLabels.length === 0
+                    Layout.fillWidth: true
+                    text: qsTr("No boards match.")
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
                 }
             }
         }

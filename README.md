@@ -184,6 +184,13 @@ Desktop notifications have no key; toggle them from the palette.
 | `kanban.tab_prev` | Previous board tab | `[` |
 | `kanban.tab_next` | Next board tab | `]` |
 | `kanban.toggle_column` | Collapse or expand the selected column | `C` |
+| `kanban.board_tab_1` | Select board tab 1 | `Alt+1` |
+| `kanban.board_tab_2` | Select board tab 2 | `Alt+2` |
+| `kanban.board_tab_3` | Select board tab 3 | `Alt+3` |
+| `kanban.board_tab_4` | Select board tab 4 (with five or more boards, tabs 1-4 are shown and the "…" tab lists the rest) | `Alt+4` |
+| `kanban.board_filter` | Filter the boards (also the "…" tab) | `Alt+F` |
+| `kanban.board_filter_commit` | Open the top board match in the filter | `Enter` |
+| `kanban.board_filter_cancel` | Close the board filter | `Esc` |
 | `kanban.focus_answer` | Answer a blocked task (detail) | `A` |
 | `kanban.submit` | Post comment or answer (detail) | `Ctrl+Enter` |
 | `kanban.triage` | Move task to triage (detail) | `T` |

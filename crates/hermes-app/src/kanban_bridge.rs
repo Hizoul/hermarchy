@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::kanban::{KanbanEngine, KanbanEngineConfig, KanbanSnapshot};
+use crate::kanban_boards;
 use crate::kanban_nav::{self as nav, NavCol, Sel};
 
 /// Kanbansmoke verdict statics — consumed by main.rs after the event loop
@@ -62,6 +63,53 @@ pub mod qobject {
             QStringList,
             board_selected,
             cxx_name = "boardSelected",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        // ── t_83fc458a board tabs + overflow: the visible tabs (first
+        // TAB_LIMIT boards once there are OVERFLOW_AT or more), the "…" tab
+        // flag, and the filter popup's open state and matching boards. ──
+        #[qproperty(
+            QStringList,
+            board_tab_ids,
+            cxx_name = "boardTabIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            board_tab_labels,
+            cxx_name = "boardTabLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            board_tab_selected,
+            cxx_name = "boardTabSelected",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(bool, board_overflow, cxx_name = "boardOverflow", READ, NOTIFY = kanban_changed)]
+        #[qproperty(bool, board_filter_open, cxx_name = "boardFilterOpen", READ, NOTIFY = kanban_changed)]
+        #[qproperty(
+            QStringList,
+            board_filter_ids,
+            cxx_name = "boardFilterIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            board_filter_labels,
+            cxx_name = "boardFilterLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            board_filter_selected,
+            cxx_name = "boardFilterSelected",
             READ,
             NOTIFY = kanban_changed
         )]
@@ -515,6 +563,34 @@ pub mod qobject {
         #[cxx_name = "selectBoard"]
         fn select_board(self: Pin<&mut Self>, slug: &QString);
 
+        /// t_83fc458a: Alt+1..4 (1-based) select a visible board tab; a key
+        /// for a tab that is not shown does nothing.
+        #[qinvokable]
+        #[cxx_name = "selectBoardTab"]
+        fn select_board_tab(self: Pin<&mut Self>, n: i32);
+
+        /// t_83fc458a: open the board filter (Alt+F, the "…" tab) with an
+        /// empty query.
+        #[qinvokable]
+        #[cxx_name = "openBoardFilter"]
+        fn open_board_filter(self: Pin<&mut Self>);
+
+        /// t_83fc458a: close the board filter (Esc, or after a commit).
+        #[qinvokable]
+        #[cxx_name = "closeBoardFilter"]
+        fn close_board_filter(self: Pin<&mut Self>);
+
+        /// t_83fc458a: the filter text changed (narrows the matching list).
+        #[qinvokable]
+        #[cxx_name = "setBoardFilterQuery"]
+        fn set_board_filter_query(self: Pin<&mut Self>, query: &QString);
+
+        /// t_83fc458a: Enter in the filter: select the top match and close.
+        /// With no match the filter stays open.
+        #[qinvokable]
+        #[cxx_name = "boardFilterCommit"]
+        fn board_filter_commit(self: Pin<&mut Self>);
+
         /// Toggle a column's collapse (engine state, no REST trip).
         #[qinvokable]
         #[cxx_name = "toggleCollapse"]
@@ -642,6 +718,18 @@ pub struct KanbanRust {
     board_labels: QStringList,
     board_selected: QStringList,
     selected_board_id: QString,
+    /// t_83fc458a: every board as (slug, label, selected) in engine order; the
+    /// tab and filter lists are derived from it by `publish_boards`.
+    board_rows: Vec<(String, String, bool)>,
+    board_tab_ids: QStringList,
+    board_tab_labels: QStringList,
+    board_tab_selected: QStringList,
+    board_overflow: bool,
+    board_filter_open: bool,
+    board_filter_query: String,
+    board_filter_ids: QStringList,
+    board_filter_labels: QStringList,
+    board_filter_selected: QStringList,
     col_names: QStringList,
     col_headers: QStringList,
     col_slots: QStringList,
@@ -737,6 +825,16 @@ impl KanbanRust {
             board_labels: QStringList::default(),
             board_selected: QStringList::default(),
             selected_board_id: QString::default(),
+            board_rows: Vec::new(),
+            board_tab_ids: QStringList::default(),
+            board_tab_labels: QStringList::default(),
+            board_tab_selected: QStringList::default(),
+            board_overflow: false,
+            board_filter_open: false,
+            board_filter_query: String::new(),
+            board_filter_ids: QStringList::default(),
+            board_filter_labels: QStringList::default(),
+            board_filter_selected: QStringList::default(),
             col_names: QStringList::default(),
             col_headers: QStringList::default(),
             col_slots: QStringList::default(),
@@ -838,6 +936,14 @@ impl qobject::Kanban {
             rust.board_labels = qsl_snap(snapshot.board_labels.clone());
             rust.board_selected = qsl_snap(snapshot.board_selected.clone());
             rust.selected_board_id = QString::from(snapshot.selected_board_id.as_str());
+            rust.board_rows = snapshot
+                .board_ids
+                .iter()
+                .zip(snapshot.board_labels.iter())
+                .zip(snapshot.board_selected.iter())
+                .map(|((id, label), sel)| (id.clone(), label.clone(), sel == "true"))
+                .collect();
+            publish_boards(rust);
             rust.col_names = qsl_snap(snapshot.board.columns.iter().map(|c| c.name.clone()));
             rust.col_headers = qsl_snap(snapshot.board.columns.iter().map(|c| c.header.clone()));
             rust.col_slots = qsl_snap(snapshot.board.columns.iter().map(|c| c.slot.to_owned()));
@@ -976,6 +1082,65 @@ impl qobject::Kanban {
 
     pub fn select_board(mut self: Pin<&mut Self>, slug: &QString) {
         self.as_ref().rust().engine.select_board(&slug.to_string());
+        self.as_mut().kanban_changed();
+    }
+
+    /// t_83fc458a: Alt+N selects the Nth visible tab (1-based).
+    pub fn select_board_tab(mut self: Pin<&mut Self>, n: i32) {
+        let slug = {
+            let pinned = self.as_ref();
+            let rust = pinned.rust();
+            kanban_boards::tab_index_for_key(rust.board_rows.len(), n)
+                .and_then(|index| rust.board_rows.get(index))
+                .map(|row| row.0.clone())
+        };
+        if let Some(slug) = slug {
+            self.as_ref().rust().engine.select_board(&slug);
+        }
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn open_board_filter(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_set(|rust| {
+            rust.board_filter_open = true;
+            rust.board_filter_query.clear();
+            publish_boards(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn close_board_filter(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_set(|rust| {
+            rust.board_filter_open = false;
+            publish_boards(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn set_board_filter_query(mut self: Pin<&mut Self>, query: &QString) {
+        self.as_mut().rust_set(|rust| {
+            rust.board_filter_query = query.to_string();
+            publish_boards(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn board_filter_commit(mut self: Pin<&mut Self>) {
+        let top = {
+            let pinned = self.as_ref();
+            let rust = pinned.rust();
+            let labels = board_labels_of(rust);
+            kanban_boards::filter_indices(&labels, &rust.board_filter_query)
+                .first()
+                .map(|&index| rust.board_rows[index].0.clone())
+        };
+        if let Some(slug) = top {
+            self.as_ref().rust().engine.select_board(&slug);
+            self.as_mut().rust_set(|rust| {
+                rust.board_filter_open = false;
+                publish_boards(rust);
+            });
+        }
         self.as_mut().kanban_changed();
     }
 
@@ -1124,6 +1289,31 @@ impl qobject::Kanban {
 
 fn qsl_snap(items: impl IntoIterator<Item = String>) -> QStringList {
     items.into_iter().map(QString::from).collect()
+}
+
+/// t_83fc458a: the board labels in engine order (the filter's haystack).
+fn board_labels_of(rust: &KanbanRust) -> Vec<String> {
+    rust.board_rows.iter().map(|row| row.1.clone()).collect()
+}
+
+/// t_83fc458a: derive the visible tabs, the overflow flag and the filter's
+/// matching list from the board rows and the filter query.
+fn publish_boards(rust: &mut KanbanRust) {
+    let total = rust.board_rows.len();
+    let shown = kanban_boards::visible_tabs(total);
+    rust.board_tab_ids = qsl_snap(rust.board_rows.iter().take(shown).map(|row| row.0.clone()));
+    rust.board_tab_labels = qsl_snap(rust.board_rows.iter().take(shown).map(|row| row.1.clone()));
+    rust.board_tab_selected = qsl_snap(
+        rust.board_rows
+            .iter()
+            .take(shown)
+            .map(|row| row.2.to_string()),
+    );
+    rust.board_overflow = kanban_boards::has_overflow(total);
+    let hits = kanban_boards::filter_indices(&board_labels_of(rust), &rust.board_filter_query);
+    rust.board_filter_ids = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].0.clone()));
+    rust.board_filter_labels = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].1.clone()));
+    rust.board_filter_selected = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].2.to_string()));
 }
 
 /// Publish the cursor as the flat/column indices QML draws from.
