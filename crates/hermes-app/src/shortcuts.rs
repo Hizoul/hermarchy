@@ -61,6 +61,10 @@ pub enum ActionId {
     /// t_d9c20e3c: open the highlighted card's worker session as a read-only
     /// live view (the QML page runs it; falls back to opening the card).
     KanbanWorkerOpen,
+    /// t_4379e8a5: maximize the open detail's live worker log (in-app).
+    KanbanLogOpen,
+    /// t_4379e8a5: leave the maximized live log (Esc / Back); polling stops.
+    KanbanLogClose,
     /// Confirm prompt open on the kanban detail: Enter runs the gated action.
     KanbanConfirm,
     /// Confirm prompt open on the kanban detail: Esc / Backspace cancel it.
@@ -316,6 +320,10 @@ pub enum Scope {
     /// keyboard (the page reports the flag through the shell). The composer
     /// never holds it, so its typing and caret keys stay its own.
     ChatTranscript,
+    /// t_4379e8a5: the maximized live worker log is open on the kanban screen
+    /// (the page reports the flag through the shell). Its Esc shadows the
+    /// detail's Esc while it is open.
+    KanbanLog,
 }
 
 /// One registered action.
@@ -477,6 +485,7 @@ const KEYS_KANBAN_B: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'B'), "b")];
 const KEYS_KANBAN_D: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'D'), "d")];
 const KEYS_KANBAN_X: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'X'), "x")];
 const KEYS_KANBAN_W: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'W'), "w")];
+const KEYS_KANBAN_O: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'O'), "o")];
 // Confirm prompt (scope ConfirmDialog, listed before the kanban screen rows so
 // it shadows Enter (kanban.open) and Esc (kanban.close) while it is open).
 const KEYS_CONFIRM_ENTER: [KeyCombo; 2] = [
@@ -523,9 +532,10 @@ const SCOPE_SCREEN_CHAT: [Scope; 1] = [Scope::Screen(SCREENS[0].id)];
 const SCOPE_SCREEN_SESSIONS: [Scope; 1] = [Scope::Screen(SCREENS[1].id)];
 const SCOPE_SCREEN_ANALYTICS: [Scope; 1] = [Scope::Screen(SCREENS[7].id)];
 const SCOPE_SCREEN_KANBAN: [Scope; 1] = [Scope::Screen(SCREENS[5].id)];
+const SCOPE_KANBAN_LOG: [Scope; 1] = [Scope::KanbanLog];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 100] = [
+pub static REGISTRY: [ShortcutAction; 102] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -768,6 +778,17 @@ pub static REGISTRY: [ShortcutAction; 100] = [
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_PALETTE,
     },
+    // t_4379e8a5: the maximized live log (scope KanbanLog: only while the page
+    // reports it open). Listed before the kanban rows so its Esc shadows the
+    // detail's Esc (kanban.close) while the log is up.
+    ShortcutAction {
+        id: "kanban.log_close",
+        action_id: ActionId::KanbanLogClose,
+        label: "Leave the maximized worker log",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_KANBAN_LOG,
+    },
     // Confirm prompt on the kanban detail (scope ConfirmDialog: only while the
     // page reports an open confirm). Listed before the kanban screen rows so
     // Enter and Esc resolve here first; the palette lists them while it is open.
@@ -851,6 +872,15 @@ pub static REGISTRY: [ShortcutAction; 100] = [
         label: "Open worker session (read-only)",
         sequence: "W",
         keys: &KEYS_KANBAN_W,
+        scopes: &SCOPE_SCREEN_KANBAN,
+    },
+    // t_4379e8a5: O maximizes the open detail's live worker log (in-app).
+    ShortcutAction {
+        id: "kanban.log_open",
+        action_id: ActionId::KanbanLogOpen,
+        label: "Maximize the worker log (live)",
+        sequence: "O",
+        keys: &KEYS_KANBAN_O,
         scopes: &SCOPE_SCREEN_KANBAN,
     },
     ShortcutAction {
@@ -1437,6 +1467,8 @@ pub fn kanban_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::KanbanComplete => "kanban.complete",
         ActionId::KanbanArchive => "kanban.archive",
         ActionId::KanbanWorkerOpen => "kanban.worker_open",
+        ActionId::KanbanLogOpen => "kanban.log_open",
+        ActionId::KanbanLogClose => "kanban.log_close",
         ActionId::KanbanConfirm => "kanban.confirm",
         ActionId::KanbanConfirmCancel => "kanban.confirm_cancel",
         _ => return None,
@@ -1476,6 +1508,8 @@ pub struct MatchCtx<'a> {
     pub slash_open: bool,
     /// The kanban detail's confirm prompt is open (drives the ConfirmDialog scope).
     pub confirm_open: bool,
+    /// t_4379e8a5: the maximized live worker log is open (drives KanbanLog).
+    pub log_open: bool,
     /// t_01bee4c7: the transcript holds keyboard focus on the chat screen
     /// (drives the ChatTranscript scope; the composer never sets it).
     pub transcript_focus: bool,
@@ -1541,6 +1575,12 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
                 && ctx.transcript_focus
                 && ctx.current_screen == SCREENS[0].id
         }
+        Scope::KanbanLog => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.log_open
+                && ctx.current_screen == SCREENS[5].id
+        }
     })
 }
 
@@ -1569,6 +1609,8 @@ pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static 
         prompt_pending: false,
         slash_open: true,
         confirm_open,
+        // t_4379e8a5: listed as if the log were open, like the slash popup.
+        log_open: true,
         // Listed as if the transcript held focus, like the slash popup above.
         transcript_focus: true,
         current_screen,
@@ -1585,6 +1627,7 @@ pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static 
                         | Scope::SlashPopup
                         | Scope::ConfirmDialog
                         | Scope::ChatTranscript
+                        | Scope::KanbanLog
                 )
             }) && scope_enabled(a.scopes, &ctx)
         })
@@ -1665,6 +1708,7 @@ mod tests {
             switcher_open: false,
             slash_open: false,
             confirm_open: false,
+            log_open: false,
             transcript_focus: false,
             prompt_pending: false,
             current_screen: screen,
@@ -1677,6 +1721,7 @@ mod tests {
             switcher_open: false,
             slash_open: false,
             confirm_open: false,
+            log_open: false,
             transcript_focus: false,
             prompt_pending: false,
             current_screen: screen,
@@ -1727,12 +1772,18 @@ mod tests {
             ("chat.transcript_leave", "chat.escape"),
             ("chat.transcript_leave", "chat.prompt_escape"),
             ("chat.transcript_toggle", "chat.prompt_toggle"),
+            // t_4379e8a5: the maximized log's Esc shadows the detail's Esc.
+            ("kanban.log_close", "kanban.close"),
         ];
         fn overlaps(a: Scope, b: Scope) -> bool {
             match (a, b) {
                 (Scope::Always, _) | (_, Scope::Always) => true,
                 (Scope::Main, Scope::Screen(_)) | (Scope::Screen(_), Scope::Main) => true,
                 (Scope::Main, Scope::ConfirmDialog) | (Scope::ConfirmDialog, Scope::Main) => true,
+                (Scope::Main, Scope::KanbanLog) | (Scope::KanbanLog, Scope::Main) => true,
+                (Scope::KanbanLog, Scope::Screen(x)) | (Scope::Screen(x), Scope::KanbanLog) => {
+                    x == SCREENS[5].id
+                }
                 (Scope::ConfirmDialog, Scope::Screen(x))
                 | (Scope::Screen(x), Scope::ConfirmDialog) => x == SCREENS[5].id,
                 (Scope::Screen(x), Scope::Screen(y)) => x == y,
@@ -1836,6 +1887,7 @@ mod tests {
             switcher_open: false,
             slash_open: false,
             confirm_open: false,
+            log_open: false,
             transcript_focus: false,
             prompt_pending: pending,
             current_screen: screen,
@@ -2082,6 +2134,7 @@ mod tests {
         fn open(screen: &str) -> MatchCtx<'_> {
             MatchCtx {
                 confirm_open: true,
+                log_open: false,
                 transcript_focus: false,
                 ..ctx(screen)
             }
@@ -2110,6 +2163,34 @@ mod tests {
     }
 
     /// `?` lists the confirm keys only while the confirm prompt is open.
+    /// t_4379e8a5: O maximizes the live log on the kanban screen; Esc leaves it
+    /// only while the log is open (the detail's Esc is the fallback otherwise).
+    #[test]
+    fn log_keys_are_live_only_while_the_log_is_open() {
+        let kanban = SCREENS[5].id;
+        let mut closed = ctx(kanban);
+        assert_eq!(
+            dispatch(&closed, &ev(qt::key_ascii(b'O'), 0, "o")).map(|a| a.id),
+            Some("kanban.log_open")
+        );
+        assert_eq!(
+            dispatch(&closed, &ev(qt::KEY_ESCAPE, 0, "")).map(|a| a.id),
+            Some("kanban.close"),
+            "closed log: Esc closes the detail"
+        );
+        closed.log_open = true;
+        assert_eq!(
+            dispatch(&closed, &ev(qt::KEY_ESCAPE, 0, "")).map(|a| a.id),
+            Some("kanban.log_close"),
+            "open log: Esc leaves the log first"
+        );
+        assert_ne!(
+            dispatch(&ctx("chat"), &ev(qt::KEY_ESCAPE, 0, "")).map(|a| a.id),
+            Some("kanban.log_close"),
+            "the log scope never holds on another screen"
+        );
+    }
+
     #[test]
     fn confirm_keys_are_listed_only_while_the_confirm_is_open() {
         let ids = |open: bool| -> Vec<&'static str> {
@@ -2121,15 +2202,17 @@ mod tests {
         let closed = ids(false);
         assert!(!closed.contains(&"kanban.confirm"));
         assert!(!closed.contains(&"kanban.confirm_cancel"));
+        // t_d9c20e3c worker open (+1); t_4379e8a5 log open + log close (+2),
+        // listed like the slash popup (the palette always lists its keys).
         assert_eq!(
             closed.len(),
-            41,
-            "the closed listing is unchanged (+ t_d9c20e3c worker open)"
+            43,
+            "the closed listing (+ worker, + log keys)"
         );
         let open = ids(true);
         assert!(open.contains(&"kanban.confirm"));
         assert!(open.contains(&"kanban.confirm_cancel"));
-        assert_eq!(open.len(), 43); // + t_d9c20e3c worker open
+        assert_eq!(open.len(), 45); // + t_d9c20e3c worker open; the log keys are listed in both
         let filtered: Vec<&str> = fuzzy_filter("kanban", true, "cancel")
             .iter()
             .map(|a| a.id)
@@ -2264,7 +2347,7 @@ mod tests {
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
         assert_eq!(cron.len(), 20); // E2.2: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
-        assert_eq!(kanban.len(), 41); // t_d9c20e3c W worker open; E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
+        assert_eq!(kanban.len(), 43); // t_4379e8a5 O log open + Esc log close; t_d9c20e3c W worker open; E2.4: 8 nav + palette + quit; Q3: 20 kanban keys; Q6: + Ctrl+N; Q7: + 8 shell; Q8: + toggle
         assert_eq!(settings.len(), 20); // E3.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(analytics.len(), 25); // E4.3: 8 nav + 3 day selector; E4.4: + 2 table sort + palette + quit; Q6: + Ctrl+N; Q7: + 8 shell
         assert!(chat.iter().any(|a| a.id == "chat.focus_composer"));

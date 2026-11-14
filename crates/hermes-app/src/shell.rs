@@ -314,6 +314,12 @@ pub mod qobject {
         #[cxx_name = "setConfirmOpen"]
         fn set_confirm_open(self: Pin<&mut Self>, open: bool);
 
+        /// t_4379e8a5: the kanban page reports whether the maximized live log
+        /// is open, so its Esc (KanbanLog scope) is live only then.
+        #[qinvokable]
+        #[cxx_name = "setLogOpen"]
+        fn set_log_open(self: Pin<&mut Self>, open: bool);
+
         /// t_01bee4c7: the chat page reports whether the transcript holds
         /// keyboard focus, so the transcript keys (ChatTranscript scope) are
         /// live only then. The composer never reports it.
@@ -351,6 +357,8 @@ pub struct ShellRust {
     slash_open: bool,
     /// The kanban detail's confirm prompt is open (reported by the page).
     confirm_open: bool,
+    /// t_4379e8a5: the kanban maximized live log is open (KanbanLog scope).
+    log_open: bool,
     /// t_01bee4c7: the chat transcript holds keyboard focus (reported by the page).
     transcript_focus: bool,
     /// Card t_517f88be: the page declined the chat command being routed.
@@ -418,6 +426,7 @@ impl Default for ShellRust {
             prompt_pending: false,
             slash_open: false,
             confirm_open: false,
+            log_open: false,
             transcript_focus: false,
             key_declined: false,
             switcher_query: QString::default(),
@@ -569,6 +578,7 @@ impl ShellRust {
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
             confirm_open: self.confirm_open,
+            log_open: self.log_open,
             transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
@@ -643,6 +653,8 @@ impl ShellRust {
             | ActionId::KanbanComplete
             | ActionId::KanbanArchive
             | ActionId::KanbanWorkerOpen
+            | ActionId::KanbanLogOpen
+            | ActionId::KanbanLogClose
             | ActionId::KanbanConfirm
             | ActionId::KanbanConfirmCancel => {
                 // Registry-resolved: the page runs the named command.
@@ -831,6 +843,7 @@ impl ShellRust {
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
             confirm_open: self.confirm_open,
+            log_open: self.log_open,
             transcript_focus: self.transcript_focus,
             current_screen: &screen,
         };
@@ -1072,6 +1085,16 @@ impl qobject::Shell {
     /// ChatTranscript scope).
     pub fn set_transcript_focus(mut self: Pin<&mut Self>, focused: bool) {
         self.as_mut().rust_mut().get_mut().transcript_focus = focused;
+    }
+
+    /// The kanban page reports its maximized live log (drives the KanbanLog
+    /// scope); the palette rows are refreshed like the confirm flag's.
+    pub fn set_log_open(mut self: Pin<&mut Self>, open: bool) {
+        let state = self.as_mut().rust_mut().get_mut();
+        state.log_open = open;
+        if state.palette_open {
+            state.refresh_palette();
+        }
     }
 
     /// The kanban detail reports its confirm prompt (drives the ConfirmDialog
