@@ -28,6 +28,7 @@ mod drafts;
 mod kanban;
 mod kanban_bridge;
 mod kanban_events;
+mod kanban_log;
 mod kanban_nav;
 mod keys;
 mod keys_bridge;
@@ -304,8 +305,9 @@ fn main() {
         // KanbanSmoke driver quits (verdict in the KANBANSMOKE_* statics).
         // A plain thread watchdog covers a BROKEN page load (CronSmoke
         // precedent).
+        // t_4379e8a5: 60 s, the live-log steps wait on real 2.5 s polls.
         std::thread::spawn(|| {
-            std::thread::sleep(std::time::Duration::from_secs(30));
+            std::thread::sleep(std::time::Duration::from_secs(60));
             if !KANBANSMOKE_DONE.load(Ordering::SeqCst) {
                 eprintln!("kanbansmoke FAILED: watchdog timeout — the driver never finished");
                 std::process::exit(2);

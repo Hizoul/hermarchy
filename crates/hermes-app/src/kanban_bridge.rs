@@ -432,6 +432,15 @@ pub mod qobject {
             READ,
             NOTIFY = kanban_changed
         )]
+        // t_4379e8a5: the maximized live log (closed = logMaximized false).
+        #[qproperty(bool, log_maximized, cxx_name = "logMaximized", READ, NOTIFY = kanban_changed)]
+        #[qproperty(bool, log_follow, cxx_name = "logFollow", READ, NOTIFY = kanban_changed)]
+        #[qproperty(bool, log_full, cxx_name = "logFull", READ, NOTIFY = kanban_changed)]
+        #[qproperty(QString, log_text, cxx_name = "logText", READ, NOTIFY = kanban_changed)]
+        #[qproperty(i32, log_rev, cxx_name = "logRev", READ, NOTIFY = kanban_changed)]
+        #[qproperty(QString, log_meta, cxx_name = "logMeta", READ, NOTIFY = kanban_changed)]
+        #[qproperty(QString, log_note, cxx_name = "logNote", READ, NOTIFY = kanban_changed)]
+        #[qproperty(i32, log_polls, cxx_name = "logPolls", READ, NOTIFY = kanban_changed)]
         // Fixture-only wire introspection ("" in real mode; E2.3
         // save_wire pattern).
         #[qproperty(
@@ -582,6 +591,32 @@ pub mod qobject {
         #[cxx_name = "loadTaskLog"]
         fn load_task_log(self: Pin<&mut Self>);
 
+        /// t_4379e8a5: maximize the open detail's live log (follow on, one
+        /// poll at once). The shell's Esc / the Back button closes it.
+        #[qinvokable]
+        #[cxx_name = "openTaskLog"]
+        fn open_task_log(self: Pin<&mut Self>);
+
+        /// Leave the maximized log: polling stops with it.
+        #[qinvokable]
+        #[cxx_name = "closeTaskLog"]
+        fn close_task_log(self: Pin<&mut Self>);
+
+        /// The follow timer's tick (dropped while a poll is already queued).
+        #[qinvokable]
+        #[cxx_name = "logTick"]
+        fn log_tick(self: Pin<&mut Self>);
+
+        /// Follow mode on/off (the QML timer runs only while it is on).
+        #[qinvokable]
+        #[cxx_name = "setLogFollow"]
+        fn set_log_follow(self: Pin<&mut Self>, on: bool);
+
+        /// "Load full log" (1 MiB tail) on, or back to the default 16 KiB tail.
+        #[qinvokable]
+        #[cxx_name = "setLogFull"]
+        fn set_log_full(self: Pin<&mut Self>, full: bool);
+
         /// Drive one backstop tick NOW (the real task ticks every 60 s;
         /// the smoke drives the same handler deterministically).
         #[qinvokable]
@@ -670,6 +705,14 @@ pub struct KanbanRust {
     detail_log: QString,
     detail_log_state: QString,
     detail_log_hint: QString,
+    log_maximized: bool,
+    log_follow: bool,
+    log_full: bool,
+    log_text: QString,
+    log_rev: i32,
+    log_meta: QString,
+    log_note: QString,
+    log_polls: i32,
     detail_action_wire: QString,
     detail_comment_wire: QString,
     kanbansmoke: bool,
@@ -755,6 +798,14 @@ impl KanbanRust {
             detail_log: QString::default(),
             detail_log_state: QString::default(),
             detail_log_hint: QString::default(),
+            log_maximized: false,
+            log_follow: false,
+            log_full: false,
+            log_text: QString::default(),
+            log_rev: 0,
+            log_meta: QString::default(),
+            log_note: QString::default(),
+            log_polls: 0,
             detail_action_wire: QString::default(),
             detail_comment_wire: QString::default(),
             kanbansmoke: std::env::args().any(|arg| arg == "--kanbansmoke"),
@@ -895,6 +946,15 @@ impl qobject::Kanban {
             rust.detail_log = QString::from(snapshot.detail_log.as_str());
             rust.detail_log_state = QString::from(snapshot.detail_log_state.as_str());
             rust.detail_log_hint = QString::from(snapshot.detail_log_hint.as_str());
+            let live = &snapshot.log_live;
+            rust.log_maximized = live.open;
+            rust.log_follow = live.follow;
+            rust.log_full = live.full;
+            rust.log_text = QString::from(live.text.as_str());
+            rust.log_rev = live.rev;
+            rust.log_meta = QString::from(live.meta.as_str());
+            rust.log_note = QString::from(live.note.as_str());
+            rust.log_polls = live.polls;
             rust.detail_action_wire = QString::from(snapshot.detail_action_wire.as_str());
             rust.detail_comment_wire = QString::from(snapshot.detail_comment_wire.as_str());
         });
@@ -1013,6 +1073,30 @@ impl qobject::Kanban {
 
     pub fn load_task_log(mut self: Pin<&mut Self>) {
         self.as_ref().rust().engine.fetch_task_log();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn open_task_log(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.open_task_log();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn close_task_log(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.close_task_log();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn log_tick(self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.tick_task_log();
+    }
+
+    pub fn set_log_follow(mut self: Pin<&mut Self>, on: bool) {
+        self.as_ref().rust().engine.set_task_log_follow(on);
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn set_log_full(mut self: Pin<&mut Self>, full: bool) {
+        self.as_ref().rust().engine.set_task_log_full(full);
         self.as_mut().kanban_changed();
     }
 
