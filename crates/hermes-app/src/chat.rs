@@ -1434,6 +1434,30 @@ fn reduce_complete(
 
 // ── Canonical history (resume-result merge) ─────────────────────────────────
 
+/// Prose text of a non-tool transcript row. `text` is the gateway projection;
+/// stored user/assistant rows can arrive with `text` missing or empty while
+/// the prose sits in `content` (string, or a list of `{type:"text"}` blocks,
+/// as mobile reads it). A non-empty `text` always wins.
+pub(crate) fn prose_text(row: &Value) -> String {
+    if let Some(text) = row
+        .get("text")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+    {
+        return text.to_owned();
+    }
+    match row.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|b| b.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
 /// Convert a resume-result `messages[]` (gateway TranscriptMessage
 /// projection, fixture-verified shape) into canonical store rows: each
 /// becomes `id = rest-<storedId>-<row_id>` with `rest_id = None` (the
@@ -1460,11 +1484,7 @@ pub fn build_canonical_rows(stored_id: &str, messages: &[Value]) -> Vec<Message>
         // TranscriptMessage.text is the projectable row text; TOOL rows carry
         // raw `content` (JSON) instead. Assistant detail sidecars (reasoning,
         // …) ride as extra keys.
-        let mut content = row
-            .get("text")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
+        let mut content = prose_text(row);
         if role == Role::Tool {
             content = match row.get("content") {
                 Some(Value::String(raw)) => raw.clone(),
@@ -1555,6 +1575,7 @@ pub fn merge_canonical_rows(
                 tx.execute(
                     "DELETE FROM chat_messages
                      WHERE session_id = ?1 AND id != ?2
+                       AND id NOT LIKE 'rest-%'
                        AND (rest_id = ?2
                             OR (role = ?3 AND tool_call_id != '' AND tool_call_id = ?4)
                             OR (role = ?3 AND rest_id IS NULL AND content = ?5))",

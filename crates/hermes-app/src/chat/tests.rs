@@ -671,3 +671,105 @@ fn model_label_unchanged_rules() {
     assert!(!model_label_unchanged("m", "p/m"));
     assert!(!model_label_unchanged("p/x", "m"));
 }
+
+// ── prose fallback + merge twins (chat-history loss) ────────────────
+
+#[test]
+fn prose_rows_fall_back_to_content_when_text_is_missing_or_empty() {
+    let rows = build_canonical_rows(
+        "stored-p",
+        &[
+            // content-only user prose (no text key at all)
+            json!({"row_id": 1, "role": "user", "content": "yes sounds good"}),
+            // empty text, prose in content
+            json!({"row_id": 2, "role": "assistant", "text": "", "content": "Done."}),
+            // non-empty text wins over content
+            json!({"row_id": 3, "role": "assistant", "text": "from text", "content": "other"}),
+            // tool-call-only turn: empty in both fields, still dropped
+            json!({"row_id": 4, "role": "assistant", "content": "", "text": ""}),
+            // block-list content: only type=text blocks are kept
+            json!({"row_id": 5, "role": "assistant", "content": [
+                {"type": "text", "text": "a"},
+                {"type": "tool_use", "name": "x"},
+                {"type": "text", "text": "b"}
+            ]}),
+        ],
+    );
+    let got: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|m| (m.id.as_str(), m.content.as_str()))
+        .collect();
+    assert_eq!(
+        got,
+        vec![
+            ("rest-stored-p-1", "yes sounds good"),
+            ("rest-stored-p-2", "Done."),
+            ("rest-stored-p-3", "from text"),
+            ("rest-stored-p-5", "ab"),
+        ]
+    );
+}
+
+#[test]
+fn canonical_merge_keeps_identical_canonical_rows_and_drops_live_twins() {
+    let path = std::env::temp_dir().join(format!(
+        "chat-merge-{}-{}.db",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    let store = Store::open(&path).expect("open temp store");
+    // Live (unconfirmed) row that a canonical row supersedes by content.
+    store
+        .upsert_messages(vec![Message::new(
+            "m-live-1".into(),
+            "stored-m".into(),
+            Role::User,
+            "ok".into(),
+            1,
+        )])
+        .expect("seed live row");
+    // Canonical rows: two identical short replies must both survive.
+    let canonical = build_canonical_rows(
+        "stored-m",
+        &[
+            json!({"row_id": 1, "role": "user", "text": "yes", "timestamp": 10.0}),
+            json!({"row_id": 2, "role": "assistant", "text": "Done.", "timestamp": 11.0}),
+            json!({"row_id": 3, "role": "user", "text": "yes", "timestamp": 12.0}),
+            json!({"row_id": 4, "role": "user", "text": "ok", "timestamp": 13.0}),
+        ],
+    );
+    merge_canonical_rows(&store, "stored-m", canonical).expect("merge");
+    // Re-merging the same resume must not erase its own rows either.
+    let again = build_canonical_rows(
+        "stored-m",
+        &[json!({"row_id": 1, "role": "user", "text": "yes", "timestamp": 10.0})],
+    );
+    merge_canonical_rows(&store, "stored-m", again).expect("re-merge");
+
+    let stored = store.messages_for_session("stored-m".into()).expect("load");
+    let _ = std::fs::remove_file(&path);
+    let ids: Vec<&str> = stored.iter().map(|m| m.id.as_str()).collect();
+    assert!(
+        ids.contains(&"rest-stored-m-1"),
+        "first 'yes' lost: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"rest-stored-m-3"),
+        "second 'yes' lost: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"rest-stored-m-2"),
+        "assistant 'Done.' lost: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"rest-stored-m-4"),
+        "canonical 'ok' lost: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"m-live-1"),
+        "live twin of canonical 'ok' should be superseded: {ids:?}"
+    );
+}
