@@ -3,8 +3,8 @@
 # (invoked by `container/run.sh tarball`, which runs `container/run.sh release`
 # first).
 #
-#   input : target/release-dist/hermes-app          (E5.2 release binary)
-#   output: dist/rusty-hermes-desktop-<ver>-linux-x86_64.tar.gz
+#   input : target/release-dist/hermarchy          (E5.2 release binary)
+#   output: dist/hermarchy-desktop-<ver>-linux-x86_64.tar.gz
 #           dist/SHA256SUMS
 #
 # The binary is copied into a staging tree and stripped there, so the E5.2
@@ -14,7 +14,7 @@
 set -euo pipefail
 cd /work
 
-name=rusty-hermes-desktop
+name=hermarchy-desktop
 arch=x86_64
 version=$(awk -F'"' '/^version *=/ {print $2; exit}' Cargo.toml)
 if [ -z "$version" ]; then
@@ -24,7 +24,7 @@ fi
 top="$name-$version"
 archive_name="$name-$version-linux-$arch.tar.gz"
 
-bin_src=target/release-dist/hermes-app
+bin_src=target/release-dist/hermarchy
 if [ ! -x "$bin_src" ]; then
   echo "tarball: missing $bin_src (run container/run.sh release first)" >&2
   exit 1
@@ -39,7 +39,7 @@ fi
 export SOURCE_DATE_EPOCH
 SOURCE_DATE_EPOCH=$(git log -1 --format=%ct HEAD -- \
   Cargo.toml Cargo.lock crates README.md LICENSE scripts/package-tarball.sh \
-  packaging/com.m57.rustyhermes.desktop packaging/icons)
+  packaging/click.mmb2.hermarchy.desktop packaging/icons)
 if [ -z "$SOURCE_DATE_EPOCH" ]; then
   echo "tarball: cannot derive SOURCE_DATE_EPOCH from git history" >&2
   exit 1
@@ -52,23 +52,23 @@ mkdir -p "$stage"
 
 # Layout (AGENTS/E5.3 decision): nothing outside this list ships.
 expected=(
-  "$top/bin/hermes-app"
-  "$top/share/applications/com.m57.rustyhermes.desktop"
-  "$top/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg"
+  "$top/bin/hermarchy"
+  "$top/share/applications/click.mmb2.hermarchy.desktop"
+  "$top/share/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg"
   "$top/share/doc/$name/README.md"
   "$top/share/doc/$name/LICENSE"
 )
 
 root="$stage/$top"
-install -D -m 0755 "$bin_src" "$root/bin/hermes-app"
+install -D -m 0755 "$bin_src" "$root/bin/hermarchy"
 size_before=$(stat -c %s "$bin_src")
-strip --strip-unneeded "$root/bin/hermes-app"
-size_after=$(stat -c %s "$root/bin/hermes-app")
+strip --strip-unneeded "$root/bin/hermarchy"
+size_after=$(stat -c %s "$root/bin/hermarchy")
 
-install -D -m 0644 packaging/com.m57.rustyhermes.desktop \
-  "$root/share/applications/com.m57.rustyhermes.desktop"
-install -D -m 0644 packaging/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg \
-  "$root/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg"
+install -D -m 0644 packaging/click.mmb2.hermarchy.desktop \
+  "$root/share/applications/click.mmb2.hermarchy.desktop"
+install -D -m 0644 packaging/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg \
+  "$root/share/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg"
 install -D -m 0644 README.md "$root/share/doc/$name/README.md"
 install -D -m 0644 LICENSE "$root/share/doc/$name/LICENSE"
 

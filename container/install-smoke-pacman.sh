@@ -3,10 +3,10 @@
 # unprivileged `builder` user (invoked by `container/run.sh install-smoke-pacman`,
 # which `install-smoke` runs after `pkgbuild`).
 #
-#   input : dist/rusty-hermes-desktop-<ver>-<rel>-x86_64.pkg.tar.zst  (E5.5)
+#   input : dist/hermarchy-desktop-<ver>-<rel>-x86_64.pkg.tar.zst  (E5.5)
 #   steps : sync + install the declared depends -> snapshot /usr and /etc
 #           -> pacman -U the package -> pacman -Ql matches the package payload
-#           -> offscreen --selftest of /usr/bin/hermes-app
+#           -> offscreen --selftest of /usr/bin/hermarchy
 #           -> desktop-file-validate -> pacman -R -> assert no residue in /usr,
 #              /etc, and no package file left
 #           -> assert nothing was written outside the temp root in HOME or /tmp
@@ -19,7 +19,7 @@ set -euo pipefail
 cd /work
 
 fail() { echo "install-smoke(pacman): $*" >&2; exit 1; }
-pkgname=rusty-hermes-desktop
+pkgname=hermarchy-desktop
 
 pkgs=$(ls /work/dist/${pkgname}-*-x86_64.pkg.tar.zst 2>/dev/null || true)
 [ "$(printf '%s\n' "$pkgs" | grep -c .)" = 1 ] \
@@ -63,14 +63,14 @@ fi
 echo "--- installed payload matches the package ($(printf '%s\n' "$owned" | grep -c .) files)"
 
 # 5. Installed binary, offscreen. Exit code is the verdict.
-echo "--- offscreen selftest (installed /usr/bin/hermes-app)"
-if ! QT_QPA_PLATFORM=offscreen /usr/bin/hermes-app --selftest; then
+echo "--- offscreen selftest (installed /usr/bin/hermarchy)"
+if ! QT_QPA_PLATFORM=offscreen /usr/bin/hermarchy --selftest; then
   fail "selftest exited non-zero"
 fi
 echo "selftest: exit 0"
 
 # 6. Installed desktop entry validates.
-desktop-file-validate /usr/share/applications/com.m57.rustyhermes.desktop \
+desktop-file-validate /usr/share/applications/click.mmb2.hermarchy.desktop \
   || fail "desktop-file-validate failed on the installed .desktop"
 echo "desktop-file-validate: ok"
 

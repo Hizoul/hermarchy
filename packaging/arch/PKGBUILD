@@ -1,6 +1,6 @@
 # Maintainer: local build only (not published to AUR)
 #
-# Builds hermes-app from source inside the Arch image, against Arch's own Qt
+# Builds hermarchy (Cargo package hermes-app) from source inside the Arch image, against Arch's own Qt
 # (qt6-base 6.12). Nothing is repackaged from the Fedora-built E5.2/E5.3 binary.
 #
 # The source is the working tree. container/pkgbuild-inside.sh archives it into
@@ -10,7 +10,7 @@
 #
 # Build inside podman: container/run.sh pkgbuild
 
-pkgname=rusty-hermes-desktop
+pkgname=hermarchy-desktop
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Keyboard-first Qt desktop client for Hermes Agent"
@@ -51,12 +51,12 @@ build() {
 package() {
   local top="$srcdir/${pkgname}-${pkgver}"
 
-  install -Dm755 /build/makepkg-target/release/hermes-app \
-    "$pkgdir/usr/bin/hermes-app"
-  install -Dm644 "$top/packaging/com.m57.rustyhermes.desktop" \
-    "$pkgdir/usr/share/applications/com.m57.rustyhermes.desktop"
-  install -Dm644 "$top/packaging/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg" \
-    "$pkgdir/usr/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg"
+  install -Dm755 /build/makepkg-target/release/hermarchy \
+    "$pkgdir/usr/bin/hermarchy"
+  install -Dm644 "$top/packaging/click.mmb2.hermarchy.desktop" \
+    "$pkgdir/usr/share/applications/click.mmb2.hermarchy.desktop"
+  install -Dm644 "$top/packaging/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg"
   install -Dm644 "$top/README.md" \
     "$pkgdir/usr/share/doc/$pkgname/README.md"
   # Arch convention: the license text goes under /usr/share/licenses.

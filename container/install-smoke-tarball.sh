@@ -3,7 +3,7 @@
 # `container/run.sh install-smoke`, which runs `pkgbuild` first so dist/ holds
 # the E5.3 archive).
 #
-#   input : dist/rusty-hermes-desktop-<ver>-linux-x86_64.tar.gz  (E5.3)
+#   input : dist/hermarchy-desktop-<ver>-linux-x86_64.tar.gz  (E5.3)
 #   steps : install into a temp prefix ($T/usr) -> ldd -> offscreen --selftest
 #           -> desktop-file-validate on the installed .desktop
 #           -> uninstall by manifest -> assert the prefix is empty
@@ -16,7 +16,7 @@ cd /work
 
 fail() { echo "install-smoke(tarball): $*" >&2; exit 1; }
 
-archives=$(ls /work/dist/rusty-hermes-desktop-*-linux-x86_64.tar.gz 2>/dev/null || true)
+archives=$(ls /work/dist/hermarchy-desktop-*-linux-x86_64.tar.gz 2>/dev/null || true)
 [ "$(printf '%s\n' "$archives" | grep -c .)" = 1 ] \
   || fail "expected exactly one E5.3 tarball in dist/ (run container/run.sh tarball)"
 archive=$archives
@@ -39,23 +39,23 @@ if [ "$installed" != "$(cat "$T/manifest.txt")" ]; then
   diff "$T/manifest.txt" <(printf '%s\n' "$installed") >&2 || true
   fail "installed file set differs from the archive manifest"
 fi
-[ -x "$prefix/bin/hermes-app" ] || fail "bin/hermes-app is not executable after install"
+[ -x "$prefix/bin/hermarchy" ] || fail "bin/hermarchy is not executable after install"
 echo "--- installed $(wc -l < "$T/manifest.txt") files into $prefix"
 
 # 2. Shared-library resolution: nothing outside /usr, /lib64, /lib.
-bad=$(ldd "$prefix/bin/hermes-app" | awk '/=>/ && $3 != "" {print $3}' \
+bad=$(ldd "$prefix/bin/hermarchy" | awk '/=>/ && $3 != "" {print $3}' \
   | grep -v -E '^(/usr/|/lib64/|/lib/)' || true)
 [ -z "$bad" ] || fail "non-system libraries resolved: $bad"
 
 # 3. Installed binary, offscreen. Exit code is the verdict.
 echo "--- offscreen selftest (installed binary)"
-if ! QT_QPA_PLATFORM=offscreen "$prefix/bin/hermes-app" --selftest; then
+if ! QT_QPA_PLATFORM=offscreen "$prefix/bin/hermarchy" --selftest; then
   fail "selftest exited non-zero"
 fi
 echo "selftest: exit 0"
 
 # 4. Installed desktop entry validates.
-desktop-file-validate "$prefix/share/applications/com.m57.rustyhermes.desktop" \
+desktop-file-validate "$prefix/share/applications/click.mmb2.hermarchy.desktop" \
   || fail "desktop-file-validate failed on the installed .desktop"
 echo "desktop-file-validate: ok"
 

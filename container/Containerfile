@@ -1,4 +1,4 @@
-# Fedora-based build/test image for the rusty-hermes desktop app.
+# Fedora-based build/test image for the Hermarchy desktop app.
 #
 # Fedora base per card T1: distro Qt 6 + distro rust (no rustup inside), so
 # package names track the host's dnf and stable clippy/rustfmt come along.

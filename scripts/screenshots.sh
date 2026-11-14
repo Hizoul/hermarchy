@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 out="target/screens"
 mkdir -p "$out"
 cargo build -q -p hermes-app
-bin="${CARGO_TARGET_DIR:-target}/debug/hermes-app"
+bin="${CARGO_TARGET_DIR:-target}/debug/hermarchy"
 
 screens=(chat sessions connect logs cron kanban settings analytics)
 themes=(light dark)

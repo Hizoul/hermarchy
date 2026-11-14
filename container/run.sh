@@ -24,7 +24,7 @@
 #   container/run.sh release  -> E5.2 release build of the app binary
 #                                (cargo build --release -p hermes-app, same
 #                                image). Prints the binary path + sha256 and
-#                                copies it to target/release-dist/hermes-app
+#                                copies it to target/release-dist/hermarchy
 #                                in the repo (gitignored). Then checks ldd
 #                                (no resolved lib outside /usr or /lib64) and
 #                                runs the release binary with
@@ -35,7 +35,7 @@
 #   container/run.sh tarball  -> E5.3 relocatable release tarball. Runs
 #                                `release` first, then scripts/package-tarball.sh
 #                                inside the image: writes
-#                                dist/rusty-hermes-desktop-<ver>-linux-x86_64.tar.gz
+#                                dist/hermarchy-desktop-<ver>-linux-x86_64.tar.gz
 #                                and dist/SHA256SUMS (both gitignored). The
 #                                archive is reproducible and its file set is
 #                                asserted by the script.
@@ -50,10 +50,10 @@
 #                                makepkg -s inside the Arch image
 #                                (Containerfile.arch, built on demand by
 #                                build-arch.sh) as an unprivileged builder.
-#                                Writes dist/rusty-hermes-desktop-<ver>-<rel>-
+#                                Writes dist/hermarchy-desktop-<ver>-<rel>-
 #                                x86_64.pkg.tar.zst and namcap logs to dist/.
 #                                Asserts the payload file list and .SRCINFO sync.
-#                                Private build volume: rusty-hermes-arch-build.
+#                                Private build volume: hermarchy-arch-build.
 #   container/run.sh install-smoke -> E5.8 install/run/uninstall smoke. Runs
 #                                `pkgbuild`, then two legs, each in its own
 #                                throwaway container with HOME/XDG/TMPDIR in a
@@ -115,8 +115,8 @@ case "${1:-bash}" in
     # E5.5: makepkg in the Arch image. The package compiles hermes-app from
     # the working-tree source against Arch's qt6-base; the E5.3 tarball is not
     # an input (no Fedora-built binary is repackaged).
-    image=localhost/rusty-hermes-arch:latest
-    cache_vol=rusty-hermes-arch-build
+    image=localhost/hermarchy-arch:latest
+    cache_vol=hermarchy-arch-build
     cache_mount=/build
     workdir=/work/packaging/arch
     podman image exists "$image" || "$root/container/build-arch.sh"
@@ -135,8 +135,8 @@ case "${1:-bash}" in
   install-smoke-tarball)
     set -- bash container/install-smoke-tarball.sh ;;
   install-smoke-pacman)
-    image=localhost/rusty-hermes-arch:latest
-    cache_vol=rusty-hermes-arch-build
+    image=localhost/hermarchy-arch:latest
+    cache_vol=hermarchy-arch-build
     cache_mount=/build
     podman image exists "$image" || "$root/container/build-arch.sh"
     set -- bash /work/container/install-smoke-pacman.sh ;;
@@ -153,8 +153,8 @@ case "${1:-bash}" in
   settingssmoke) set -- cargo run -q -p hermes-app -- --settingssmoke ;;
   analyticssmoke) set -- cargo run -q -p hermes-app -- --analyticssmoke ;;
   packaging-check) set -- bash -c "
-       desktop-file-validate packaging/com.m57.rustyhermes.desktop &&
-       xmllint --noout packaging/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg &&
+       desktop-file-validate packaging/click.mmb2.hermarchy.desktop &&
+       xmllint --noout packaging/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg &&
        echo 'packaging-check ok'" ;;
   smoke)
     # One container per step, so each step gets its own banner and a failure

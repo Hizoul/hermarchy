@@ -1,4 +1,4 @@
-# rusty-hermes-desktop
+# hermarchy-desktop
 
 A Rust + Qt (cxx-qt/QML) desktop control panel for
 [Hermes Agent](https://hermes-agent.nousresearch.com) — a desktop port of
@@ -30,7 +30,7 @@ creates it when missing).
   config is never read. Exit 0 = PNG written; non-zero prints the reason.
 - `container/run.sh bash scripts/screenshots.sh` — all 8 screens x {light,
   dark} into `target/screens/<screen>-<theme>.png` (16 files).
-- `hermes-app --demo [--theme-fixture light|dark|none]` — the interactive twin
+- `hermarchy --demo [--theme-fixture light|dark|none]` — the interactive twin
   of `--screenshot` (card Q2): the same fixtures, but the window stays open and
   follows the nav rail and the shortcuts, so every screen shows its fixture
   data while you click through it (hover, focus rings, menus, popups). Nothing
@@ -41,7 +41,7 @@ creates it when missing).
   all libs incl. glibc/loader + Qt plugins + QML modules) and start it there:
 
   ```bash
-  container/run.sh release                          # target/release-dist/hermes-app
+  container/run.sh release                          # target/release-dist/hermarchy
   container/run.sh bash scripts/sandbox-bundle.sh   # target/sandbox-bundle/ (~215 MB)
   # the bot screen publishes DISPLAY/XAUTHORITY here only while it runs
   envf=/tmp/hermes-bot-desktop/default/env
@@ -49,7 +49,7 @@ creates it when missing).
   eval "$(grep -E '^(DISPLAY|XAUTHORITY)=' "$envf" | sed 's/^/export /')"
   T=$(mktemp -d)
   HOME=$T XDG_CONFIG_HOME=$T/c XDG_STATE_HOME=$T/s \
-    nohup target/sandbox-bundle/run.sh --demo --theme-fixture light > /tmp/hermes-app-ui.log 2>&1 &
+    nohup target/sandbox-bundle/run.sh --demo --theme-fixture light > /tmp/hermarchy-ui.log 2>&1 &
   ```
 
   Then drive it with `computer_use` (capture app='screen' first). The temp

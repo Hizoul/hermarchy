@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # E5.2 release build, runs INSIDE the dev image (invoked by `run.sh release`).
 #
-#   cargo build --release -p hermes-app   (binary: hermes-app, no [[bin]] table)
-#   -> copy to /work/target/release-dist/hermes-app (repo target/, gitignored)
+#   cargo build --release -p hermes-app   (binary: hermarchy, from [[bin]])
+#   -> copy to /work/target/release-dist/hermarchy (repo target/, gitignored)
 #   -> print size + sha256
 #   -> ldd: every resolved library must live under /usr, /lib64 or /lib
 #   -> QT_QPA_PLATFORM=offscreen <bin> --selftest must exit 0
@@ -14,8 +14,8 @@ cd /work
 
 cargo build --release -p hermes-app
 
-cache_bin=/cache/target/release/hermes-app
-out=/work/target/release-dist/hermes-app
+cache_bin=/cache/target/release/hermarchy
+out=/work/target/release-dist/hermarchy
 install -D "$cache_bin" "$out"
 
 echo "release binary: $out"

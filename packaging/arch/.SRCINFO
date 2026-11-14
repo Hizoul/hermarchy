@@ -1,4 +1,4 @@
-pkgbase = rusty-hermes-desktop
+pkgbase = hermarchy-desktop
 	pkgdesc = Keyboard-first Qt desktop client for Hermes Agent
 	pkgver = 0.1.0
 	pkgrel = 1
@@ -16,7 +16,7 @@ pkgbase = rusty-hermes-desktop
 	depends = qt6-wayland
 	options = !debug
 	options = !lto
-	source = rusty-hermes-desktop-0.1.0-src.tar.gz
+	source = hermarchy-desktop-0.1.0-src.tar.gz
 	sha256sums = SKIP
 
-pkgname = rusty-hermes-desktop
+pkgname = hermarchy-desktop

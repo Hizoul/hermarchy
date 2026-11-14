@@ -17,19 +17,19 @@ omarchy.org manual pages were not read directly.
 
 ## Decisions (E5.2 to E5.8 must not re-decide these)
 
-Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apache-2.0`. Rows below carry the updated values.
+Updated 2026-10-16 by user answers: pkgname `hermarchy-desktop`, license `Apache-2.0`. Rows below carry the updated values.
 
 | Topic | Decision | Basis |
 |---|---|---|
-| Artifact | Local `makepkg` output `rusty-hermes-desktop-<ver>-<rel>-x86_64.pkg.tar.zst`. No AUR submission and no online publishing. | User rule: never publish deliverables online. AUR is not needed for a local install. |
-| pkgname | `rusty-hermes-desktop` | User decision 2026-10-16. Overrides the original `hermes-desktop`; the tarball and PKGBUILD names follow it. |
-| Installed binary | `/usr/bin/hermes-app` | LOCAL: `crates/hermes-app/Cargo.toml` has no `[[bin]]`, so the binary name is the package name `hermes-app`. Omarchy also puts its own binaries in `/usr/bin` (OM `default/bash/envs`). |
-| Read-only app data | `/usr/share/hermes-app/` (only if something needs it; none planned) | OM: Omarchy keeps its data under `/usr/share/omarchy` (OM `default/bash/env-bootstrap`). |
+| Artifact | Local `makepkg` output `hermarchy-desktop-<ver>-<rel>-x86_64.pkg.tar.zst`. No AUR submission and no online publishing. | User rule: never publish deliverables online. AUR is not needed for a local install. |
+| pkgname | `hermarchy-desktop` | User decision 2026-10-16. Overrides the original `hermes-desktop`; the tarball and PKGBUILD names follow it. |
+| Installed binary | `/usr/bin/hermarchy` | LOCAL: `crates/hermes-app/Cargo.toml` `[[bin]] name = "hermarchy"` (the Cargo package stays `hermes-app`). Omarchy also puts its own binaries in `/usr/bin` (OM `default/bash/envs`). |
+| Read-only app data | `/usr/share/hermarchy/` (only if something needs it; none planned) | OM: Omarchy keeps its data under `/usr/share/omarchy` (OM `default/bash/env-bootstrap`). |
 | User config and state | Unchanged from the code. The package never writes under `~/.config` or `~/.local/state`. | OM `default/themed` and `~/.config/omarchy` are user-owned locations. Package install scripts must not touch user config. |
-| Desktop file | `/usr/share/applications/com.m57.rustyhermes.desktop` | AW Desktop_entries: system apps belong in `/usr/share/applications`. Name from the task (proposed, accepted). |
-| Desktop file keys | `Exec=hermes-app`, `Icon=com.m57.rustyhermes`, `Type=Application`, `Categories=Utility;`, `StartupWMClass=com.m57.rustyhermes` (verify against the Qt `desktopFileName`) | AW Desktop_entries (`Exec=`, `Icon=` keys). |
-| Icon | `/usr/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg` | AW: hicolor is the fallback theme for app icons. The asset does not exist yet (LOCAL: no `*.svg`/`*.png` in the repo). This is an open question below. |
-| App id / QML module | `com.m57.rustyhermes` (the QML module id, `crates/hermes-app/build.rs:16`). Use it as the app id and the desktop-file base name. | LOCAL build.rs. |
+| Desktop file | `/usr/share/applications/click.mmb2.hermarchy.desktop` | AW Desktop_entries: system apps belong in `/usr/share/applications`. Name from the task (proposed, accepted). |
+| Desktop file keys | `Exec=hermarchy`, `Icon=click.mmb2.hermarchy`, `Type=Application`, `Categories=Utility;`, `StartupWMClass=click.mmb2.hermarchy` (verify against the Qt `desktopFileName`) | AW Desktop_entries (`Exec=`, `Icon=` keys). |
+| Icon | `/usr/share/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg` | AW: hicolor is the fallback theme for app icons. The asset does not exist yet (LOCAL: no `*.svg`/`*.png` in the repo). This is an open question below. |
+| App id / QML module | `click.mmb2.hermarchy` (the QML module id, `crates/hermes-app/build.rs:16`). Use it as the app id and the desktop-file base name. | LOCAL build.rs. |
 | Arch build image | `docker.io/library/archlinux:latest`. It is already present locally (image id `757718cecb34`) and `pacman -Sy` succeeds in it. | PODMAN. |
 | Build user | Non-root user inside the container (makepkg refuses root). Container is the same podman pattern as `container/` (Fedora). | AW PKGBUILD / makepkg behaviour; podman-dev-containers skill. |
 | makedepends | `rust` (provides `cargo`, `rustc`, `rustfmt`, `cargo-clippy`), `clang`, `lld`, `base-devel`, `pkgconf` | PODMAN package listing; AW Rust_package_guidelines (`makedepends=(cargo)`). |
@@ -86,8 +86,8 @@ Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apa
 
 ### Q4. Names
 
-- The Cargo package is `hermes-app` (`crates/hermes-app/Cargo.toml` `name = "hermes-app"`). It has no `[[bin]]` table, so the binary is `hermes-app`. Source: LOCAL `crates/hermes-app/Cargo.toml`, `Cargo.lock` line 612.
-- The QML module id is `com.m57.rustyhermes`. Source: LOCAL `crates/hermes-app/build.rs:16`.
+- The Cargo package is `hermes-app` (`crates/hermes-app/Cargo.toml` `name = "hermes-app"`). Its `[[bin]]` target is `hermarchy`. Source: LOCAL `crates/hermes-app/Cargo.toml`, `Cargo.lock` line 612.
+- The QML module id is `click.mmb2.hermarchy`. Source: LOCAL `crates/hermes-app/build.rs:16`.
 - No icon asset exists in the repo (no `*.svg`, `*.png`, or `*.desktop` tracked). Source: LOCAL `git ls-files`.
 - No `applicationName`, `organizationDomain`, or `desktopFileName` is set in the Rust source. Source: LOCAL grep of `crates/hermes-app/src`.
 - Whether `qml/` files are embedded in the binary or installed as files is not verified. The PKGBUILD should install only the binary, the desktop file, and the icon until a build shows otherwise.
@@ -103,7 +103,7 @@ Updated 2026-10-16 by user answers: pkgname `rusty-hermes-desktop`, license `Apa
 1. RESOLVED 2026-10-16: license is Apache-2.0 (see the decisions table). The PKGBUILD sets `license=('Apache-2.0')` and ships the LICENSE file.
 2. Icon asset. No icon exists. Who supplies the SVG (and PNG fallback sizes if needed), or should E5 use a placeholder?
 3. aarch64. Omarchy supports aarch64 platforms. Is the desktop app in scope for aarch64, or x86_64 only for now?
-4. Binary name. This card proposes `/usr/bin/hermes-app`. Confirm, or rename the Cargo package (`hermes-desktop`?) before the first build.
+4. Binary name. This card proposes `/usr/bin/hermarchy`. Confirm, or rename the Cargo package (`hermes-desktop`?) before the first build.
 
 ## Not done in this card
 
@@ -118,7 +118,7 @@ Branch taken: documented no-op. No install adapter, no `packaging/omarchy/` file
 Why: the E5.1 decision table (above) sets "Omarchy install-time hook: None. Keep runtime detection (T10 theme adapter)." and "Omarchy launcher: no Omarchy-side step needed." Nothing in the package needs install-time wiring on Omarchy hosts. The task card's own rule says a "no hook" decision completes as a documented no-op with no code.
 
 Consequences for the package:
-- The PKGBUILD (E5.5) installs only `/usr/bin/hermes-app`, the desktop file in `/usr/share/applications`, the hicolor icon, and the LICENSE. It has no Omarchy-specific install step.
+- The PKGBUILD (E5.5) installs only `/usr/bin/hermarchy`, the desktop file in `/usr/share/applications`, the hicolor icon, and the LICENSE. It has no Omarchy-specific install step.
 - The runtime theme adapter (T10) reads `~/.local/state/omarchy/current/theme/colors.toml` at run time. Its parsing and fallback are unchanged.
 - The package never writes under `~/.config/omarchy`, `~/.local/state/omarchy`, or `~/.config`/`~/.local/state` in general.
 - Reopen this decision only if T10 polling proves insufficient. The mechanism would then be a user-installed `theme-set.d` hook, not a package-time write.
@@ -159,12 +159,12 @@ start there, so the package now compiles hermes-app inside the Arch image.
 How the build works:
 - `container/pkgbuild-inside.sh` archives the working tree (`git ls-files
   --cached --others --exclude-standard`) into `packaging/arch/`
-  `rusty-hermes-desktop-<pkgver>-src.tar.gz`, which makepkg picks up by name.
+  `hermarchy-desktop-<pkgver>-src.tar.gz`, which makepkg picks up by name.
   The archive is removed on exit (gitignored).
 - PKGBUILD `prepare()`: `cargo fetch --locked`. `build()`: `QMAKE=/usr/bin/qmake6
   cargo build --frozen --release -p hermes-app`. Cargo home is `/build/cargo`
   and the target dir is inside the makepkg srcdir, both in the private volume
-  `rusty-hermes-arch-build`.
+  `hermarchy-arch-build`.
 - `sha256sums=('SKIP')`: the source archive is regenerated per run, so it has
   no stable checksum. The release chain therefore no longer pins a sha.
 - The payload is unchanged (5 files). `options=('!debug' '!lto')`.
@@ -181,7 +181,7 @@ Verified in podman, 2026-10-16:
   (log: "Compiling hermes-app"), the payload is the 5 expected files, namcap
   has 0 E: lines, and `.SRCINFO` matches `makepkg --printsrcinfo`.
 - `container/run.sh install-smoke-pacman` green: the installed
-  `/usr/bin/hermes-app --selftest` exits 0 on Arch qt6-base (62 checks);
+  `/usr/bin/hermarchy --selftest` exits 0 on Arch qt6-base (62 checks);
   desktop-file-validate passes; `pacman -R` leaves no residue.
 
 Also changed in this rework:

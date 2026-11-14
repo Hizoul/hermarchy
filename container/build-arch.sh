@@ -4,4 +4,4 @@
 #   container/build-arch.sh
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
-exec podman build -t localhost/rusty-hermes-arch:latest -f "$here/Containerfile.arch" "$here"
+exec podman build -t localhost/hermarchy-arch:latest -f "$here/Containerfile.arch" "$here"

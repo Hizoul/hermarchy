@@ -4,12 +4,12 @@
 # /work/packaging/arch.
 #
 #   input : the working tree at /work (tracked + untracked, not ignored)
-#   output: dist/rusty-hermes-desktop-<ver>-<rel>-x86_64.pkg.tar.zst
+#   output: dist/hermarchy-desktop-<ver>-<rel>-x86_64.pkg.tar.zst
 #           dist/namcap-PKGBUILD.txt, dist/namcap-package.txt
 #           (dist/ is gitignored; nothing is written to the repo except
 #           .SRCINFO, which is only checked here, never regenerated)
 #
-# The package compiles hermes-app from this source inside the Arch image,
+# The package compiles hermarchy (crate hermes-app) from this source inside the Arch image,
 # against Arch's qt6-base. No binary from another build is used.
 #
 # makepkg work dirs and the cargo home live in the private volume at /build,
@@ -25,9 +25,9 @@ mkdir -p "$BUILDDIR" "$SRCDEST" "$PKGDEST" "$CARGO_HOME"
 
 # makepkg resolves a local source by name in the PKGBUILD directory, so the
 # source archive is written next to the PKGBUILD for the build only. Its top
-# directory is rusty-hermes-desktop-<pkgver>/, the layout the PKGBUILD expects.
+# directory is hermarchy-desktop-<pkgver>/, the layout the PKGBUILD expects.
 pkgver=$(awk -F= '/^pkgver=/ {print $2; exit}' PKGBUILD)
-top="rusty-hermes-desktop-${pkgver}"
+top="hermarchy-desktop-${pkgver}"
 src_name="${top}-src.tar.gz"
 src_copy="$PWD/$src_name"
 trap 'rm -f "$src_copy"' EXIT
@@ -47,7 +47,7 @@ echo "--- source archive: $src_name ($(tar -tzf "$src_copy" | wc -l) entries)"
 # the DB and upgrade the image's base packages right before installing deps.
 sudo pacman -Syu --noconfirm
 # Old packages are removed first so the single-package check below is exact.
-rm -f /work/dist/rusty-hermes-desktop-*.pkg.tar.zst
+rm -f /work/dist/hermarchy-desktop-*.pkg.tar.zst
 # No --cleanbuild: it would also wipe the cargo target, which lives outside
 # srcdir (/build/makepkg-target) and must survive between runs. Instead clear
 # only the extracted sources: makepkg keeps $srcdir, so a file deleted from the
@@ -72,11 +72,11 @@ fi
 #    not payload and are excluded; directories are excluded too.
 actual=$(bsdtar -tf "$pkgfile" | grep -v '/$' | grep -v '^\.' | sort)
 want=$(printf '%s\n' \
-  usr/bin/hermes-app \
-  usr/share/applications/com.m57.rustyhermes.desktop \
-  usr/share/icons/hicolor/scalable/apps/com.m57.rustyhermes.svg \
-  usr/share/doc/rusty-hermes-desktop/README.md \
-  usr/share/licenses/rusty-hermes-desktop/LICENSE | sort)
+  usr/bin/hermarchy \
+  usr/share/applications/click.mmb2.hermarchy.desktop \
+  usr/share/icons/hicolor/scalable/apps/click.mmb2.hermarchy.svg \
+  usr/share/doc/hermarchy-desktop/README.md \
+  usr/share/licenses/hermarchy-desktop/LICENSE | sort)
 echo "--- payload files:"
 printf '%s\n' "$actual"
 if [ "$actual" != "$want" ]; then
