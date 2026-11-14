@@ -202,6 +202,8 @@ Window {
         case "esc": return { key: Qt.Key_Escape, mods: 0, text: "" }
         case "ctrl-o": return { key: Qt.Key_O, mods: Qt.ControlModifier, text: "\u000f" }
         case "w": return { key: Qt.Key_W, mods: 0, text: "w" }
+        // t_4379e8a5: O maximizes the open detail's live worker log.
+        case "o": return { key: Qt.Key_O, mods: 0, text: "o" }
         default: return null
         }
     }
@@ -359,6 +361,19 @@ Window {
             if (!(pageLoader.item !== null && pageLoader.item.drillDepth === 2
                   && kanban.detailTitle.length > 0 && !kanban.detailBusy))
                 return false
+            // t_4379e8a5: `--keys o` maximizes the live log; the capture waits
+            // for the first poll and the pinned newest line.
+            if (root.keysWanted.split(",").indexOf("o") >= 0) {
+                if (!root.keysSent) {
+                    root.sendKeys()
+                    return false
+                }
+                lastState = "live log maximized=" + kanban.logMaximized + " rev=" + kanban.logRev
+                // The first poll's line is on screen (the window may fit the
+                // whole fixture log, so no scroll gate here).
+                return kanban.logMaximized && kanban.logRev >= 1
+                       && kanban.logText.indexOf("live tick 1") >= 0
+            }
             // t_d9c20e3c: `--keys w` opens the worker view once the detail is
             // up; the capture waits until the fixture worker's tool output lands.
             if (root.keysWanted.length > 0) {

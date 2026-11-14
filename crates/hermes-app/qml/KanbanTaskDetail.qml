@@ -42,6 +42,8 @@ Item {
     property string confirmAction: ""
     // The read-only worker view button (KanbanScreen opens it).
     signal openWorkerRequested()
+    // t_4379e8a5: the maximized live worker log (the page opens it).
+    signal openLogRequested()
 
     // The summary dialog is a Complete-only gate.
     property bool summaryOpen: false
@@ -624,14 +626,26 @@ Item {
                     Layout.bottomMargin: Theme.spaceMd
                     spacing: Theme.spaceXs
 
-                    HButton {
-                        id: logToggle
-                        activeFocusOnTab: true
-                        text: logExpander.visible ? qsTr("Hide worker log") : qsTr("Show worker log")
-                        onClicked: {
-                            logExpander.visible = !logExpander.visible
-                            if (logExpander.visible)
-                                kanban.loadTaskLog()
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Theme.spaceSm
+
+                        HButton {
+                            id: logToggle
+                            activeFocusOnTab: true
+                            text: logExpander.visible ? qsTr("Hide worker log") : qsTr("Show worker log")
+                            onClicked: {
+                                logExpander.visible = !logExpander.visible
+                                if (logExpander.visible)
+                                    kanban.loadTaskLog()
+                            }
+                        }
+                        // t_4379e8a5: the live, maximized log (O); it polls only there.
+                        HButton {
+                            id: logMaximizeButton
+                            activeFocusOnTab: true
+                            text: qsTr("Maximize log")
+                            onClicked: root.openLogRequested()
                         }
                     }
                     Label {

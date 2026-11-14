@@ -6058,3 +6058,13 @@ modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
 - Transport: the viewer opens its own WsClient per watch (`chat_engine::selected_watch_wire`, the selected saved profile). The chat engine's socket and session state are not touched. Closing the view aborts the poll task and disconnects.
 - Store writes from the reducer are dropped (`WorkerWatch::apply_events`). The viewer never persists anything.
 - Event shape for tool rows in the fixture (`worker_view::fixture_batches`) follows the chat fixture and the terminal-tool notes above (`tool.start` `context`, `tool.complete` `result.stdout`). Unverified against the live gateway.
+
+## Maximized live worker log (card t_4379e8a5, 2026-11-14)
+
+- Source: `GET api/plugins/kanban/tasks/{id}/log?tail=<n>&board=<slug>` (the existing expander's endpoint, `hermes-proto` `get_kanban_task_log`). Response fields used: `exists`, `size_bytes`, `truncated`, `content`.
+- Default tail: 16384 bytes (the expander's tail, `kanban.rs` `LOG_TAIL_DEFAULT` in `kanban_log.rs`).
+- "Load full log" tail: 1048576 bytes (1 MiB), PROVISIONAL. Owner decision (card comment 2026-11-14 08:51, option b). The server's maximum tail is NOT verified. Follow-up: probe `GET .../log?tail=100000000` against a live gateway, record the returned `size_bytes`/`truncated`, and set `LOG_TAIL_FULL` to the server's maximum if that is lower than 1 MiB. Not verified from the sandbox: no gateway is reachable from it.
+- Live probe against a running worker: NOT RUN (the owner waived it; the fixture screenshot stands in). The live shapes of the `tail` and `truncated` responses are unverified beyond the existing REST test (`rest_auth.rs`, tail=16384).
+- Polling: the QML timer (2.5 s) calls `kanban.logTick()` only while the view is visible and follow is on. The engine drops a tick while a poll is already queued (`log_busy`). Leaving the view stops the timer at once. Ops are serial, so a tick queued behind the close finds the view closed and fetches nothing.
+- Change check: the engine strips ANSI (`kanban_log::strip_ansi`), then compares a digest and the text. Only a changed text bumps `logRev`; the QML sets the text only when `logRev` moved.
+- Truncation: `meta_line` and `truncation_note` (kanban_log.rs) show the log size and the window. The gateway's `truncated` flag is the only truncation signal used.

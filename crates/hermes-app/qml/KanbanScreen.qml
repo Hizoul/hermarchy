@@ -92,7 +92,27 @@ Item {
         }
     }
 
+    // t_4379e8a5: the maximized live worker log (in-app; the card title stays).
+    // `logOpen` mirrors the shell's KanbanLog scope flag, set on open and close.
+    property bool logOpen: false
+
+    function openLog() {
+        if (!kanban.detailOpen || root.logOpen)
+            return
+        root.logOpen = true
+        shell.setLogOpen(true)
+        kanban.openTaskLog()
+    }
+
+    function closeLog() {
+        root.logOpen = false
+        shell.setLogOpen(false)
+        kanban.closeTaskLog()
+        root.boardRefocus()
+    }
+
     function popDetail() {
+        root.closeLog()
         root.closeWorker()
         drill.pop()
         kanban.closeDetail()
@@ -117,6 +137,18 @@ Item {
     }
 
     function command(name) {
+        // t_4379e8a5: the log keys first; while the log is maximized the other
+        // kanban keys wait (Esc is the log's, listed before the detail's).
+        if (name === "kanban.log_open") {
+            root.openLog()
+            return
+        }
+        if (name === "kanban.log_close") {
+            root.closeLog()
+            return
+        }
+        if (root.logOpen)
+            return
         // t_d9c20e3c: the worker view keys work from the board and the detail.
         if (name === "kanban.worker_open") {
             root.openWorker()
@@ -231,6 +263,7 @@ Item {
         id: taskDetailComponent
         KanbanTaskDetail {
             onOpenWorkerRequested: root.openWorker()
+            onOpenLogRequested: root.openLog()
         }
     }
 
@@ -240,6 +273,17 @@ Item {
 
     // The smoke driver reads the worker view through the page.
     readonly property var worker: workerView
+
+    // t_4379e8a5: the maximized live log sits over the stack while it is open.
+    KanbanLogView {
+        id: logView
+        z: 25
+        anchors.fill: parent
+        onBackRequested: root.closeLog()
+    }
+
+    // The smoke driver reads the maximized log through the page.
+    readonly property var log: logView
 
     // The read-only live view sits over the stack while a worker is watched.
     WorkerWatch {

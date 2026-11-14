@@ -176,6 +176,8 @@ Desktop notifications have no key; toggle them from the palette.
 | `kanban.open` | Open selected card | `Enter` |
 | `kanban.close` | Close task detail (Esc closes the worker view first) | `Esc` |
 | `kanban.worker_open` | Open the card's worker session, read-only live view | `W` |
+| `kanban.log_open` | Maximize the open task's live worker log (polls while following) | `O` |
+| `kanban.log_close` | Leave the maximized worker log; polling stops | `Esc` |
 | `kanban.confirm` | Confirm the open task action | `Enter` |
 | `kanban.confirm_cancel` | Cancel the open task action | `Esc / Backspace` |
 | `kanban.refresh` | Refresh board | `R / F5` |

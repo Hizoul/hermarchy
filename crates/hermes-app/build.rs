@@ -77,6 +77,8 @@ fn main() {
                 "qml/KanbanWheelScroll.qml",
                 // t_d9c20e3c: read-only live view of a kanban worker session
                 "qml/WorkerWatch.qml",
+                // t_4379e8a5: the maximized live worker log over the kanban page
+                "qml/KanbanLogView.qml",
                 // Card E4.3 analytics screen + smoke driver:
                 "qml/AnalyticsScreen.qml",
                 "qml/AnalyticsSmoke.qml",
