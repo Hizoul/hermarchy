@@ -9,7 +9,7 @@
 import QtQuick
 import QtQuick.Controls
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 ApplicationWindow {
     id: root
@@ -110,7 +110,7 @@ ApplicationWindow {
         let screen = shell.currentLabel
         if (shell.currentScreen === "chat" && chat.title !== "")
             screen = chat.title
-        return qsTr("Hermes") + " \u2014 " + screen + " \u2014 " + profile
+        return qsTr("Hermarchy") + " \u2014 " + screen + " \u2014 " + profile
     }
 
     // Q7 zoom and rail/screen changes both arrive as shell state: mirror the

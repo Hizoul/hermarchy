@@ -21,7 +21,7 @@
 import QtQuick
 import QtQuick.Controls
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 ApplicationWindow {
     id: root

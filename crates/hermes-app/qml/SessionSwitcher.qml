@@ -6,7 +6,7 @@
 // query buffer). No TextField: the query is a rendered buffer.
 import QtQuick
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 Item {
     id: switcher

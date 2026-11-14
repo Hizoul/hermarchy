@@ -18,7 +18,7 @@
 // property only exists on ScrollView, so a Flickable here fails to load.
 import QtQuick
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 HScrollView {
     id: row

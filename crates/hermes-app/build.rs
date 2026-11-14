@@ -13,7 +13,7 @@ use cxx_qt_build::{CxxQtBuilder, QmlModule};
 
 fn main() {
     let builder = CxxQtBuilder::new_qml_module(
-        QmlModule::new("com.m57.rustyhermes")
+        QmlModule::new("click.mmb2.hermarchy")
             .qml_file("qml/main.qml")
             .qml_files([
                 "qml/ConnectScreen.qml",

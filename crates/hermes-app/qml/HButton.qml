@@ -7,7 +7,7 @@
 import QtQuick
 import QtQuick.Templates as T
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 T.Button {
     id: control

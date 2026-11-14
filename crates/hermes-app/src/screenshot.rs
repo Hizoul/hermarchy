@@ -1,6 +1,6 @@
 //! Card Q0 `--screenshot` capture mode (the dev loop's eyes).
 //!
-//!   hermes-app --screenshot <screen-id> <out.png>
+//!   hermarchy --screenshot <screen-id> <out.png>
 //!              [--theme-fixture light|dark|none] [--size WxH]
 //!
 //! Runs offscreen, renders ONE real screen against the in-memory fixtures the
@@ -200,7 +200,7 @@ pub fn parse_size(value: &str) -> Result<(u32, u32), String> {
 
 /// The temp root for one capture run (unique per process).
 pub fn temp_root() -> PathBuf {
-    std::env::temp_dir().join(format!("rusty-hermes-shot-{}", std::process::id()))
+    std::env::temp_dir().join(format!("hermarchy-shot-{}", std::process::id()))
 }
 
 /// Isolate the process before any Qt object exists, then seed the theme.

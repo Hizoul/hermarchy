@@ -484,11 +484,11 @@ pub(crate) fn omarchy_state_dir() -> PathBuf {
     root.join("omarchy/current/theme")
 }
 
-/// Default-mode override for TESTS AND DEBUGGING ONLY (`RUSTY_HERMES_THEME=
+/// Default-mode override for TESTS AND DEBUGGING ONLY (`HERMARCHY_THEME=
 /// light|dark`): how the DEFAULT preset renders when there is no Omarchy
 /// state (or it fails). An active Omarchy theme always decides its own mode.
 fn default_mode() -> Mode {
-    match std::env::var("RUSTY_HERMES_THEME").as_deref() {
+    match std::env::var("HERMARCHY_THEME").as_deref() {
         Ok("light") => Mode::Light,
         _ => Mode::Dark,
     }
@@ -525,7 +525,7 @@ pub(crate) fn resolve_current() -> Resolution {
 /// upstream-schema Omarchy fixture (real catppuccin swatches + the real
 /// `theme.name` sibling) so the offscreen replay exercises the adapter path.
 pub fn seed_selftest_state() {
-    let dir = std::env::temp_dir().join("rusty-hermes-selftest-state");
+    let dir = std::env::temp_dir().join("hermarchy-selftest-state");
     let theme_dir = dir.join("omarchy/current/theme");
     let _ = fs::create_dir_all(&theme_dir);
     fs::write(theme_dir.join("colors.toml"), omarchy::SELFTEST_FIXTURE)
@@ -1201,7 +1201,7 @@ mod tests {
     /// unchanged second stat (poll discipline).
     #[test]
     fn watch_detects_state_appearance() {
-        let dir = std::env::temp_dir().join(format!("rusty-hermes-watch-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("hermarchy-watch-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).expect("watch fixture dir");
         let mut watch = WatchState {

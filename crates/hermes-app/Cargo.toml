@@ -55,3 +55,9 @@ wiremock = "0.6"
 
 [build-dependencies]
 cxx-qt-build = "=0.10.0"
+
+# The installed binary is `hermarchy`. The Cargo package keeps the name
+# `hermes-app` (cargo -p, Cargo.lock and the crate paths stay as they are).
+[[bin]]
+name = "hermarchy"
+path = "src/main.rs"

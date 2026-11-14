@@ -582,7 +582,7 @@ mod tests {
         // The REAL upstream state layout: <state>/omarchy/current/{theme/,
         // theme.name}; light.mode lives in the theme dir (beside colors.toml).
         let current = std::env::temp_dir()
-            .join(format!("rusty-hermes-theme-{name}"))
+            .join(format!("hermarchy-theme-{name}"))
             .join("omarchy/current");
         let dir = current.join("theme");
         let _ = fs::remove_dir_all(&current);
@@ -762,7 +762,7 @@ mod tests {
     /// on a non-Omarchy host — the fallback IS the live path there).
     #[test]
     fn missing_state_is_none() {
-        let dir = std::env::temp_dir().join("rusty-hermes-no-such-state");
+        let dir = std::env::temp_dir().join("hermarchy-no-such-state");
         assert!(load(&dir).is_none());
     }
 

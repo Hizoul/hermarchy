@@ -9,7 +9,7 @@
 // completes; Esc dismisses the popup for the current text.
 import QtQuick
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 Rectangle {
     id: popup

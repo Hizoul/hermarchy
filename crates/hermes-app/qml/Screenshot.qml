@@ -1,5 +1,5 @@
 // Card Q0 `--screenshot` capture root (loaded INSTEAD of main.qml by
-// `hermes-app --screenshot <screen> <out.png>`). It mirrors main.qml's bridge
+// `hermarchy --screenshot <screen> <out.png>`). It mirrors main.qml's bridge
 // set and pump timer, navigates the REAL shell (NavRail + the page), arms the
 // same in-memory fixtures the *Smoke.qml drivers use BEFORE the page
 // instantiates (so no page talks to a gateway), waits until the fixture has
@@ -11,7 +11,7 @@
 import QtQuick
 import QtQuick.Controls
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 // A plain Window (not ApplicationWindow): grabToImage completes only for the
 // plain Window root in the offscreen dev container (verified with a probe).
@@ -20,7 +20,7 @@ Window {
     visible: true
     width: 1280
     height: 800
-    title: qsTr("rusty-hermes desktop (screenshot)")
+    title: qsTr("Hermarchy (screenshot)")
     color: Theme.colorBackground
     // Card t_517f88be: the title-bar close quits the demo (no state is saved).
     onClosing: Qt.quit()

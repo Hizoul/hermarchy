@@ -30,7 +30,7 @@ pub static SETTINGSMOKE_REPORT: Mutex<String> = Mutex::new(String::new());
 /// `QML_MODULE_URI`) — duplicated here deliberately: a `pub const` export
 /// from `main.rs` would need `main.rs` to be a library target, which the
 /// `cargo_without_cmake` bin-only layout does not have (traced, T2).
-const QML_MODULE_URI: &str = "com.m57.rustyhermes";
+const QML_MODULE_URI: &str = "click.mmb2.hermarchy";
 
 /// The bridge definition for the settings shell QObject.
 #[cxx_qt::bridge]

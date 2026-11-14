@@ -27,8 +27,8 @@ pub const EXCERPT_CHARS: usize = 120;
 pub const RATE_WINDOW: Duration = Duration::from_secs(5);
 
 /// Notification app name and icon (the freedesktop app id).
-const APP_NAME: &str = "Hermes";
-const APP_ICON: &str = "com.m57.rustyhermes";
+const APP_NAME: &str = "Hermarchy";
+const APP_ICON: &str = "click.mmb2.hermarchy";
 
 /// A background event that may warrant a notification.
 #[derive(Debug, Clone, PartialEq, Eq)]

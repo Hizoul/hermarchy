@@ -141,7 +141,7 @@ impl KnownHosts {
 
     /// Serialize to file contents, sorted by host, port, then key type.
     pub fn serialize(&self) -> String {
-        let mut out = String::from("# rusty-hermes SSH host keys (SHA256 fingerprints)\n");
+        let mut out = String::from("# Hermarchy SSH host keys (SHA256 fingerprints)\n");
         for ((host, port, key_type), fp) in &self.entries {
             if host.contains(':') {
                 out.push_str(&format!("[{host}]:{port} {key_type} {fp}\n"));

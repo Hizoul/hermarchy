@@ -1,4 +1,4 @@
-//! rusty-hermes desktop control panel — binary entry point.
+//! Hermarchy desktop control panel — binary entry point.
 //!
 //! T2 smoke shell: `QGuiApplication` + `QQmlApplicationEngine` + one embedded
 //! `main.qml`; the Rust-owned QObjects live in `qobjects.rs`. `--selftest`
@@ -85,12 +85,12 @@ use crate::settings_bridge::{SETTINGSMOKE_DONE, SETTINGSMOKE_FAILED, SETTINGSMOK
 use crate::shell::{SELFTEST_DONE, SELFTEST_FAILED, SELFTEST_REPORT};
 
 /// URI of the QML module registered in `build.rs` (must match `QmlModule`).
-const QML_MODULE_URI: &str = "com.m57.rustyhermes";
+const QML_MODULE_URI: &str = "click.mmb2.hermarchy";
 
 /// qrc URL of the root QML file. Chatsmoke / sessionsmoke / logssmoke /
 /// cronsmoke / kanbansmoke / settingssmoke / analyticssmoke load their own
 /// driver roots. Note the module URI's dots become path segments: the qrc
-/// registers under /qt/qml/com/m57/rustyhermes/…, matching the cxx-qt
+/// registers under /qt/qml/click/mmb2/hermarchy/…, matching the cxx-qt
 /// cargo_without_cmake example.
 fn qml_main_url(
     chatsmoke: bool,

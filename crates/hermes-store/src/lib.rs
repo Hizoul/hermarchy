@@ -1,4 +1,4 @@
-//! Chat history persistence for the rusty-hermes desktop (card T9).
+//! Chat history persistence for the Hermarchy desktop (card T9).
 //!
 //! A column-for-column port of the mobile Room stack
 //! (`ChatMessageEntity` + `ChatMessageDao` + `HermesDatabase`, v11) onto

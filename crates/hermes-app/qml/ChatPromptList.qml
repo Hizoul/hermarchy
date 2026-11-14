@@ -6,7 +6,7 @@
 import QtQuick
 import QtQuick.Layouts
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 ColumnLayout {
     id: list

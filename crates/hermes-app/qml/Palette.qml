@@ -7,7 +7,7 @@
 // buffer — caret/IME/paste are documented offscreen limits (T6 notes).
 import QtQuick
 
-import com.m57.rustyhermes 1.0
+import click.mmb2.hermarchy 1.0
 
 Item {
     id: palette
