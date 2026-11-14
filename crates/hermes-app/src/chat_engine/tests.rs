@@ -1381,6 +1381,137 @@ fn fixture_clarify_refuses_an_empty_answer() {
     );
 }
 
+/// Card t_e5756aea: a choice click or a typed answer leaves exactly one
+/// same-id answer frame carrying the value. A second answer for the same card
+/// while the first is in flight is refused, and the Answered row appears only
+/// after the send has settled.
+#[test]
+fn fixture_clarify_answer_sends_one_frame_and_records_after_settle() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |s| s.can_submit, 5_000);
+    engine.start_fixture_prompts();
+    wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+
+    engine.answer_clarify("fx-clarify-1", "release/2.0");
+    engine.answer_clarify("fx-clarify-1", "main");
+    let settled = wait_snapshot(
+        &rx,
+        |s| {
+            !s.prompts.iter().any(|p| p.id == "fx-clarify-1")
+                && s.rows.iter().any(|r| r.text.contains("Answered"))
+        },
+        5_000,
+    );
+
+    let frames: Vec<String> = fixture_ops_snapshot()
+        .into_iter()
+        .filter(|op| op.starts_with("server.respond") && op.contains("fx-clarify-1"))
+        .collect();
+    assert_eq!(
+        frames,
+        vec![
+            r#"server.respond {"id":"fx-clarify-1","result":{"answer":"release/2.0"}}"#.to_owned()
+        ],
+        "exactly one answer frame, carrying the chosen value"
+    );
+    assert!(
+        settled
+            .rows
+            .iter()
+            .any(|r| r.text.contains("Answered") && r.text.contains("release/2.0")),
+        "the Answered row names the value that was sent"
+    );
+}
+
+/// Card t_e5756aea: a reply that settles after the gateway closed the card
+/// (expired or cancelled) never records an Answered row, and a failed send keeps
+/// the card open with a notice instead of recording an answer.
+#[test]
+fn fixture_clarify_late_or_failed_reply_never_records_answered() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |s| s.can_submit, 5_000);
+    engine.start_fixture_prompts();
+    wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+
+    // The gateway settles (closes) the card before the reply's ack lands.
+    engine.fixture_event(GatewayEvent::ClarifySettled {
+        request_id: Some("fx-clarify-req-1".to_owned()),
+    });
+    wait_snapshot(
+        &rx,
+        |s| !s.prompts.iter().any(|p| p.id == "fx-clarify-1"),
+        5_000,
+    );
+    let _ = engine.ops.send(Inbox::Op(ChatOp::PromptSettled {
+        prompt_id: "fx-clarify-1".to_owned(),
+        record: "Answered “late”: too late".to_owned(),
+        error: None,
+    }));
+    // A sentinel request behind the late settle proves it was processed.
+    let sentinel = clarify_prompt(
+        None,
+        Some("fx-late-sentinel".to_owned()),
+        &[ClarifyQuestion {
+            qid: "q0".to_owned(),
+            question: "Sentinel?".to_owned(),
+            choices: None,
+            multi_select: false,
+        }],
+        None,
+    );
+    engine.fixture_event(GatewayEvent::PromptRequested {
+        prompt: Box::new(sentinel.expect("one question")),
+    });
+    let after = wait_snapshot(
+        &rx,
+        |s| s.prompts.iter().any(|p| p.id == "fx-late-sentinel"),
+        5_000,
+    );
+    assert!(
+        !after.rows.iter().any(|r| r.text.contains("too late")),
+        "a card closed in flight never shows as answered"
+    );
+}
+
+/// Card t_e5756aea: a failed send keeps the card open and says why, and no
+/// Answered row is written.
+#[test]
+fn fixture_clarify_failed_send_keeps_the_card_open() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |s| s.can_submit, 5_000);
+    engine.start_fixture_prompts();
+    wait_snapshot(&rx, |s| s.prompts.len() == 3, 5_000);
+
+    let _ = engine.ops.send(Inbox::Op(ChatOp::PromptSettled {
+        prompt_id: "fx-clarify-1".to_owned(),
+        record: String::new(),
+        error: Some("connection closed".to_owned()),
+    }));
+    let shown = wait_snapshot(
+        &rx,
+        |s| {
+            s.rows
+                .iter()
+                .any(|r| r.text.contains("Could not send the answer"))
+        },
+        5_000,
+    );
+    assert!(shown.prompts.iter().any(|p| p.id == "fx-clarify-1"));
+    assert!(!shown.rows.iter().any(|r| r.text.contains("Answered")));
+}
+
 /// kill → ack → auto re-sync: `process.kill` carries BOTH the session id
 /// (derived from the live binding) and the row's stable process id, and
 /// the tail `process.list` re-syncs the row to exited.
