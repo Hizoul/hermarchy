@@ -186,11 +186,13 @@ Item {
                 text: qsTr("No embedded session token found in the dashboard page — paste one (for example from ~/.hermes/dashboard-token.txt).")
             }
 
+            // Saved gated profile: the username is prefilled and locked, so
+            // only the password is typed (QoL t_c7c241a5).
             HTextField {
                 id: usernameField
                 Layout.fillWidth: true
                 visible: probeBasicMode
-                enabled: !app.busy
+                enabled: !app.busy && app.prefillUsername === ""
                 placeholderText: qsTr("Username")
             }
             HTextField {
@@ -265,6 +267,7 @@ Item {
 
     // ── Connected state view ──
     EmptyState {
+        id: connectedState
         anchors.centerIn: parent
         visible: app.connected
         title: qsTr("Connected to %1").arg(app.connectedName)
@@ -274,6 +277,18 @@ Item {
         onAction: app.backToForm()
     }
 
+    // Why a password or token was not saved on the last connect.
+    Label {
+        anchors.top: connectedState.bottom
+        anchors.horizontalCenter: connectedState.horizontalCenter
+        anchors.topMargin: 12
+        width: Math.min(parent.width - 48, 480)
+        visible: app.connected && app.connectNotice !== ""
+        wrapMode: Text.Wrap
+        horizontalAlignment: Text.AlignHCenter
+        text: app.connectNotice
+    }
+
     // Auto-fill the SPA-embedded token when the probe suggests one (mobile
     // TOKEN_ONLY auto-populate parity).
     Connections {
@@ -281,6 +296,8 @@ Item {
         function onProbeFinished(ok) {
             if (ok && (app.authMode === "token" || app.authMode === "all"))
                 tokenField.text = app.suggestedToken
+            if (ok && app.prefillUsername !== "")
+                usernameField.text = app.prefillUsername
             if (ok && providerComboVisible)
                 providerCombo.currentIndex = app.providersNames.indexOf(app.selectedProvider)
         }

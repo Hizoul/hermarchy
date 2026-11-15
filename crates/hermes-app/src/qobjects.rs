@@ -70,12 +70,17 @@ pub mod qobject {
         /// Saved profile the last failed Connect/Refresh targeted; the stale-token
         /// Refresh button acts on this id (empty = no saved target).
         #[qproperty(QString, failed_connection, cxx_name = "failedConnection", READ, NOTIFY = state_changed)]
+        /// Login username of the saved gated profile being re-authenticated;
+        /// prefills the sign-in form (empty = nothing to prefill).
+        #[qproperty(QString, prefill_username, cxx_name = "prefillUsername", READ, NOTIFY = state_changed)]
         // ── connected state ──
         #[qproperty(bool, connected, READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_connection, cxx_name = "connectedConnection", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_name, cxx_name = "connectedName", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_url, cxx_name = "connectedUrl", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_auth, cxx_name = "connectedAuth", READ, NOTIFY = state_changed)]
+        /// Why a password or token was not saved on the last connect (empty = nothing to say).
+        #[qproperty(QString, connect_notice, cxx_name = "connectNotice", READ, NOTIFY = state_changed)]
         type App = super::AppRust;
 
         /// Shared property-change notification for every property above.
@@ -183,6 +188,8 @@ pub struct AppRust {
     form_error: QString,
     form_error_auth: bool,
     failed_connection: QString,
+    prefill_username: QString,
+    connect_notice: QString,
     connected: bool,
     connected_connection: QString,
     connected_name: QString,
@@ -218,6 +225,8 @@ impl Default for AppRust {
             form_error: QString::from(""),
             form_error_auth: false,
             failed_connection: QString::from(""),
+            prefill_username: QString::from(""),
+            connect_notice: QString::from(""),
             connected: false,
             connected_connection: QString::from(""),
             connected_name: QString::from(""),
@@ -415,6 +424,8 @@ impl qobject::App {
                     let payload = event.probe.expect("probe payload on ok Probe");
                     self.as_mut().rust_set(|rust| {
                         rust.busy = false;
+                        rust.prefill_username =
+                            QString::from(payload.username.clone().unwrap_or_default());
                         rust.probe_done = true;
                         rust.gate = QString::from(payload.gate_label);
                         rust.auth_mode = QString::from(payload.auth_mode);
@@ -444,7 +455,9 @@ impl qobject::App {
                 self.as_mut().rust_set(|rust| rust.busy = false);
                 if event.ok {
                     let profile = event.profile.expect("profile on ok Connect/Refresh");
+                    let notice = QString::from(event.notice.clone().unwrap_or_default());
                     self.as_mut().rust_set(|rust| {
+                        rust.connect_notice = notice;
                         rust.connected = true;
                         rust.connected_connection = QString::from(profile.id.clone());
                         rust.connected_name = QString::from(profile.name.clone());
@@ -459,6 +472,7 @@ impl qobject::App {
                     let (message, stale) = error_parts(event.error.as_ref());
                     let target = QString::from(event.target_id.clone().unwrap_or_default());
                     self.as_mut().rust_set(|rust| {
+                        rust.connect_notice = QString::from("");
                         rust.connected = false;
                         rust.form_error = QString::from(message.clone());
                         rust.form_error_auth = stale;

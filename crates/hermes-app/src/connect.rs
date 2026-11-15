@@ -20,11 +20,16 @@
 //!
 //! Desktop deltas vs mobile (recorded in protocol-notes.md): both auth modes
 //! must pass a `GET api/sessions` check before the UI enters the connected
-//! state (mobile only validates api/sessions in token mode); username/password
-//! are never persisted (only the derived token / session cookie).
+//! state (mobile only validates api/sessions in token mode). Gated profiles
+//! keep the username in profiles.toml and the password in the OS keyring
+//! (QoL t_c7c241a5), so an expired session renews silently; the password is
+//! never written to a file or logged.
 
 use hermes_proto::rest::{AuthMode, Gate, RestClient, RestError, ServerEndpoint};
-use hermes_store::{ConnectionProfile, ProfileAuthMode, ProfileSecrets, ProfileStore, Profiles};
+use hermes_store::{
+    ConnectionProfile, PasswordVault, ProfileAuthMode, ProfileSecrets, ProfileStore, Profiles,
+    SecretServiceVault, guard_secret,
+};
 use serde_json::Value;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -34,6 +39,19 @@ use tokio::runtime::Runtime;
 pub const AUTH_STALE_MESSAGE: &str = "Authentication token has expired. Please log in again.";
 /// Mobile `auth_login_error_unreachable`.
 const UNREACHABLE_MESSAGE: &str = "Dashboard unreachable — check IP and port";
+/// Shown after a connect whose password was not saved (newline guard).
+const NEWLINE_PASSWORD_NOTICE: &str = "Your password contains a line break, so it was not saved in the system keyring. Sign-in will ask for it again when the session expires.";
+/// Shown after a connect whose password was not saved (no keyring).
+const KEYRING_UNAVAILABLE_NOTICE: &str = "The system keyring is unavailable, so the password was not saved. Sign-in will ask for it again when the session expires.";
+/// Shown after a token-mode connect whose token was not saved (newline guard).
+const NEWLINE_TOKEN_NOTICE: &str =
+    "The session token contains a line break, so it was not saved. Sign in again when it expires.";
+/// Prompt copy when a saved gated sign-in cannot be renewed silently.
+const PROMPT_NO_STORED_MESSAGE: &str =
+    "Your saved sign-in has expired. Enter your password to sign in again.";
+/// Prompt copy when the stored password no longer works.
+const PROMPT_REJECTED_MESSAGE: &str =
+    "The saved password was rejected. Enter your password to sign in again.";
 
 /// Install the process-wide session-rotation hook (once, at startup): when
 /// the dashboard rotates a gated profile's `hermes_session_at` cookie, the new
@@ -69,6 +87,9 @@ pub struct ProfileView {
 pub struct UiError {
     pub message: String,
     pub auth_stale: bool,
+    /// The saved gated sign-in cannot be renewed without the password: the
+    /// form asks for it (username prefilled). Never set for token profiles.
+    pub needs_password: bool,
 }
 
 impl UiError {
@@ -76,6 +97,7 @@ impl UiError {
         Self {
             message: message.into(),
             auth_stale: false,
+            needs_password: false,
         }
     }
 
@@ -83,6 +105,7 @@ impl UiError {
         Self {
             message: AUTH_STALE_MESSAGE.to_owned(),
             auth_stale: true,
+            needs_password: false,
         }
     }
 }
@@ -112,6 +135,9 @@ pub struct ProbePayload {
     /// SPA-embedded token to auto-fill in token mode (mobile TOKEN_ONLY
     /// auto-populate parity).
     pub suggested_token: Option<String>,
+    /// Login username of the saved profile being re-authenticated; prefills
+    /// the sign-in form (None for a plain probe).
+    pub username: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +179,8 @@ pub struct EngineEvent {
     /// clicked). Lets the stale-token Refresh act on that profile instead of
     /// the store's selected one. `None` for new-connection attempts.
     pub target_id: Option<String>,
+    /// Notice after a successful connect (why a password or token was not saved).
+    pub notice: Option<String>,
 }
 
 impl EngineEvent {
@@ -166,6 +194,7 @@ impl EngineEvent {
             profile: None,
             removed_id: None,
             target_id: None,
+            notice: None,
         }
     }
 
@@ -179,6 +208,7 @@ impl EngineEvent {
             profile: None,
             removed_id: None,
             target_id: None,
+            notice: None,
         }
     }
 }
@@ -204,6 +234,8 @@ struct EngineState {
     probe: Option<ProbeState>,
     /// Profile-store dir override (tests). `None` = the XDG-managed default.
     profiles_dir: Option<std::path::PathBuf>,
+    /// Password vault for gated profiles (Secret Service in the app, a fake in tests).
+    vault: Arc<dyn PasswordVault>,
 }
 
 /// Handle the qobject owns; methods enqueue ops, results arrive as events.
@@ -222,17 +254,17 @@ impl ConnectEngine {
     /// Connect screen stays on its loading state until a `Profiles` event
     /// arrives (E4.7 follow-up: "Loading saved connections…" forever).
     pub fn new() -> Self {
-        Self::build(None)
+        Self::build(None, Arc::new(SecretServiceVault))
     }
 
     /// Engine rooted at an explicit profile-store dir (tests; same override
     /// pattern as `logs.rs` / `sessions.rs`).
     #[cfg(test)]
     pub fn with_profiles_dir(dir: std::path::PathBuf) -> Self {
-        Self::build(Some(dir))
+        Self::build(Some(dir), Arc::new(SecretServiceVault))
     }
 
-    fn build(profiles_dir: Option<std::path::PathBuf>) -> Self {
+    fn build(profiles_dir: Option<std::path::PathBuf>, vault: Arc<dyn PasswordVault>) -> Self {
         let (tx, rx) = mpsc::channel();
         let inert = std::env::args().any(|arg| arg == "--selftest");
         let engine = Self {
@@ -244,6 +276,7 @@ impl ConnectEngine {
                 store_error: None,
                 probe: None,
                 profiles_dir,
+                vault,
             })),
             inert,
         };
@@ -321,6 +354,9 @@ impl ConnectEngine {
         self.spawn(move |state, tx| async move {
             let target = id.clone();
             let result = connect_saved_flow(&state, id).await;
+            if matches!(&result, Err(error) if error.needs_password) {
+                prepare_password_prompt(&state, &tx, &target).await;
+            }
             finish_connect(&tx, EventKind::Connect, Some(target), result).await;
         });
     }
@@ -418,6 +454,7 @@ fn profiles_event(store: &ProfileStore) -> EngineEvent {
         profile: None,
         removed_id: None,
         target_id: None,
+        notice: None,
     }
 }
 
@@ -446,6 +483,7 @@ async fn persist_connection(
     name: &str,
     auth_mode: ProfileAuthMode,
     secrets: ProfileSecrets,
+    username: Option<String>,
 ) -> Result<String, String> {
     let host = endpoint.host().to_owned();
     let port = endpoint.base_url().port_or_known_default().unwrap_or(80);
@@ -470,6 +508,8 @@ async fn persist_connection(
         port,
         base_url,
         auth_mode,
+        username,
+        reprompt_on_expiry: false,
     };
     store
         .upsert(profile, Some(secrets))
@@ -495,6 +535,7 @@ fn rest_error_to_ui(err: &RestError, ctx: ErrorCtx) -> UiError {
             ErrorCtx::Probe => UiError {
                 message: UNREACHABLE_MESSAGE.to_owned(),
                 auth_stale: false,
+                needs_password: false,
             },
             _ => UiError::plain(format!("Connection failed: {message}")),
         },
@@ -504,6 +545,7 @@ fn rest_error_to_ui(err: &RestError, ctx: ErrorCtx) -> UiError {
             ErrorCtx::Login => UiError {
                 message: "Sign-in failed: wrong username or password.".to_owned(),
                 auth_stale: false,
+                needs_password: false,
             },
             _ => UiError::stale(),
         },
@@ -566,6 +608,7 @@ async fn probe_url(raw_url: &str) -> Result<(ProbePayload, ProbeState), UiError>
         providers: state.providers.clone(),
         selected_provider,
         suggested_token: state.suggested_token.clone(),
+        username: None,
     };
     Ok((payload, state))
 }
@@ -579,7 +622,7 @@ async fn connect_flow(
     username: String,
     password: String,
     provider: String,
-) -> Result<(ProfileStore, ConnectionProfile), UiError> {
+) -> Result<(ProfileStore, ConnectionProfile, Option<String>), UiError> {
     let probe = state
         .lock()
         .expect("engine state poisoned")
@@ -675,29 +718,59 @@ async fn connect_flow(
         .await
         .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
 
-    let (auth_mode, secrets) = match flow {
-        Flow::Token => (
-            ProfileAuthMode::Token,
-            // Token connects clear any stale session cookie (mobile
-            // AuthManager.setSessionCookie(null) parity).
-            ProfileSecrets::from_auth(ProfileAuthMode::Token, Some(token), None),
-        ),
+    // Newline guard (owner decision, QoL t_c7c241a5): a secret with a line
+    // break is never written; the profile asks again on expiry instead.
+    let mut reprompt = false;
+    let mut notice: Option<String> = None;
+    let (auth_mode, secrets, username) = match flow {
+        Flow::Token => {
+            if guard_secret(&token).is_err() {
+                reprompt = true;
+                notice = Some(NEWLINE_TOKEN_NOTICE.to_owned());
+            }
+            let stored = if reprompt { None } else { Some(token.clone()) };
+            (
+                ProfileAuthMode::Token,
+                // Token connects clear any stale session cookie (mobile
+                // AuthManager.setSessionCookie(null) parity).
+                ProfileSecrets::from_auth(ProfileAuthMode::Token, stored, None),
+                None,
+            )
+        }
         Flow::Basic { .. } => (
             ProfileAuthMode::Ticket,
             ProfileSecrets::from_auth(ProfileAuthMode::Ticket, None, client.session_cookie()),
+            Some(username.trim().to_owned()),
         ),
     };
 
     let store = ensure_store(state).await.map_err(UiError::plain)?;
-    let id = persist_connection(&store, &endpoint, &name, auth_mode, secrets)
+    let id = persist_connection(&store, &endpoint, &name, auth_mode, secrets, username)
         .await
         .map_err(UiError::plain)?;
+
+    if auth_mode == ProfileAuthMode::Ticket {
+        let vault = vault_of(state);
+        if guard_secret(&password).is_err() {
+            reprompt = true;
+            notice = Some(NEWLINE_PASSWORD_NOTICE.to_owned());
+            // A rejected password must not leave an older one behind.
+            let _ = vault.delete(id.clone()).await;
+        } else if vault.save(id.clone(), password.clone()).await.is_err() {
+            reprompt = true;
+            notice = Some(KEYRING_UNAVAILABLE_NOTICE.to_owned());
+        }
+    }
+    if reprompt {
+        set_reprompt(&store, &id, true)?;
+    }
+
     let profile = store
         .snapshot()
         .by_id(&id)
         .cloned()
         .ok_or_else(|| UiError::plain("profile vanished after save"))?;
-    Ok((store, profile))
+    Ok((store, profile, notice))
 }
 
 /// Restart parity: rebuild the REST client FROM THE STORED credentials only
@@ -706,7 +779,7 @@ async fn connect_flow(
 async fn connect_saved_flow(
     state: &Arc<Mutex<EngineState>>,
     id: String,
-) -> Result<(ProfileStore, ConnectionProfile), UiError> {
+) -> Result<(ProfileStore, ConnectionProfile, Option<String>), UiError> {
     let store = ensure_store(state).await.map_err(UiError::plain)?;
     let profile = store
         .snapshot()
@@ -717,40 +790,179 @@ async fn connect_saved_flow(
 
     let endpoint =
         ServerEndpoint::parse(&profile.base_url).map_err(|e| UiError::plain(e.to_string()))?;
-    let client = match profile.auth_mode {
+    match profile.auth_mode {
         ProfileAuthMode::Token => {
             let token = secrets
                 .token
                 .clone()
                 .filter(|t| !t.trim().is_empty())
                 .ok_or_else(UiError::stale)?;
-            RestClient::builder(endpoint)
+            let client = RestClient::builder(endpoint)
                 .auth_mode(AuthMode::Token { token })
                 .build()
-                .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?
+                .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
+            verify_session(&client).await?;
         }
         ProfileAuthMode::Ticket => {
-            let cookie = secrets.session_cookie.clone().ok_or_else(UiError::stale)?;
-            let client = RestClient::builder(endpoint)
-                .auth_mode(AuthMode::Basic {
-                    username: String::new(),
-                    password: String::new(),
-                })
-                .build()
-                .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
-            client.set_session_cookie(Some(&cookie));
-            client
+            let cookie = secrets
+                .session_cookie
+                .clone()
+                .filter(|c| !c.trim().is_empty());
+            if let Some(cookie) = cookie {
+                let client = ticket_client(endpoint.clone(), &cookie)?;
+                match verify_session(&client).await {
+                    Ok(()) => {}
+                    // Expired cookie: renew below. Anything else is final.
+                    Err(error) if error.auth_stale => {
+                        return silent_relogin(state, &store, &profile, endpoint).await;
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                return silent_relogin(state, &store, &profile, endpoint).await;
+            }
         }
+    }
+    store
+        .set_selected(Some(&profile.id))
+        .map_err(|e| UiError::plain(e.to_string()))?;
+    Ok((store, profile, None))
+}
+
+/// Gated profile whose session cookie expired (or is missing): sign in again
+/// with the username and the password from the keyring, without asking. The
+/// password is used only for this login call and is never logged. Falls back
+/// to a password prompt when the profile says so, the keyring is locked or
+/// unavailable, nothing is stored, or the stored password is rejected.
+async fn silent_relogin(
+    state: &Arc<Mutex<EngineState>>,
+    store: &ProfileStore,
+    profile: &ConnectionProfile,
+    endpoint: ServerEndpoint,
+) -> Result<(ProfileStore, ConnectionProfile, Option<String>), UiError> {
+    if profile.reprompt_on_expiry {
+        return Err(password_prompt(PROMPT_NO_STORED_MESSAGE));
+    }
+    let username = profile
+        .username
+        .clone()
+        .filter(|u| !u.trim().is_empty())
+        .ok_or_else(|| password_prompt(PROMPT_NO_STORED_MESSAGE))?;
+    let password = match vault_of(state).load(profile.id.clone()).await {
+        Ok(Some(password)) if !password.is_empty() => password,
+        // Locked, unavailable, or nothing stored: the user types it instead.
+        _ => return Err(password_prompt(PROMPT_NO_STORED_MESSAGE)),
     };
+
+    let client = RestClient::builder(endpoint)
+        .auth_mode(AuthMode::Basic {
+            username: username.clone(),
+            password: password.clone(),
+        })
+        .build()
+        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
+    match client.login_basic(&username, &password, None).await {
+        Ok(()) => {}
+        Err(RestError::AuthExpired { .. }) => {
+            return Err(password_prompt(PROMPT_REJECTED_MESSAGE));
+        }
+        Err(e) => return Err(rest_error_to_ui(&e, ErrorCtx::Login)),
+    }
+    drop(password);
+    verify_session(&client).await.map_err(|error| {
+        if error.auth_stale {
+            password_prompt(PROMPT_REJECTED_MESSAGE)
+        } else {
+            error
+        }
+    })?;
+
+    let secrets = ProfileSecrets::from_auth(ProfileAuthMode::Ticket, None, client.session_cookie());
+    store
+        .upsert(profile.clone(), Some(secrets))
+        .map_err(|e| UiError::plain(e.to_string()))?;
+    store
+        .set_selected(Some(&profile.id))
+        .map_err(|e| UiError::plain(e.to_string()))?;
+    let renewed = store
+        .snapshot()
+        .by_id(&profile.id)
+        .cloned()
+        .ok_or_else(|| UiError::plain("profile vanished after renewal"))?;
+    Ok((store.clone(), renewed, None))
+}
+
+/// Gated client that replays a saved session cookie (no password).
+fn ticket_client(endpoint: ServerEndpoint, cookie: &str) -> Result<RestClient, UiError> {
+    let client = RestClient::builder(endpoint)
+        .auth_mode(AuthMode::Basic {
+            username: String::new(),
+            password: String::new(),
+        })
+        .build()
+        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
+    client.set_session_cookie(Some(cookie));
+    Ok(client)
+}
+
+/// Connected-state gate: the REST surface must answer `GET api/sessions`.
+async fn verify_session(client: &RestClient) -> Result<(), UiError> {
     let _: Value = client
         .get_json("api/sessions")
         .await
         .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
+    Ok(())
+}
 
+fn password_prompt(message: &str) -> UiError {
+    UiError {
+        message: message.to_owned(),
+        auth_stale: false,
+        needs_password: true,
+    }
+}
+
+fn vault_of(state: &Arc<Mutex<EngineState>>) -> Arc<dyn PasswordVault> {
+    Arc::clone(&state.lock().expect("engine state poisoned").vault)
+}
+
+fn set_reprompt(store: &ProfileStore, id: &str, value: bool) -> Result<(), UiError> {
+    let mut profile = store
+        .snapshot()
+        .by_id(id)
+        .cloned()
+        .ok_or_else(|| UiError::plain("profile vanished after save"))?;
+    profile.reprompt_on_expiry = value;
     store
-        .set_selected(Some(&profile.id))
-        .map_err(|e| UiError::plain(e.to_string()))?;
-    Ok((store, profile))
+        .upsert(profile, None)
+        .map_err(|e| UiError::plain(e.to_string()))
+}
+
+/// Put the sign-in form in password mode for a profile whose saved sign-in
+/// cannot be renewed: probe its URL (so the gate and provider are known) and
+/// publish the probe with the username to prefill. A failed probe is
+/// reported as a probe failure instead.
+async fn prepare_password_prompt(
+    state: &Arc<Mutex<EngineState>>,
+    tx: &Sender<EngineEvent>,
+    id: &str,
+) {
+    let Ok(store) = ensure_store(state).await else {
+        return;
+    };
+    let Some(profile) = store.snapshot().by_id(id).cloned() else {
+        return;
+    };
+    match probe_url(&profile.base_url).await {
+        Ok((mut payload, probe_state)) => {
+            payload.username = profile.username.clone();
+            state.lock().expect("engine state poisoned").probe = Some(probe_state);
+            let mut event = EngineEvent::ok(EventKind::Probe);
+            event.probe = Some(payload);
+            send(tx, event);
+        }
+        Err(error) => send(tx, EngineEvent::fail(EventKind::Probe, error)),
+    }
 }
 
 /// Caller-driven single-shot stale-token recovery (mobile `refreshIfStale`
@@ -759,7 +971,7 @@ async fn connect_saved_flow(
 async fn refresh_saved_flow(
     state: &Arc<Mutex<EngineState>>,
     id: String,
-) -> Result<(ProfileStore, ConnectionProfile), UiError> {
+) -> Result<(ProfileStore, ConnectionProfile, Option<String>), UiError> {
     let store = ensure_store(state).await.map_err(UiError::plain)?;
     let profile = store
         .snapshot()
@@ -803,7 +1015,7 @@ async fn refresh_saved_flow(
     store
         .set_selected(Some(&profile.id))
         .map_err(|e| UiError::plain(e.to_string()))?;
-    Ok((store, profile))
+    Ok((store, profile, None))
 }
 
 /// Publish the outcome: refreshed profile list + the op result carrying the
@@ -813,14 +1025,15 @@ async fn finish_connect(
     tx: &Sender<EngineEvent>,
     kind: EventKind,
     target_id: Option<String>,
-    result: Result<(ProfileStore, ConnectionProfile), UiError>,
+    result: Result<(ProfileStore, ConnectionProfile, Option<String>), UiError>,
 ) {
     match result {
-        Ok((store, profile)) => {
+        Ok((store, profile, notice)) => {
             let view = profile_view(&profile);
             send(tx, profiles_event(&store));
             let mut done = EngineEvent::ok(kind);
             done.profile = Some(view);
+            done.notice = notice;
             send(tx, done);
         }
         Err(error) => {
@@ -859,6 +1072,8 @@ mod tests {
                     port,
                     base_url: format!("http://127.0.0.1:{port}/"),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: Some("seed-token".to_owned()),
@@ -979,5 +1194,480 @@ mod tests {
         assert!(matches!(event.kind, EventKind::Profiles));
         assert_eq!(event.profiles.expect("payload").profiles.len(), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+#[cfg(test)]
+mod credential_tests {
+    //! Keyring policy + silent re-login (QoL t_c7c241a5). The vault is an
+    //! in-memory fake; the gateway is a wiremock server.
+    use super::*;
+    use hermes_store::{VaultError, VaultFuture};
+    use std::collections::HashMap;
+    use wiremock::matchers::{body_partial_json, header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[derive(Default)]
+    struct VaultInner {
+        items: HashMap<String, String>,
+        unavailable: bool,
+        loads: usize,
+    }
+
+    #[derive(Clone, Default)]
+    struct FakeVault(Arc<Mutex<VaultInner>>);
+
+    impl FakeVault {
+        fn with_password(profile_id: &str, password: &str) -> Self {
+            let vault = Self::default();
+            vault
+                .0
+                .lock()
+                .unwrap()
+                .items
+                .insert(profile_id.to_owned(), password.to_owned());
+            vault
+        }
+
+        fn unavailable() -> Self {
+            let vault = Self::default();
+            vault.0.lock().unwrap().unavailable = true;
+            vault
+        }
+
+        fn stored(&self, profile_id: &str) -> Option<String> {
+            self.0.lock().unwrap().items.get(profile_id).cloned()
+        }
+
+        fn loads(&self) -> usize {
+            self.0.lock().unwrap().loads
+        }
+    }
+
+    impl PasswordVault for FakeVault {
+        fn save(&self, profile_id: String, password: String) -> VaultFuture<()> {
+            let inner = Arc::clone(&self.0);
+            Box::pin(async move {
+                let mut inner = inner.lock().unwrap();
+                if inner.unavailable {
+                    return Err(VaultError::Unavailable("fake keyring".to_owned()));
+                }
+                inner.items.insert(profile_id, password);
+                Ok(())
+            })
+        }
+
+        fn load(&self, profile_id: String) -> VaultFuture<Option<String>> {
+            let inner = Arc::clone(&self.0);
+            Box::pin(async move {
+                let mut inner = inner.lock().unwrap();
+                inner.loads += 1;
+                if inner.unavailable {
+                    return Err(VaultError::Unavailable("fake keyring".to_owned()));
+                }
+                Ok(inner.items.get(&profile_id).cloned())
+            })
+        }
+
+        fn delete(&self, profile_id: String) -> VaultFuture<()> {
+            let inner = Arc::clone(&self.0);
+            Box::pin(async move {
+                inner.lock().unwrap().items.remove(&profile_id);
+                Ok(())
+            })
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Runtime::new().expect("test runtime")
+    }
+
+    fn temp_profiles(tag: &str) -> std::path::PathBuf {
+        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!(
+            "hermes-credential-test-{tag}-{seq}-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("profiles dir");
+        dir
+    }
+
+    /// Engine state without a tokio runtime of its own: the flows only need
+    /// the state, and a runtime cannot be dropped inside the test runtime.
+    fn engine_with(tag: &str, vault: FakeVault) -> (Arc<Mutex<EngineState>>, std::path::PathBuf) {
+        let dir = temp_profiles(tag);
+        let state = Arc::new(Mutex::new(EngineState {
+            store: None,
+            store_error: None,
+            probe: None,
+            profiles_dir: Some(dir.clone()),
+            vault: Arc::new(vault),
+        }));
+        (state, dir)
+    }
+
+    fn base_of(server: &MockServer) -> String {
+        format!("http://127.0.0.1:{}/", server.address().port())
+    }
+
+    fn set_gated_probe(state: &Arc<Mutex<EngineState>>, base_url: String) {
+        state.lock().unwrap().probe = Some(ProbeState {
+            base_url,
+            gating: true,
+            providers: vec![ProviderView {
+                name: "basic".to_owned(),
+                display: "Basic".to_owned(),
+                supports_password: true,
+            }],
+            suggested_token: None,
+        });
+    }
+
+    fn seed_ticket_profile(
+        dir: &std::path::Path,
+        id: &str,
+        port: u16,
+        username: Option<&str>,
+        reprompt: bool,
+        cookie: Option<&str>,
+    ) {
+        let store = ProfileStore::open(dir).expect("open profiles");
+        store
+            .upsert(
+                ConnectionProfile {
+                    id: id.to_owned(),
+                    name: "seeded".to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    base_url: format!("http://127.0.0.1:{port}/"),
+                    auth_mode: ProfileAuthMode::Ticket,
+                    username: username.map(ToOwned::to_owned),
+                    reprompt_on_expiry: reprompt,
+                },
+                Some(ProfileSecrets {
+                    token: None,
+                    session_cookie: cookie.map(ToOwned::to_owned),
+                }),
+            )
+            .expect("seed profile");
+        store.set_selected(Some(id)).expect("select seeded profile");
+    }
+
+    /// Session check: the new cookie is accepted, the old one is expired.
+    async fn mount_sessions(server: &MockServer) {
+        Mock::given(method("GET"))
+            .and(path("/api/sessions"))
+            .and(header("cookie", "hermes_session_at=sess-new"))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/sessions"))
+            .and(header("cookie", "hermes_session_at=sess-old"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("{\"detail\":\"stale\"}"))
+            .mount(server)
+            .await;
+    }
+
+    /// Password login: `password` gets a fresh cookie, anything else 401.
+    /// `expected` is how many times the login may be hit (0 = must not run).
+    async fn mount_login(server: &MockServer, password: &str, expected: u64) {
+        Mock::given(method("POST"))
+            .and(path("/auth/password-login"))
+            .and(body_partial_json(
+                serde_json::json!({"username": "admin", "password": password}),
+            ))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .append_header("Set-Cookie", "hermes_session_at=sess-new; Path=/; HttpOnly"),
+            )
+            .expect(expected)
+            .mount(server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/auth/password-login"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("{\"detail\":\"bad\"}"))
+            .mount(server)
+            .await;
+    }
+
+    async fn connect_admin(
+        state: &Arc<Mutex<EngineState>>,
+        password: &str,
+    ) -> Result<(ProfileStore, ConnectionProfile, Option<String>), UiError> {
+        connect_flow(
+            state,
+            String::new(),
+            String::new(),
+            "admin".to_owned(),
+            password.to_owned(),
+            String::new(),
+        )
+        .await
+    }
+
+    #[test]
+    fn newline_password_is_never_stored_and_marks_reprompt() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "pa\nss", 1).await;
+            let vault = FakeVault::default();
+            let (state, _dir) = engine_with("newline-pw", vault.clone());
+            set_gated_probe(&state, base_of(&server));
+
+            let (store, profile, notice) = connect_admin(&state, "pa\nss")
+                .await
+                .expect("connect succeeds; only the stored copy is refused");
+            assert_eq!(
+                vault.stored(&profile.id),
+                None,
+                "password must not be stored"
+            );
+            assert!(profile.reprompt_on_expiry);
+            assert_eq!(profile.username.as_deref(), Some("admin"));
+            assert_eq!(notice.as_deref(), Some(NEWLINE_PASSWORD_NOTICE));
+            // The session itself still works and is saved for this run.
+            assert!(store.secrets_for(&profile.id).session_cookie.is_some());
+        });
+    }
+
+    #[test]
+    fn carriage_return_password_is_refused_too() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "pa\rss", 1).await;
+            let vault = FakeVault::default();
+            let (state, _dir) = engine_with("cr-pw", vault.clone());
+            set_gated_probe(&state, base_of(&server));
+            let (_, profile, _) = connect_admin(&state, "pa\rss").await.expect("connect");
+            assert_eq!(vault.stored(&profile.id), None);
+            assert!(profile.reprompt_on_expiry);
+        });
+    }
+
+    #[test]
+    fn ordinary_password_is_stored_and_no_reprompt() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "correct-pw", 1).await;
+            let vault = FakeVault::default();
+            let (state, _dir) = engine_with("store-pw", vault.clone());
+            set_gated_probe(&state, base_of(&server));
+            let (_, profile, notice) = connect_admin(&state, "correct-pw").await.expect("connect");
+            assert_eq!(vault.stored(&profile.id).as_deref(), Some("correct-pw"));
+            assert!(!profile.reprompt_on_expiry);
+            assert_eq!(notice, None);
+        });
+    }
+
+    #[test]
+    fn missing_keyring_on_connect_marks_reprompt_with_notice() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "correct-pw", 1).await;
+            let (state, _dir) = engine_with("no-keyring-connect", FakeVault::unavailable());
+            set_gated_probe(&state, base_of(&server));
+            let (_, profile, notice) = connect_admin(&state, "correct-pw").await.expect("connect");
+            assert!(profile.reprompt_on_expiry);
+            assert_eq!(notice.as_deref(), Some(KEYRING_UNAVAILABLE_NOTICE));
+        });
+    }
+
+    #[test]
+    fn expired_cookie_renews_silently_from_the_keyring() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "correct-pw", 1).await;
+            let vault = FakeVault::with_password("p-silent", "correct-pw");
+            let (state, dir) = engine_with("silent-ok", vault.clone());
+            seed_ticket_profile(
+                &dir,
+                "p-silent",
+                server.address().port(),
+                Some("admin"),
+                false,
+                Some("sess-old"),
+            );
+
+            let (store, profile, _) = connect_saved_flow(&state, "p-silent".to_owned())
+                .await
+                .expect("silent re-login succeeds without a prompt");
+            assert_eq!(profile.id, "p-silent");
+            assert_eq!(
+                store.secrets_for("p-silent").session_cookie.as_deref(),
+                Some("sess-new"),
+                "the renewed cookie is persisted"
+            );
+            assert!(!profile.reprompt_on_expiry);
+        });
+    }
+
+    #[test]
+    fn locked_or_missing_keyring_falls_back_to_prompt() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            // Must not be reached: no password is available to send.
+            mount_login(&server, "correct-pw", 0).await;
+            let (state, dir) = engine_with("silent-no-keyring", FakeVault::unavailable());
+            seed_ticket_profile(
+                &dir,
+                "p-nokr",
+                server.address().port(),
+                Some("admin"),
+                false,
+                Some("sess-old"),
+            );
+
+            let error = connect_saved_flow(&state, "p-nokr".to_owned())
+                .await
+                .expect_err("no keyring means prompt");
+            assert!(error.needs_password);
+            assert!(
+                !error.auth_stale,
+                "ticket profiles never offer token refresh"
+            );
+            assert_eq!(error.message, PROMPT_NO_STORED_MESSAGE);
+        });
+    }
+
+    #[test]
+    fn nothing_stored_falls_back_to_prompt() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "correct-pw", 0).await;
+            let (state, dir) = engine_with("silent-empty", FakeVault::default());
+            seed_ticket_profile(
+                &dir,
+                "p-empty",
+                server.address().port(),
+                Some("admin"),
+                false,
+                Some("sess-old"),
+            );
+            let error = connect_saved_flow(&state, "p-empty".to_owned())
+                .await
+                .expect_err("empty keyring means prompt");
+            assert!(error.needs_password);
+        });
+    }
+
+    #[test]
+    fn rejected_stored_password_falls_back_to_prompt() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            // The stored "old-pw" hits the catch-all 401; the 200 mock must not run.
+            mount_login(&server, "correct-pw", 0).await;
+            let vault = FakeVault::with_password("p-stale", "old-pw");
+            let (state, dir) = engine_with("silent-rejected", vault);
+            seed_ticket_profile(
+                &dir,
+                "p-stale",
+                server.address().port(),
+                Some("admin"),
+                false,
+                Some("sess-old"),
+            );
+            let error = connect_saved_flow(&state, "p-stale".to_owned())
+                .await
+                .expect_err("wrong stored password means prompt");
+            assert!(error.needs_password);
+            assert_eq!(error.message, PROMPT_REJECTED_MESSAGE);
+        });
+    }
+
+    #[test]
+    fn reprompt_flag_skips_the_keyring_entirely() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "correct-pw", 0).await;
+            let vault = FakeVault::with_password("p-flag", "correct-pw");
+            let (state, dir) = engine_with("silent-flag", vault.clone());
+            seed_ticket_profile(
+                &dir,
+                "p-flag",
+                server.address().port(),
+                Some("admin"),
+                true,
+                Some("sess-old"),
+            );
+            let error = connect_saved_flow(&state, "p-flag".to_owned())
+                .await
+                .expect_err("reprompt flag means prompt");
+            assert!(error.needs_password);
+            assert_eq!(
+                vault.loads(),
+                0,
+                "keyring is not consulted when re-prompt is set"
+            );
+        });
+    }
+
+    #[test]
+    fn live_cookie_skips_relogin() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_sessions(&server).await;
+            mount_login(&server, "correct-pw", 0).await;
+            let vault = FakeVault::with_password("p-live", "correct-pw");
+            let (state, dir) = engine_with("silent-live", vault.clone());
+            seed_ticket_profile(
+                &dir,
+                "p-live",
+                server.address().port(),
+                Some("admin"),
+                false,
+                Some("sess-new"),
+            );
+            let (_, profile, _) = connect_saved_flow(&state, "p-live".to_owned())
+                .await
+                .expect("a live cookie connects without login");
+            assert_eq!(profile.id, "p-live");
+            assert_eq!(vault.loads(), 0);
+        });
+    }
+
+    #[test]
+    fn newline_token_is_never_persisted() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/sessions"))
+                .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+                .mount(&server)
+                .await;
+            let (state, dir) = engine_with("newline-token", FakeVault::default());
+            state.lock().unwrap().probe = Some(ProbeState {
+                base_url: base_of(&server),
+                gating: false,
+                providers: Vec::new(),
+                suggested_token: None,
+            });
+            let result = connect_flow(
+                &state,
+                String::new(),
+                "tok\nen".to_owned(),
+                String::new(),
+                String::new(),
+                String::new(),
+            )
+            .await;
+            // Either the header build refuses the token (connect fails) or the
+            // connect succeeds without persisting it. Never a stored token.
+            if let Ok((store, profile, _)) = result {
+                assert_eq!(store.secrets_for(&profile.id).token, None);
+            }
+            let raw = std::fs::read_to_string(dir.join("profiles.toml")).unwrap_or_default();
+            assert!(!raw.contains("tok\nen"));
+        });
     }
 }
