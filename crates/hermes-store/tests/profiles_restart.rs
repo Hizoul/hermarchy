@@ -36,6 +36,8 @@ fn save_profile(
         port,
         base_url: endpoint.to_string(),
         auth_mode,
+        username: None,
+        reprompt_on_expiry: false,
     };
     store.upsert(profile, Some(secrets)).expect("upsert");
     store.set_selected(Some(id)).expect("select");

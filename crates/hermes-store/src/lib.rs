@@ -24,6 +24,7 @@ mod schema;
 mod sessions;
 mod ssh_tunnel;
 mod store;
+mod vault;
 
 pub use device_prefs::{
     DEFAULT_AGENT_NAME, DEFAULT_PROFILE_ID, DEVICE_PREFS_FILE, DevicePrefs, MAX_AGENT_NAME_LENGTH,
@@ -44,6 +45,10 @@ pub use schema::LATEST_VERSION;
 pub use sessions::SessionRecord;
 pub use ssh_tunnel::{SshAuth, SshTunnelConfig};
 pub use store::{PageCursor, Store};
+pub use vault::{
+    KEYRING_APPLICATION, KEYRING_PROFILE_ATTR, NewlineRejected, PasswordVault, SecretServiceVault,
+    VaultError, VaultFuture, guard_secret,
+};
 
 #[cfg(test)]
 mod tests {

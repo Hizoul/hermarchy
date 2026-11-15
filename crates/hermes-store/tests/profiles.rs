@@ -19,6 +19,8 @@ fn profile(id: &str, name: &str, base_url: &str, auth: ProfileAuthMode) -> Conne
         port: 9119,
         base_url: base_url.to_owned(),
         auth_mode: auth,
+        username: None,
+        reprompt_on_expiry: false,
     }
 }
 

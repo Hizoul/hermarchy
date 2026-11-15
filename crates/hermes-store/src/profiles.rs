@@ -97,13 +97,23 @@ pub struct ConnectionProfile {
     pub base_url: String,
     /// Auth mode chosen at connect time (mobile `wsAuthParam` semantics).
     pub auth_mode: ProfileAuthMode,
+    /// Login username for gated (ticket-mode) profiles. Non-secret: it
+    /// prefills the sign-in form and names the re-login. The password lives
+    /// in the keyring ([`crate::vault`]), never in this file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    /// Set when no password is stored for this profile (the newline guard
+    /// rejected it, or the keyring was unavailable). Expiry then asks for the
+    /// password instead of re-logging in silently.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reprompt_on_expiry: bool,
 }
 
 /// Per-profile secrets (`secrets.toml`), mobile `EncryptedSharedPreferences`
 /// parity: the session token (token mode) and the session cookie (gated mode).
 ///
-/// Username/password are deliberately NOT persisted — mobile re-asks them on
-/// re-auth (only the derived token/cookie survive restarts).
+/// The gated password is NOT here: it lives in the OS keyring
+/// ([`crate::vault`]), keyed by profile id. The username is a profile field.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileSecrets {
     /// Bearer token for [`ProfileAuthMode::Token`] profiles.
@@ -601,6 +611,8 @@ mod session_rotation_tests {
             port: port.parse().unwrap(),
             base_url: base.to_owned(),
             auth_mode: mode,
+            username: None,
+            reprompt_on_expiry: false,
         }
     }
 

@@ -3345,6 +3345,8 @@ mod tests {
                     port,
                     base_url: uri.to_owned(),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: Some(token.to_owned()),

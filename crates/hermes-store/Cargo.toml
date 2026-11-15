@@ -11,6 +11,9 @@ toml = "0.9"
 pbkdf2 = "0.12"
 sha2 = "0.10"
 getrandom = "0.3"
+# Desktop Secret Service adapter for the gated-login password (card t_c7c241a5).
+# Pure-Rust crypto + tokio runtime: no libdbus / openssl build dependency.
+secret-service = { version = "5", default-features = false, features = ["rt-tokio", "crypto-rust"] }
 
 [dev-dependencies]
 hermes-proto = { path = "../hermes-proto" }

@@ -1548,6 +1548,8 @@ mod tests {
                     port,
                     base_url: server.uri(),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: Some("stored-fallback".to_owned()),

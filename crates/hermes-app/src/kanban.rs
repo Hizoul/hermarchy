@@ -4204,6 +4204,8 @@ mod tests {
                     port,
                     base_url: base_url.to_owned(),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: Some(token.to_owned()),

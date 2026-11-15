@@ -788,6 +788,8 @@ mod tests {
                     port,
                     base_url: server.uri(),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: Some("stored-fallback".to_owned()),
@@ -868,6 +870,8 @@ mod tests {
                     port,
                     base_url: server.uri(),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: Some("stale-fx".to_owned()),
@@ -1080,6 +1084,8 @@ mod tests {
                     port,
                     base_url: base_url.clone(),
                     auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
                 },
                 Some(ProfileSecrets {
                     token: None, // the SPA mint owns the credential
