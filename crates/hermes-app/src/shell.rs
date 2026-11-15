@@ -725,6 +725,7 @@ impl ShellRust {
             | ActionId::ChatTranscriptLast
             | ActionId::ChatTranscriptToggle
             | ActionId::ChatTranscriptLeave
+            | ActionId::ChatTranscriptCopy
             | ActionId::ChatToggleBlocks => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
@@ -1345,6 +1346,7 @@ mod tests {
                 "chat.transcript_last",
                 "chat.transcript_toggle",
                 "chat.transcript_leave",
+                "chat.transcript_copy",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -1400,6 +1402,7 @@ mod tests {
                 "chat.transcript_last",
                 "chat.transcript_toggle",
                 "chat.transcript_leave",
+                "chat.transcript_copy",
                 "chat.escape",
             ]
         );
@@ -1444,6 +1447,7 @@ mod tests {
                 "chat.transcript_last",
                 "chat.transcript_toggle",
                 "chat.transcript_leave",
+                "chat.transcript_copy",
                 "chat.send",
                 "chat.escape",
                 "chat.interrupt",
@@ -1496,11 +1500,11 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 47 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one, t_01bee4c7 seven)
+        let mut shell = shell_open(); // 48 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one, t_01bee4c7 seven, Q22 copy one)
         for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 46);
+        assert_eq!(shell.palette_index, 47);
         for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }

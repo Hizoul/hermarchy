@@ -98,6 +98,9 @@ pub enum ActionId {
     ChatTranscriptLast,
     ChatTranscriptToggle,
     ChatTranscriptLeave,
+    /// QoL Q22: copy the focused message's plain text (transcript focus only).
+    /// The code-block copy buttons sit on the message rows and need no key.
+    ChatTranscriptCopy,
     /// Ctrl+O: expand all thinking and tool blocks, or collapse all of them when
     /// none is collapsed. Live on the chat screen, from either focus.
     ChatToggleBlocks,
@@ -542,6 +545,9 @@ const KEYS_TRANSCRIPT_TOGGLE: [KeyCombo; 3] = [
     KeyCombo::key(qt::key_ascii(b' '), 0),
 ];
 const KEYS_TRANSCRIPT_LEAVE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
+// QoL Q22: plain Y copies the focused message. Ctrl+C is not bound here: a
+// text selection copies through Qt's own handling (see the Ctrl+C test).
+const KEYS_TRANSCRIPT_COPY: [KeyCombo; 1] = [KeyCombo::text(qt::key_ascii(b'Y'), "y")];
 const KEYS_CTRL_O: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'O'), CTRL)];
 const KEYS_KANBAN_SUBMIT: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_RETURN, CTRL)];
 const SCOPE_MAIN: [Scope; 1] = [Scope::Main];
@@ -558,7 +564,7 @@ const SCOPE_KANBAN_LOG: [Scope; 1] = [Scope::KanbanLog];
 const SCOPE_KANBAN_BOARD_FILTER: [Scope; 1] = [Scope::KanbanBoardFilter];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 109] = [
+pub static REGISTRY: [ShortcutAction; 110] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -1226,6 +1232,14 @@ pub static REGISTRY: [ShortcutAction; 109] = [
         scopes: &SCOPE_CHAT_TRANSCRIPT,
     },
     ShortcutAction {
+        id: "chat.transcript_copy",
+        action_id: ActionId::ChatTranscriptCopy,
+        label: "Transcript: copy the focused message",
+        sequence: "Y",
+        keys: &KEYS_TRANSCRIPT_COPY,
+        scopes: &SCOPE_CHAT_TRANSCRIPT,
+    },
+    ShortcutAction {
         id: "chat.send",
         action_id: ActionId::ChatSend,
         label: "Send message (steers a running turn)",
@@ -1493,6 +1507,7 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::ChatTranscriptLast => "chat.transcript_last",
         ActionId::ChatTranscriptToggle => "chat.transcript_toggle",
         ActionId::ChatTranscriptLeave => "chat.transcript_leave",
+        ActionId::ChatTranscriptCopy => "chat.transcript_copy",
         ActionId::ChatToggleBlocks => "chat.toggle_blocks",
         ActionId::ChatSend => "chat.send",
         ActionId::ChatRecallPrev => "chat.recall_prev",
@@ -2187,6 +2202,27 @@ mod tests {
         assert_eq!(id(prompt, &space), Some("chat.transcript_toggle"));
     }
 
+    /// QoL Q22: Y copies the focused message while the transcript has focus
+    /// only. Ctrl+C is never bound, so a text selection keeps Qt's own copy.
+    #[test]
+    fn transcript_copy_key_and_ctrl_c_passthrough() {
+        let id = |c: MatchCtx, e: &KeyEvent| dispatch(&c, e).map(|a| a.id);
+        let y = ev(qt::key_ascii(b'Y'), 0, "y");
+        assert_eq!(id(focus_ctx("chat"), &y), Some("chat.transcript_copy"));
+        assert_eq!(id(ctx("chat"), &y), None);
+        assert_eq!(id(focus_ctx("sessions"), &y), None);
+        let ctrl_c = ev(qt::key_ascii(b'C'), qt::MOD_CTRL, "\x03");
+        assert_eq!(id(focus_ctx("chat"), &ctrl_c), None);
+        assert_eq!(id(ctx("chat"), &ctrl_c), None);
+        assert!(
+            registry().iter().all(|a| a
+                .keys
+                .iter()
+                .all(|k| !(k.key == qt::key_ascii(b'C') && k.mods == qt::MOD_CTRL))),
+            "no action binds Ctrl+C"
+        );
+    }
+
     /// t_01bee4c7: Ctrl+O toggles every block from either focus on the chat
     /// screen, and never over a popup or on another screen.
     #[test]
@@ -2211,6 +2247,7 @@ mod tests {
             "chat.transcript_last",
             "chat.transcript_toggle",
             "chat.transcript_leave",
+            "chat.transcript_copy",
             "chat.toggle_blocks",
         ] {
             assert!(
@@ -2556,7 +2593,7 @@ mod tests {
         let settings = listed_actions("settings", false);
         let analytics = listed_actions("analytics", false);
         // Q8 adds one palette-only Main action (desktop toggle) to every screen.
-        assert_eq!(chat.len(), 47); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue + t_01bee4c7 transcript focus 6 + Ctrl+O
+        assert_eq!(chat.len(), 48); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue + t_01bee4c7 transcript focus 6 + Ctrl+O + Q22 transcript copy
         assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
@@ -2677,6 +2714,7 @@ mod tests {
                 "chat.transcript_last",
                 "chat.transcript_toggle",
                 "chat.transcript_leave",
+                "chat.transcript_copy",
                 "chat.send",
                 "chat.recall_prev",
                 "chat.recall_next",
@@ -2720,6 +2758,7 @@ mod tests {
                 "chat.transcript_last",
                 "chat.transcript_toggle",
                 "chat.transcript_leave",
+                "chat.transcript_copy",
                 "chat.escape",
             ]
         );

@@ -216,11 +216,28 @@ Item {
         visible: false
     }
 
+    // The text of the last copy (what the clipboard now holds): the smoke reads it.
+    property string lastCopied: ""
+
     function copyText(text) {
         clipboardCarrier.text = text
         clipboardCarrier.selectAll()
         clipboardCarrier.copy()
+        lastCopied = text
         toast.show(qsTr("Copied"))
+    }
+
+    // QoL Q22: copy the focused message's plain text (the store's raw text,
+    // never the rendered HTML). Declines without a focused message with text.
+    function copyFocused() {
+        var i = focusIndex()
+        if (i < 0)
+            return false
+        var text = chat.rowRaws[i]
+        if (!text || text.length === 0)
+            return false
+        copyText(text)
+        return true
     }
 
     // The raw text of the newest agent message, or "" when there is none.
@@ -283,6 +300,7 @@ Item {
         case "chat.transcript_first": return focusRow(0)
         case "chat.transcript_last": return focusRow(chat.rowIds.length - 1)
         case "chat.transcript_toggle": return toggleFocusedBlock()
+        case "chat.transcript_copy": return copyFocused()
         case "chat.transcript_leave":
             // Esc with a turn running interrupts it (as in the composer).
             if (chat.turning && !root.readOnly)

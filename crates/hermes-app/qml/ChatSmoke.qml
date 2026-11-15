@@ -603,6 +603,20 @@ ApplicationWindow {
                   "Q5: copy-last-message puts the raw text in the clipboard",
                   pasteProbe.text.length + " chars pasted")
 
+            // QoL Q22: the focused message copies through the registry command
+            // (the Y key). The focus id is set directly: focusRow would also
+            // take keyboard focus and scroll, which the checks below do not expect.
+            const priorFocus = transcript.focusedId
+            transcript.focusedId = chat.rowIds[finalIdx]
+            const copied = transcript.command("chat.transcript_copy")
+            transcript.focusedId = priorFocus
+            check(copied, "Q22: the transcript copy command takes a focused message")
+            pasteProbe.text = ""
+            pasteProbe.paste()
+            check(pasteProbe.text === chat.rowRaws[finalIdx] && pasteProbe.text.length > 0,
+                  "Q22: the focused message copies its plain text, not HTML",
+                  pasteProbe.text.length + " chars pasted")
+
             // Scrolling: an upward scroll unsticks and shows the jump button.
             transcript.settle()
             check(transcript.flick.contentHeight > transcript.flick.height,

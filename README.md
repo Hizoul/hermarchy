@@ -163,6 +163,7 @@ Desktop notifications have no key; toggle them from the palette.
 | `chat.transcript_last` | Transcript: focus last message (transcript focused) | `End` |
 | `chat.transcript_toggle` | Transcript: expand or collapse the focused block | `Enter / Space` |
 | `chat.transcript_leave` | Transcript: back to the composer (interrupts a running turn) | `Esc` |
+| `chat.transcript_copy` | Transcript: copy the focused message (transcript focused) | `Y` |
 | `chat.toggle_processes` | Toggle processes drawer | `Ctrl+Shift+P` |
 | `chat.switch_prev` | Previous session in the list | `Alt+Up` |
 | `chat.switch_next` | Next session in the list | `Alt+Down` |
