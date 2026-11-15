@@ -103,6 +103,23 @@ Item {
         return blockOverrides.hasOwnProperty(id) ? blockOverrides[id] : blocksOpen
     }
 
+    // Tool blocks: the raw JSON payload is hidden by default and shown only
+    // while the block is expanded, through the header's "raw" toggle. Per
+    // row id; `--tool-raw` starts every block with the raw JSON shown (the
+    // capture flag for the offscreen screenshot).
+    property bool rawAll: Qt.application.arguments.indexOf("--tool-raw") >= 0
+    property var rawOverrides: ({})
+
+    function rawOn(id) {
+        return rawOverrides.hasOwnProperty(id) ? rawOverrides[id] : rawAll
+    }
+
+    function setRawOn(id, on) {
+        var next = Object.assign({}, rawOverrides)
+        next[id] = on
+        rawOverrides = next
+    }
+
     function setBlockOpen(id, open) {
         var next = Object.assign({}, blockOverrides)
         next[id] = open

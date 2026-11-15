@@ -54,6 +54,10 @@ Item {
     function copyButton() {
         return body.item && body.item.copyButton ? body.item.copyButton : null
     }
+    // Tool rows: the header's "raw" toggle (null for other roles).
+    function rawToggle() {
+        return body.item && body.item.rawToggle ? body.item.rawToggle : null
+    }
 
     // Links: Qt's rich text paints anchors in its built-in blue, unreadable on
     // dark themes, and TextEdit has no linkColor. The theme's link token goes
@@ -370,10 +374,13 @@ Item {
         Item {
             id: toolRoot
             property alias edit: detailEdit
+            property alias rawToggle: rawBtn
             // The open state lives in the transcript (card t_01bee4c7): every
             // block starts at its default, and Ctrl+O, Enter/Space or a click
             // set it per row.
             property bool open: row.transcript.blockOpen(row.rowId)
+            // The raw JSON payload: hidden by default, toggled from the header.
+            property bool rawOn: row.transcript.rawOn(row.rowId)
             width: row.width
             height: toolBlock.height + 2 * Theme.spaceXs
 
@@ -426,7 +433,8 @@ Item {
                         id: toolText
                         anchors.left: glyph.right
                         anchors.leftMargin: Theme.spaceSm
-                        anchors.right: toggleGlyph.left
+                        width: toolHead.width - x - toggleGlyph.width - 2 * Theme.spaceXs
+                            - (rawBtn.visible ? rawBtn.width + Theme.spaceSm : 0)
                         anchors.verticalCenter: parent.verticalCenter
                         text: row.plainText
                         elide: Text.ElideRight
@@ -453,6 +461,25 @@ Item {
                                 row.transcript.openMenu(detailEdit, row.raw, mouse.x, mouse.y)
                             else
                                 toolRoot.toggle()
+                        }
+                    }
+                    // Header "raw" toggle: top right, only while the block is
+                    // expanded. Shows or hides the raw JSON payload below.
+                    Text {
+                        id: rawBtn
+                        visible: toolRoot.open
+                        anchors.right: toggleGlyph.left
+                        anchors.rightMargin: Theme.spaceSm
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: "{ } raw"
+                        color: toolRoot.rawOn ? Theme.colorText : Theme.colorTextDim
+                        font.family: Theme.fontMonoFamily
+                        font.pixelSize: Theme.fontSmall
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -Theme.spaceXs
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: row.transcript.setRawOn(row.rowId, !toolRoot.rawOn)
                         }
                     }
                 }
@@ -615,7 +642,7 @@ Item {
                 }
                 TextEdit {
                     id: detailEdit
-                    visible: toolRoot.open
+                    visible: toolRoot.open && toolRoot.rawOn
                     x: Theme.spaceMd
                     y: toolImage.y + toolImage.height
                     width: parent.width - 2 * Theme.spaceMd

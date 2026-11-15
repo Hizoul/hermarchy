@@ -898,8 +898,9 @@ ApplicationWindow {
             // tool blocks and a thinking block are still in the transcript).
             if (chat.turning)
                 return
-            root.checkTranscriptKeys()
+            // Advance first so a nested event pump cannot re-enter this step.
             root.step = 150
+            root.checkTranscriptKeys()
             return
         }
         case 150: {
@@ -1058,6 +1059,39 @@ ApplicationWindow {
             && top < transcript.flick.contentY + transcript.flick.height
     }
 
+    // Tool block raw JSON (QoL Q20): the payload is hidden by default, the
+    // header "raw" toggle exists only while the block is expanded, sits at
+    // the top right of the header, and flips the payload on a click.
+    function checkRawToggle(blockRow, blockId) {
+        const r = transcript.rowAt(blockRow)
+        const toggle = r.rawToggle()
+        const raw = r.bodyEdit()
+        check(!transcript.blockOpen(blockId) && toggle !== null && !toggle.visible,
+              "Q20: a collapsed block hides the raw toggle")
+        transcript.focusRow(blockRow)
+        check(shell.handleKey(Qt.Key_Return, 0, "\r") && transcript.blockOpen(blockId),
+              "Q20: Enter expands the block")
+        transcript.settle()
+        check(toggle.visible && !raw.visible,
+              "Q20: expanded block shows the raw toggle, raw JSON hidden by default",
+              "toggle=" + toggle.visible + " raw=" + raw.visible)
+        const topRight = toggle.mapToItem(r, 0, 0)
+        check(topRight.y < 24 && topRight.x + toggle.width > r.width * 0.6,
+              "Q20: raw toggle sits at the top right of the header",
+              "x=" + topRight.x + " y=" + topRight.y + " row=" + r.width)
+        // The window is never shown here, so QtTest.mouseClick cannot reach
+        // the item: emit the header toggle's clicked signal directly.
+        toggle.children[0].clicked(null)
+        check(transcript.rawOn(blockId) && raw.visible && transcript.blockOpen(blockId),
+              "Q20: the toggle click shows the raw JSON, block stays open")
+        toggle.children[0].clicked(null)
+        check(!transcript.rawOn(blockId) && !raw.visible,
+              "Q20: the toggle click hides the raw JSON again")
+        // Collapsing the block hides the toggle again.
+        check(shell.handleKey(Qt.Key_Return, 0, "\r") && !transcript.blockOpen(blockId) && !toggle.visible,
+              "Q20: collapsing the block hides the raw toggle")
+    }
+
     // Each key is a real key through the shell sink (the registry decides).
     function checkTranscriptKeys() {
         // The slash leg leaves "/new" in the stand-in composer text, which keeps
@@ -1117,6 +1151,7 @@ ApplicationWindow {
         check(shell.handleKey(Qt.Key_O, Qt.ControlModifier, "\u000f") && allBlocksOpen(false),
               "Ctrl+O collapses all once none is collapsed")
         check(chat.rowIds.length === rowsBefore, "block toggles never change the chat rows")
+        checkRawToggle(blockRow, blockId)
 
         // Esc leaves the transcript for the composer; the transcript keys go
         // quiet once the composer holds the keyboard.
