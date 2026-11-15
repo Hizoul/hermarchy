@@ -38,6 +38,7 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 | Q11 | slash commands | done | popup verified offscreen; live gateway shapes not verified |
 | Q12 | integration pass: full smoke + screenshots + docs | done (this pass) | smoke, clippy, pkgbuild, screenshots green; see Q12 notes |
 | Q18 | kanban: Alt+1..4 board tabs, "…" overflow at 5+ boards, Alt+F filter | done (code in 266c7df, verified by t_ae48f0f4); live key check open | 1280x800 capture with 6 boards (`HERMES_KANBAN_FIXTURE_BOARDS=6 --board-filter`) shows the "…" tab and the open filter; smoke EXIT=0 (650 unit tests). Smoke does not drive the QML tab row or filter with 6 boards |
+| Q19 | kanban: Inbox board across all boards | done (code in this card); live check open | Leftmost tab; open work (every status but done) across all boards, running first; settings list limits the boards (default all); card opens inline, read-only, Enter/Esc. Unit tests in `kanban_inbox.rs`; 1280x800 capture `--screenshot kanban --inbox` shows 6 cards from Desktop and Ops; smoke EXIT=0. Not driven by smoke: settings list clicks, inline open/close keys. No key binds the Inbox yet (tab click only) |
 
 ### Q12 notes (integration pass)
 

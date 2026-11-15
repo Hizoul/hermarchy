@@ -46,9 +46,44 @@ Item {
     // Qt, and a REQUIRED property would destroy the incubated item, so the
     // page takes taskId as a plain property and backRequested rides the
     // Connections below.
-    function openTaskDetail(taskId) {
-        drill.push(taskDetailComponent, {taskId: taskId})
+    function openTaskDetail(taskId, board) {
+        drill.push(taskDetailComponent, {taskId: taskId, board: board || ""})
         root.boardRefocus()
+    }
+
+    // ── t_5bc81ab7 Inbox: the leftmost board tab. While shown, the columns
+    // are replaced by the open-work list; a card opens its detail over the
+    // Inbox (Esc pops back to it), never switching the board. ──
+    property bool inboxShown: false
+    property bool inboxSettingsOpen: false
+    property int inboxCursor: 0
+
+    function showInbox() {
+        root.inboxShown = true
+        root.inboxCursor = Math.max(0, Math.min(root.inboxCursor, kanban.inboxIds.length - 1))
+        kanban.refreshInbox()
+    }
+
+    // Leaving the Inbox for a board (tab, filter, Alt+1..4, step).
+    function showBoard(slug) {
+        root.inboxShown = false
+        root.inboxSettingsOpen = false
+        kanban.selectBoard(slug)
+    }
+
+    function moveInbox(delta) {
+        var count = kanban.inboxIds.length
+        if (count === 0)
+            return
+        root.inboxCursor = Math.max(0, Math.min(count - 1, root.inboxCursor + delta))
+        inboxList.positionViewAtIndex(root.inboxCursor, ListView.Contain)
+    }
+
+    function openInboxCard(index) {
+        if (index < 0 || index >= kanban.inboxIds.length)
+            return
+        root.inboxCursor = index
+        root.openTaskDetail(kanban.inboxIds[index], kanban.inboxBoardSlugs[index])
     }
 
     // t_d9c20e3c: the read-only worker view. "W" opens the open detail's
@@ -137,6 +172,11 @@ Item {
     }
 
     function command(name) {
+        // t_5bc81ab7: the Inbox tab (the screenshot's --inbox and the tab key path).
+        if (name === "kanban.inbox_show") {
+            root.showInbox()
+            return
+        }
         // t_4379e8a5: the log keys first; while the log is maximized the other
         // kanban keys wait (Esc is the log's, listed before the detail's).
         if (name === "kanban.log_open") {
@@ -156,9 +196,23 @@ Item {
         }
         // t_83fc458a: board tabs and the filter live on the board only.
         if (name.indexOf("kanban.board_") === 0) {
-            if (drill.depth <= 1)
+            if (drill.depth <= 1) {
+                // Alt+1..4 and the filter's commit leave the Inbox for a board.
+                if (name.indexOf("kanban.board_tab_") === 0
+                        || name === "kanban.board_filter_commit")
+                    root.inboxShown = false
                 root.boardCommand(name)
+            }
             return
+        }
+        // t_5bc81ab7: on the Inbox page (no detail open) the cursor keys and
+        // Enter act on the Inbox list; other keys fall through.
+        if (root.inboxShown && drill.depth <= 1) {
+            if (name === "kanban.move_up") { root.moveInbox(-1); return }
+            if (name === "kanban.move_down") { root.moveInbox(1); return }
+            if (name === "kanban.first") { root.inboxCursor = 0; root.moveInbox(0); return }
+            if (name === "kanban.last") { root.moveInbox(kanban.inboxIds.length); return }
+            if (name === "kanban.open") { root.openInboxCard(root.inboxCursor); return }
         }
         // drill.depth counts the board itself: 1 = board, 2 = detail open.
         if (drill.depth > 1) {
@@ -257,7 +311,7 @@ Item {
                 current = i
         }
         var next = (current + delta + ids.length) % ids.length
-        kanban.selectBoard(ids[next])
+        root.showBoard(ids[next])
     }
 
     // c: collapse or expand the column the cursor is on.
@@ -477,7 +531,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: kanban.loading && kanban.colNames.length === 0
-                     && kanban.error.length === 0
+                     && kanban.error.length === 0 && !root.inboxShown
             subtitle: qsTr("Loading kanban board…")
         }
 
@@ -485,7 +539,7 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: !kanban.loading && kanban.selectedBoardId.length === 0
-                     && kanban.error.length === 0
+                     && kanban.error.length === 0 && !root.inboxShown
             title: qsTr("No boards found.")
             subtitle: qsTr("Hermes kanban boards will appear here.")
         }
@@ -501,6 +555,22 @@ Item {
             Layout.rightMargin: Theme.spaceSm
             spacing: Theme.spaceXs
 
+            TabAction {
+                id: inboxTab
+                activeFocusOnTab: false
+
+                contentItem: Text {
+                    text: qsTr("Inbox")
+                    color: root.inboxShown ? Theme.colorText : Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                    font.bold: root.inboxShown
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+
+                onClicked: root.showInbox()
+            }
+
             Repeater {
                 model: kanban.boardTabLabels.length
 
@@ -509,7 +579,8 @@ Item {
                     required property int index
 
                     // The parallel array's selected flag ("true"/"false").
-                    readonly property bool active: kanban.boardTabSelected[boardTab.index]
+                    readonly property bool active: !root.inboxShown
+                                                   && kanban.boardTabSelected[boardTab.index]
                                                    === "true"
 
                     contentItem: Text {
@@ -521,7 +592,7 @@ Item {
                         verticalAlignment: Text.AlignVCenter
                     }
 
-                    onClicked: kanban.selectBoard(kanban.boardTabIds[boardTab.index])
+                    onClicked: root.showBoard(kanban.boardTabIds[boardTab.index])
                 }
             }
 
@@ -600,7 +671,7 @@ Item {
                         }
 
                         onClicked: {
-                            kanban.selectBoard(kanban.boardFilterIds[filterRow.index])
+                            root.showBoard(kanban.boardFilterIds[filterRow.index])
                             root.closeFilter()
                         }
                     }
@@ -618,10 +689,178 @@ Item {
 
         Label {
             visible: kanban.selectedBoardId.length > 0
-                     && kanban.colNames.length === 0
+                     && kanban.colNames.length === 0 && !root.inboxShown
             Layout.fillWidth: true
             horizontalAlignment: Text.AlignHCenter
             text: qsTr("No columns found for this board.")
+            color: Theme.colorTextDim
+        }
+
+        // ── t_5bc81ab7 Inbox header: the open-work count and the settings
+        // toggle (the board list that limits the Inbox) ──
+        RowLayout {
+            visible: root.inboxShown
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            spacing: Theme.spaceSm
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("%1 open across %2 boards").arg(kanban.inboxIds.length).arg(kanban.inboxSettingsSlugs.length)
+                color: Theme.colorTextDim
+                font.pixelSize: Theme.fontSmall
+                elide: Text.ElideRight
+            }
+            HToolButton {
+                text: root.inboxSettingsOpen ? qsTr("Close boards") : qsTr("Boards…")
+                activeFocusOnTab: true
+                onClicked: root.inboxSettingsOpen = !root.inboxSettingsOpen
+            }
+        }
+
+        // The settings list: untick a board to hide its work from the Inbox.
+        // Nothing unticked-or-all ticked reads every board (the default).
+        Rectangle {
+            id: inboxSettingsPanel
+            visible: root.inboxShown && root.inboxSettingsOpen
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            implicitHeight: settingsColumn.implicitHeight + 2 * Theme.spaceXs
+            color: Theme.colorSurface
+            border.width: 1
+            border.color: Theme.colorBorder
+
+            ColumnLayout {
+                id: settingsColumn
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.margins: Theme.spaceXs
+                spacing: 0
+
+                Label {
+                    text: qsTr("Boards read by the Inbox")
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                Repeater {
+                    model: kanban.inboxSettingsSlugs.length
+
+                    delegate: Label {
+                        id: settingRow
+                        required property int index
+                        readonly property bool picked: kanban.inboxSettingsPicked[settingRow.index] === "true"
+
+                        Layout.fillWidth: true
+                        text: (settingRow.picked ? "[x] " : "[ ] ") + kanban.inboxSettingsLabels[settingRow.index]
+                        color: settingRow.picked ? Theme.colorText : Theme.colorTextDim
+                        font.pixelSize: Theme.fontSmall
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: kanban.setInboxBoard(kanban.inboxSettingsSlugs[settingRow.index], !settingRow.picked)
+                        }
+                    }
+                }
+            }
+        }
+
+        Label {
+            visible: root.inboxShown && kanban.inboxError.length > 0
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            wrapMode: Text.WordWrap
+            text: kanban.inboxError
+            color: Theme.colorTextDim
+            font.pixelSize: Theme.fontSmall
+        }
+
+        // The Inbox list: one row per open card, running work first.
+        ListView {
+            id: inboxList
+            visible: root.inboxShown
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            clip: true
+            spacing: Theme.spaceXs
+            model: kanban.inboxIds.length
+            interactive: false
+
+            KanbanWheelScroll { flick: inboxList }
+
+            delegate: Rectangle {
+                id: inboxRow
+                required property int index
+
+                width: inboxList.width
+                implicitHeight: rowLine.implicitHeight + 2 * Theme.spaceXs
+                color: Theme.colorSurface
+                border.width: 1
+                border.color: inboxRow.index === root.inboxCursor ? Theme.colorAccent : Theme.colorBorder
+
+                RowLayout {
+                    id: rowLine
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: Theme.spaceSm
+                    spacing: Theme.spaceSm
+
+                    Label {
+                        Layout.preferredWidth: rowLine.width / 5
+                        text: kanban.inboxBoardLabels[inboxRow.index]
+                        color: Theme.colorTextDim
+                        font.pixelSize: Theme.fontSmall
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        text: kanban.inboxShortIds[inboxRow.index]
+                        color: Theme.colorTextDim
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        text: kanban.inboxTitles[inboxRow.index]
+                        color: Theme.colorText
+                        font.pixelSize: Theme.fontSmall
+                        elide: Text.ElideRight
+                    }
+                    Label {
+                        text: kanban.inboxStatuses[inboxRow.index]
+                        color: Theme.colorText
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    Label {
+                        visible: text.length > 0
+                        text: kanban.inboxAssignees[inboxRow.index]
+                        color: Theme.colorTextDim
+                        font.pixelSize: Theme.fontSmall
+                        elide: Text.ElideRight
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        root.inboxCursor = inboxRow.index
+                        root.openInboxCard(inboxRow.index)
+                    }
+                }
+            }
+        }
+
+        Label {
+            visible: root.inboxShown && kanban.inboxIds.length === 0 && !kanban.loading
+                     && kanban.inboxError.length === 0
+            Layout.fillWidth: true
+            horizontalAlignment: Text.AlignHCenter
+            text: qsTr("Nothing open across the boards.")
             color: Theme.colorTextDim
         }
 
@@ -632,7 +871,7 @@ Item {
         Flickable {
             id: columnsFlickable
             visible: kanban.selectedBoardId.length > 0
-                     && kanban.colNames.length > 0
+                     && kanban.colNames.length > 0 && !root.inboxShown
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true

@@ -22,6 +22,9 @@ Item {
     // item on this Qt; a plain property writes fine before
     // Component.onCompleted).
     property string taskId: ""
+    // t_5bc81ab7: the board the Inbox read the task from ("" = the selected
+    // board). Set only by an Inbox open; the detail is then read-only.
+    property string board: ""
     signal backRequested()
 
     // The detail page is OPAQUE (the board stays in the stack beneath it).
@@ -35,7 +38,9 @@ Item {
     // The page opens its own task the moment it is pushed (the taskId lands
     // with the push properties) — the drill-in's ONE opener, so a stale
     // openTask from the card can never double-fire.
-    Component.onCompleted: kanban.openTask(root.taskId)
+    Component.onCompleted: root.board.length > 0
+                           ? kanban.openInboxTask(root.taskId, root.board)
+                           : kanban.openTask(root.taskId)
 
     // The confirm-scrim's pending action (local presentational state; the
     // engine re-gates the same matrix).
@@ -292,7 +297,9 @@ Item {
             visible: kanban.detailOpen && kanban.detailError.length > 0
                      && kanban.detailTitle.length === 0
             message: kanban.detailError
-            onRetry: kanban.openTask(kanban.detailTaskId)
+            onRetry: kanban.detailReadonly
+                     ? kanban.openInboxTask(kanban.detailTaskId, root.board)
+                     : kanban.openTask(kanban.detailTaskId)
         }
 
         HScrollView {
@@ -461,6 +468,19 @@ Item {
                     onClicked: root.openWorkerRequested()
                 }
 
+                // ── t_5bc81ab7: an Inbox-opened task is read-only here (its
+                // board is not the selected one); the controls below are off ──
+                Label {
+                    visible: kanban.detailReadonly
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.spaceSm
+                    Layout.rightMargin: Theme.spaceSm
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Opened from the Inbox: read-only. Open its board to act on it.")
+                    font.pixelSize: Theme.fontSmall
+                    color: Theme.colorTextDim
+                }
+
                 // ── actions (the gate table's button truth; Repeater
                 // renders exactly the allowed set) ──
                 RowLayout {
@@ -468,7 +488,7 @@ Item {
                     Layout.leftMargin: Theme.spaceSm
                     Layout.rightMargin: Theme.spaceSm
                     spacing: Theme.spaceXs
-                    enabled: !kanban.detailBusy
+                    enabled: !kanban.detailBusy && !kanban.detailReadonly
 
                     Repeater {
                         model: kanban.detailActionLabels.length
@@ -504,6 +524,7 @@ Item {
                     SubmitTextArea {
                         id: answerArea
                         Layout.fillWidth: true
+                        enabled: !kanban.detailReadonly
                         placeholderText: qsTr("Write the answer…")
                     }
                     HButton {
@@ -562,6 +583,7 @@ Item {
 
                         SubmitTextArea {
                             id: commentArea
+                            enabled: !kanban.detailReadonly
                             Layout.fillWidth: true
                             placeholderText: qsTr("Write a comment…")
                         }

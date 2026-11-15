@@ -168,6 +168,9 @@ Window {
     // same command Alt+F runs) before the capture.
     readonly property bool boardFilterWanted: Qt.application.arguments.indexOf("--board-filter") >= 0
     property bool boardFilterStaged: false
+    // t_5bc81ab7: `--inbox` (kanban only) shows the Inbox tab before the capture.
+    readonly property bool inboxWanted: Qt.application.arguments.indexOf("--inbox") >= 0
+    property bool inboxStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
@@ -606,6 +609,13 @@ Window {
             }
             // Kanban confirm (`--confirm Archive`): raise the prompt once the
             // drill-in is up, then capture it.
+            if (root.targetScreen === "kanban" && root.inboxWanted
+                    && !root.inboxStaged && pageLoader.item !== null) {
+                root.inboxStaged = true
+                pageLoader.item.command("kanban.inbox_show")
+                root.readySince = -1
+                return
+            }
             if (root.targetScreen === "kanban" && root.boardFilterWanted
                     && !root.boardFilterStaged && pageLoader.item !== null) {
                 root.boardFilterStaged = true
