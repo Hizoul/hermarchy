@@ -37,6 +37,7 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 | Q10b | clarify: multi-question + multi-select (owner: "one of my most used features") | done | live gateway verification open (checklist) |
 | Q11 | slash commands | done | popup verified offscreen; live gateway shapes not verified |
 | Q12 | integration pass: full smoke + screenshots + docs | done (this pass) | smoke, clippy, pkgbuild, screenshots green; see Q12 notes |
+| Q18 | kanban: Alt+1..4 board tabs, "…" overflow at 5+ boards, Alt+F filter | done (code in 266c7df, verified by t_ae48f0f4); live key check open | 1280x800 capture with 6 boards (`HERMES_KANBAN_FIXTURE_BOARDS=6 --board-filter`) shows the "…" tab and the open filter; smoke EXIT=0 (650 unit tests). Smoke does not drive the QML tab row or filter with 6 boards |
 
 ### Q12 notes (integration pass)
 
