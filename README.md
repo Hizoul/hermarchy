@@ -1,17 +1,40 @@
 # hermarchy-desktop
 
-A Rust + Qt (cxx-qt/QML) desktop control panel for
-[Hermes Agent](https://hermes-agent.nousresearch.com) — a desktop port of
-[Hermes Mobile](https://github.com/Hy4ri/hermes-mobile). Talks to the running
-Hermes dashboard (REST + WebSocket JSON-RPC) over a trusted LAN.
+A keyboard-first Qt desktop client for [Hermes Agent](https://hermes-agent.nousresearch.com),
+written in Rust (cxx-qt + QML). It talks to the running Hermes dashboard
+(REST + WebSocket JSON-RPC) over a trusted LAN and has an Omarchy-native look:
+flat square surfaces, 1 px borders, one monospace font, and colors from the
+live Omarchy theme.
 
-- **Plan:** [docs/PLAN.md](docs/PLAN.md) — phases, cards, acceptance criteria.
+It is a desktop port of [Hermes Mobile](https://github.com/Hy4ri/hermes-mobile).
+What came from the mobile app and what was changed by hand is listed in
+[docs/PORT-NOTES.md](docs/PORT-NOTES.md).
+
+## Why
+
+Hermes is driven from a terminal, a phone, or a web dashboard. A desktop
+client should stay out of the way: every screen is reachable from the keyboard,
+the `?` palette lists every shortcut, and the window looks like the rest of an
+Omarchy desktop instead of a separate application.
+
+> **TODO (owner):** add the criticism of Electron-based desktop clients that
+> motivates this project, with its source. The source has not been verified,
+> so no quote or author is written here yet.
+
+## Documentation
+
+- **Port notes:** [docs/PORT-NOTES.md](docs/PORT-NOTES.md) — the Hermes Mobile
+  origin and every manual change, with commit references.
+- **Release procedure:** [docs/RELEASE.md](docs/RELEASE.md), changes in
+  [CHANGELOG.md](CHANGELOG.md).
+- **Packaging:** [docs/packaging.md](docs/packaging.md).
+- **Plan:** [docs/PLAN.md](docs/PLAN.md) — original phases and acceptance criteria.
+- **QoL pass:** [docs/QOL-PLAN.md](docs/QOL-PLAN.md) — the owner decisions and card chain.
+- **Protocol facts:** [docs/protocol-notes.md](docs/protocol-notes.md) — gateway facts traced from the mobile source.
 - **Worker contract:** [AGENTS.md](AGENTS.md).
 - **Reference checkout:** `../mobile/` (Hermes-Mobile Android app, read-only).
-- **Work tracking:** Kanban board `rusty-desktop`
-  (`hermes kanban --board rusty-desktop list`).
 
-Status: planning — Phase 0 (foundations) not started.
+Status: version 0.1.0, not yet released (see CHANGELOG.md).
 
 ## Dev loop
 
@@ -58,6 +81,17 @@ creates it when missing).
   title-bar close button or Ctrl+Q); a bare `pkill -f sandbox-bundle` also
   matches your own shell command, so avoid it. Re-run release + bundle after
   every code change you want to test interactively.
+
+## Packaging
+
+All packaging also runs inside podman. See [docs/packaging.md](docs/packaging.md)
+and [docs/RELEASE.md](docs/RELEASE.md) for the full procedure.
+
+- `container/run.sh packaging-check` — validates the desktop entry, icon and
+  package layout.
+- `container/run.sh tarball` — relocatable release tarball.
+- `container/run.sh pkgbuild` — Arch package (`dist/hermarchy-desktop-*.pkg.tar.zst`),
+  built from source in the Arch image (`container/build-arch.sh` creates it).
 
 ## Omarchy look
 
