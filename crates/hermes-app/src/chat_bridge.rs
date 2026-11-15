@@ -62,6 +62,9 @@ pub mod qobject {
         // Tool rows: the command (or, while running, the live preview line);
         // "" for other rows. Computed in Rust so QML stays a dumb view.
         #[qproperty(QStringList, row_details, cxx_name = "rowDetails", READ, NOTIFY = chat_changed)]
+        // Non-shell tool rows: the finished result text (chat_rows::tool_result_text);
+        // "" while running or for other rows.
+        #[qproperty(QStringList, row_results, cxx_name = "rowResults", READ, NOTIFY = chat_changed)]
         // Shell tool rows: the command block as JSON (`{cmds,out,exit,more}`,
         // see chat_terminal::TerminalView::to_json); "" for other rows.
         #[qproperty(QStringList, row_terminals, cxx_name = "rowTerminals", READ, NOTIFY = chat_changed)]
@@ -469,6 +472,7 @@ pub struct ChatRust {
     row_details: QStringList,
     row_media: QStringList,
     row_terminals: QStringList,
+    row_results: QStringList,
     row_statuses: QStringList,
     active: bool,
     stored_id: QString,
@@ -553,6 +557,7 @@ impl Default for ChatRust {
             row_image_paths: QStringList::default(),
             row_details: QStringList::default(),
             row_terminals: QStringList::default(),
+            row_results: QStringList::default(),
             row_media: QStringList::default(),
             row_statuses: QStringList::default(),
             active: false,
@@ -660,6 +665,13 @@ impl qobject::Chat {
                     r.preview.clone()
                 } else {
                     r.detail.clone()
+                }
+            }));
+            rust.row_results = qsl(snapshot.rows.iter().map(|r| {
+                if r.kind == crate::chat::KIND_TOOL && r.terminal.is_none() {
+                    crate::chat::tool_result_text(&r.raw)
+                } else {
+                    String::new()
                 }
             }));
             rust.row_terminals = qsl(snapshot
@@ -820,6 +832,7 @@ impl qobject::Chat {
             rust.row_details = QStringList::default();
             rust.row_media = QStringList::default();
             rust.row_terminals = QStringList::default();
+            rust.row_results = QStringList::default();
             rust.stored_id = QString::default();
             rust.title = QString::default();
             rust.loading = true;

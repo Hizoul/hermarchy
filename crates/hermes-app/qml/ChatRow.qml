@@ -30,6 +30,8 @@ Item {
     readonly property string reasoning: chat.rowReasonings[index]
     // Tool rows: the command, or the live tail while the call runs.
     readonly property string detail: chat.rowDetails[index]
+    // Non-shell tool rows: the finished result text, shown while expanded.
+    readonly property string result: chat.rowResults[index] || ""
     // Shell tool rows (card t_3db6ec4f): the command block Rust built, as
     // {cmds:[{m,t,x}], out:[{e,t}], exit, more, live}; null for other rows.
     readonly property var terminal: (chat.rowTerminals[index] || "") !== ""
@@ -57,6 +59,10 @@ Item {
     // Tool rows: the header's "raw" toggle (null for other roles).
     function rawToggle() {
         return body.item && body.item.rawToggle ? body.item.rawToggle : null
+    }
+    // Tool rows: the result text item (null for other roles).
+    function resultItem() {
+        return body.item && body.item.resultItem ? body.item.resultItem : null
     }
 
     // Links: Qt's rich text paints anchors in its built-in blue, unreadable on
@@ -375,6 +381,7 @@ Item {
             id: toolRoot
             property alias edit: detailEdit
             property alias rawToggle: rawBtn
+            property alias resultItem: resultText
             // The open state lives in the transcript (card t_01bee4c7): every
             // block starts at its default, and Ctrl+O, Enter/Space or a click
             // set it per row.
@@ -393,7 +400,7 @@ Item {
                 id: toolBlock
                 y: Theme.spaceXs
                 width: parent.width
-                height: toolHead.height + toolDetail.height + termBlock.height + toolImage.height + detailEdit.height + Theme.spaceXs
+                height: toolHead.height + toolDetail.height + termBlock.height + resultText.height + toolImage.height + detailEdit.height + Theme.spaceXs
                 color: Theme.colorSurface
                 border.width: Theme.borderWidth
                 border.color: Theme.colorBorder
@@ -622,13 +629,30 @@ Item {
                         font.pixelSize: Theme.fontSmall
                     }
                 }
+                // Non-shell tool result text (expanded only): plain mono text,
+                // wrapped, after the header and command line. The raw JSON
+                // stays behind the header toggle.
+                Text {
+                    id: resultText
+                    x: Theme.spaceMd
+                    y: termBlock.y + termBlock.height
+                    width: parent.width - 2 * Theme.spaceMd
+                    height: visible ? implicitHeight + Theme.spaceXs : 0
+                    visible: toolRoot.open && row.terminal === null && row.result.length > 0
+                    text: row.result
+                    wrapMode: Text.WrapAnywhere
+                    textFormat: Text.PlainText
+                    color: Theme.colorText
+                    font.family: Theme.fontMonoFamily
+                    font.pixelSize: Theme.fontSmall
+                }
                 // Host image a tool result produced or looked at (mobile #459).
                 // file:// URL built per path segment so spaces and '#' survive.
                 Image {
                     id: toolImage
                     visible: row.imagePath.length > 0 && status !== Image.Error
                     x: Theme.spaceMd
-                    y: termBlock.y + termBlock.height
+                    y: resultText.y + resultText.height
                     width: parent.width - 2 * Theme.spaceMd
                     height: status === Image.Ready && sourceSize.width > 0
                         ? Math.min(width * sourceSize.height / sourceSize.width, width * toolImage.maxAspect)

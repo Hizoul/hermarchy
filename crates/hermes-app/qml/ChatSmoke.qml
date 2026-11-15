@@ -417,12 +417,12 @@ ApplicationWindow {
                 return kind === "agent" && text === "<p>I'll check the system state for you.</p>"
             })
             const tool = root.findRow(function(kind, text, status) {
-                return kind === "tool" && text === "bash · completed"
+                return kind === "tool" && text === "💻 bash · completed"
             })
             if (narration === -1 || tool === -1)
                 return
             check(narration !== -1, "narration seals as its own agent row (#771)")
-            check(tool !== -1, "tool row completes: bash · completed")
+            check(tool !== -1, "tool row completes: 💻 bash · completed (Q20: shell alias = terminal emoji)")
             check(root.findRow(function(kind, text, status) {
                 return kind === "agent" && status === "streaming"
             }) !== -1, "stream reopens after tool.start")
@@ -998,7 +998,7 @@ ApplicationWindow {
             // Terminal pipeline turn (card t_3db6ec4f): the shell call renders
             // as a command block with pipeline markers and the full output.
             const pipe = root.findRow(function(kind, text, status) {
-                return kind === "tool" && text === "terminal · completed"
+                return kind === "tool" && text === "💻 terminal · completed"
             })
             if (pipe === -1 || chat.turning)
                 return
@@ -1092,6 +1092,34 @@ ApplicationWindow {
               "Q20: collapsing the block hides the raw toggle")
     }
 
+    // Non-shell tool block (QoL Q20): the result text is hidden while the
+    // block is collapsed, shown when expanded, and the raw JSON stays hidden.
+    function checkToolResult() {
+        const idx = root.findRow(function(kind, text, status) {
+            return kind === "tool" && text === "📄 read_file · completed"
+        })
+        check(idx !== -1, "Q20: read_file row carries the 📄 emoji")
+        if (idx === -1)
+            return
+        const id = chat.rowIds[idx]
+        const r = transcript.rowAt(idx)
+        const result = r.resultItem()
+        const raw = r.bodyEdit()
+        check(!transcript.blockOpen(id) && result !== null && !result.visible,
+              "Q20: a collapsed tool block hides its result text")
+        transcript.focusRow(idx)
+        check(shell.handleKey(Qt.Key_Return, 0, "\r") && transcript.blockOpen(id),
+              "Q20: Enter expands the result block")
+        transcript.settle()
+        check(result.visible && result.text === "[package]\nname = \"demo\"",
+              "Q20: expanded non-shell block shows the result text",
+              "visible=" + result.visible + " text=" + result.text)
+        check(!raw.visible,
+              "Q20: the raw JSON stays hidden under the result text")
+        check(shell.handleKey(Qt.Key_Return, 0, "\r") && !transcript.blockOpen(id) && !result.visible,
+              "Q20: collapsing hides the result text again")
+    }
+
     // Each key is a real key through the shell sink (the registry decides).
     function checkTranscriptKeys() {
         // The slash leg leaves "/new" in the stand-in composer text, which keeps
@@ -1152,6 +1180,7 @@ ApplicationWindow {
               "Ctrl+O collapses all once none is collapsed")
         check(chat.rowIds.length === rowsBefore, "block toggles never change the chat rows")
         checkRawToggle(blockRow, blockId)
+        checkToolResult()
 
         // Esc leaves the transcript for the composer; the transcript keys go
         // quiet once the composer holds the keyboard.

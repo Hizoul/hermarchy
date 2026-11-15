@@ -126,6 +126,66 @@ pub(crate) fn tool_detail(payload: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// One emoji per tool type (owner decision, card t_db4fd650): terminal 💻,
+/// execute_code ▶️, read_file 📄, write/edit/patch ✏️, search 🔍, web 🌐,
+/// everything else 🔧.
+pub(crate) fn tool_emoji(name: &str) -> &'static str {
+    if crate::chat_terminal::is_shell_tool(name) {
+        return "💻";
+    }
+    match name {
+        "terminal" => "💻",
+        "execute_code" => "▶️",
+        "read_file" => "📄",
+        "write_file" | "edit_file" | "patch" => "✏️",
+        "search_files" | "session_search" => "🔍",
+        "web_search" | "web_extract" => "🌐",
+        _ => "🔧",
+    }
+}
+
+/// Tool-row header text: `<emoji> <name> · <status>`.
+pub(crate) fn tool_text(name: &str, status: &str) -> String {
+    format!("{} {name} · {status}", tool_emoji(name))
+}
+
+/// The tool name of a header built by [`tool_text`] (emoji and status
+/// stripped); `None` for an empty name.
+pub(crate) fn tool_name_of_text(text: &str) -> Option<&str> {
+    let head = text.split(" · ").next().unwrap_or("").trim();
+    let name = head.split_once(' ').map_or(head, |(_, n)| n).trim();
+    (!name.is_empty()).then_some(name)
+}
+
+/// Result text of a finished non-shell tool row, from its stored payload JSON
+/// (`raw`): a string `result`, or the `output` / `content` / `error` string of
+/// an object `result`. Long output is cut at [`TOOL_RESULT_CAP`] characters
+/// (the raw JSON toggle always shows the whole payload). "" when none.
+pub(crate) fn tool_result_text(raw: &str) -> String {
+    let Ok(payload) = serde_json::from_str::<Value>(raw) else {
+        return String::new();
+    };
+    let result = payload.get("result");
+    let text = match result {
+        Some(Value::String(s)) => s.as_str(),
+        Some(obj @ Value::Object(_)) => ["output", "content", "error"]
+            .iter()
+            .find_map(|key| obj.get(*key).and_then(Value::as_str))
+            .unwrap_or(""),
+        _ => "",
+    };
+    let trimmed = text.trim_end();
+    if trimmed.chars().count() <= TOOL_RESULT_CAP {
+        return trimmed.to_owned();
+    }
+    let mut cut: String = trimmed.chars().take(TOOL_RESULT_CAP).collect();
+    cut.push_str("\n…");
+    cut
+}
+
+/// Character cap for a tool row's result text in the transcript.
+pub(crate) const TOOL_RESULT_CAP: usize = 4000;
+
 /// Image extensions a tool result may point at (lowercase, no dot).
 const TOOL_IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 
@@ -272,7 +332,7 @@ pub(crate) fn render_row(message: &Message) -> (String, Vec<String>) {
                 .tool_status
                 .map(|s| s.as_str().to_ascii_lowercase())
                 .unwrap_or_else(|| "done".to_owned());
-            (format!("{name} · {status}"), Vec::new())
+            (tool_text(&name, &status), Vec::new())
         }
         _ => (escape_html(&message.content), Vec::new()),
     }
@@ -291,8 +351,7 @@ pub fn thinking_label(rows: &[RowView], turning: bool) -> String {
         .rev()
         .find(|r| r.kind == KIND_TOOL && r.status == STATUS_RUNNING)
         .map(|r| {
-            let name = r.text.split(" · ").next().unwrap_or("tool").trim();
-            let name = if name.is_empty() { "tool" } else { name };
+            let name = tool_name_of_text(&r.text).unwrap_or("tool");
             format!("Running {name}…")
         })
         .unwrap_or_else(|| "Thinking…".to_owned())

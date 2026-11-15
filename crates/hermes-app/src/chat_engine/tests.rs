@@ -321,9 +321,21 @@ fn fixture_full_turn_reduces_and_persists_rows() {
     // Restart round trip: REOPEN the store (fresh handle, same db file)
     // and verify everything persisted (plain text, no HTML in store).
     let reopened = Store::open(root.join("store").join("chat.db")).expect("reopen chat.db");
-    let messages = reopened
-        .messages_for_session("fx-stored".to_owned())
-        .expect("session rows");
+    // Writes are queued on spawn_blocking, so the final row can land after
+    // the snapshot above: poll the store until it shows up (bounded).
+    let mut messages = Vec::new();
+    for _ in 0..200 {
+        messages = reopened
+            .messages_for_session("fx-stored".to_owned())
+            .expect("session rows");
+        if messages
+            .iter()
+            .any(|m| m.role == Role::Assistant && m.content.contains("The answer"))
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     assert!(
         messages
             .iter()

@@ -255,7 +255,7 @@ fn tool_complete_matches_running_first_then_any() {
         .find(|r| r.kind == KIND_TOOL)
         .expect("the tool row");
     assert_eq!(tool.status, STATUS_COMPLETED);
-    assert_eq!(tool.text, "bash · completed");
+    assert_eq!(tool.text, "💻 bash · completed");
     assert!(
         state.streaming.is_some(),
         "the per-turn stream row stays open across tools"
@@ -284,7 +284,7 @@ fn tool_rows_keep_their_command_and_stream_the_live_tail() {
     assert_eq!(tool.detail, "df -h /");
     assert_eq!(tool.preview, "/dev/sda1  43%");
     assert_eq!(
-        tool.text, "bash · running",
+        tool.text, "💻 bash · running",
         "the header keeps name + status"
     );
 
@@ -397,12 +397,12 @@ fn thinking_label_follows_turn_and_running_tool() {
     assert_eq!(thinking_label(&idle, false), "");
     assert_eq!(thinking_label(&idle, true), "Thinking…");
     let running = vec![
-        row(KIND_TOOL, "terminal · completed", STATUS_COMPLETED),
-        row(KIND_TOOL, "bash · running", STATUS_RUNNING),
+        row(KIND_TOOL, "💻 terminal · completed", STATUS_COMPLETED),
+        row(KIND_TOOL, "💻 bash · running", STATUS_RUNNING),
     ];
     assert_eq!(thinking_label(&running, true), "Running bash…");
     assert_eq!(thinking_label(&running, false), "");
-    let done = vec![row(KIND_TOOL, "bash · completed", STATUS_COMPLETED)];
+    let done = vec![row(KIND_TOOL, "💻 bash · completed", STATUS_COMPLETED)];
     assert_eq!(thinking_label(&done, true), "Thinking…");
 }
 
@@ -772,4 +772,50 @@ fn canonical_merge_keeps_identical_canonical_rows_and_drops_live_twins() {
         !ids.contains(&"m-live-1"),
         "live twin of canonical 'ok' should be superseded: {ids:?}"
     );
+}
+
+#[test]
+fn tool_rows_carry_one_emoji_per_tool_type() {
+    assert_eq!(tool_emoji("terminal"), "💻");
+    assert_eq!(tool_emoji("bash"), "💻", "shell aliases are shell blocks");
+    assert_eq!(tool_emoji("execute_code"), "▶️");
+    assert_eq!(tool_emoji("read_file"), "📄");
+    for name in ["write_file", "edit_file", "patch"] {
+        assert_eq!(tool_emoji(name), "✏️", "{name}");
+    }
+    for name in ["search_files", "session_search"] {
+        assert_eq!(tool_emoji(name), "🔍", "{name}");
+    }
+    for name in ["web_search", "web_extract"] {
+        assert_eq!(tool_emoji(name), "🌐", "{name}");
+    }
+    assert_eq!(tool_emoji("browser_click"), "🔧", "other");
+    assert_eq!(
+        tool_text("read_file", "completed"),
+        "📄 read_file · completed"
+    );
+    assert_eq!(
+        tool_name_of_text("📄 read_file · running"),
+        Some("read_file")
+    );
+    assert_eq!(tool_name_of_text(" · running"), None);
+}
+
+#[test]
+fn tool_result_text_reads_string_and_object_results() {
+    let text = |v: Value| tool_result_text(&v.to_string());
+    assert_eq!(text(json!({"result": "hi\n\n"})), "hi");
+    assert_eq!(text(json!({"result": {"output": "out"}})), "out");
+    assert_eq!(text(json!({"result": {"error": "boom"}})), "boom");
+    assert_eq!(text(json!({"result": {"code": 3}})), "");
+    assert_eq!(text(json!({"exit": 0})), "");
+    assert_eq!(tool_result_text("not json"), "");
+    let long = "x".repeat(TOOL_RESULT_CAP + 10);
+    let cut = text(json!({"result": long}));
+    assert_eq!(
+        cut.chars().count(),
+        TOOL_RESULT_CAP + 2,
+        "cap plus the ellipsis line"
+    );
+    assert!(cut.ends_with("\n…"));
 }

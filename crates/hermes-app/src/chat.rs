@@ -1150,7 +1150,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
                 media: Vec::new(),
                 id: row_id,
                 kind: KIND_TOOL,
-                text: format!("{display} · {STATUS_RUNNING}"),
+                text: tool_text(&display, STATUS_RUNNING),
                 status: STATUS_RUNNING,
                 key: message.tool_call_id.clone(),
                 code_blocks: Vec::new(),
@@ -1191,7 +1191,7 @@ fn reduce_event(state: &mut EngineState, event: &TimedEvent, writes: &mut Vec<Wr
             let id = state.rows[idx].id.clone();
             let display = name.clone().unwrap_or_else(|| "tool".into());
             state.rows[idx].status = STATUS_COMPLETED;
-            state.rows[idx].text = format!("{display} · {STATUS_COMPLETED}");
+            state.rows[idx].text = tool_text(&display, STATUS_COMPLETED);
             state.rows[idx].raw = serde_json::to_string_pretty(payload).unwrap_or_default();
             state.rows[idx].preview.clear();
             state.rows[idx].image_path = tool_image_path(payload).unwrap_or_default();

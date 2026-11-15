@@ -216,6 +216,23 @@ pub(super) fn fixture_turn_sequence(hold: bool) -> Vec<(Duration, GatewayEvent)>
                 payload: json!({"exit": 0}),
             },
         ),
+        // A non-shell tool: its result text shows in the expanded block (Q20).
+        (
+            Duration::from_millis(10),
+            GatewayEvent::ToolStart {
+                name: Some("read_file".into()),
+                tool_id: Some("fx-read-1".into()),
+                payload: json!({"context": "Cargo.toml", "args": {"path": "Cargo.toml"}}),
+            },
+        ),
+        (
+            Duration::from_millis(20),
+            GatewayEvent::ToolComplete {
+                name: Some("read_file".into()),
+                tool_id: Some("fx-read-1".into()),
+                payload: json!({"result": "[package]\nname = \"demo\"\n"}),
+            },
+        ),
         (
             Duration::from_millis(35),
             GatewayEvent::Token {
