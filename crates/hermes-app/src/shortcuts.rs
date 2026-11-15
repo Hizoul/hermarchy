@@ -144,6 +144,15 @@ pub enum ActionId {
     SlashPrev,
     SlashAccept,
     SlashClose,
+    /// Q23 chat pickers. Alt+M and Alt+R open them from the composer (scope
+    /// Screen(chat)); the open picker's keys (scope ChatPicker) move the
+    /// selection, commit and close it.
+    ChatModelPicker,
+    ChatReasoningPicker,
+    ChatPickerUp,
+    ChatPickerDown,
+    ChatPickerCommit,
+    ChatPickerCancel,
     /// Q6 session switcher (Ctrl+K): open it and drive the popup.
     OpenSwitcher,
     SwitcherMoveUp,
@@ -334,6 +343,10 @@ pub enum Scope {
     /// keyboard (the page reports the flag through the shell). The composer
     /// never holds it, so its typing and caret keys stay its own.
     ChatTranscript,
+    /// Q23: the chat screen is current and a model or reasoning picker is
+    /// open (the chat screen reports the flag through the shell). Screen and
+    /// transcript keys stand down while it is open.
+    ChatPicker,
     /// t_4379e8a5: the maximized live worker log is open on the kanban screen
     /// (the page reports the flag through the shell). Its Esc shadows the
     /// detail's Esc while it is open.
@@ -387,6 +400,9 @@ const KEYS_ALT_D: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'D'), ALT)];
 const KEYS_ALT_4: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'4'), ALT)];
 const KEYS_ALT_Y: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'Y'), ALT)];
 const KEYS_ALT_N: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'N'), ALT)];
+// Q23: the chat picker chords (Screen(chat), no prompt keys on these letters).
+const KEYS_ALT_M: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'M'), ALT)];
+const KEYS_ALT_R: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'R'), ALT)];
 const KEYS_TAB: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_TAB, 0)];
 const KEYS_ESCAPE: [KeyCombo; 1] = [KeyCombo::key(qt::KEY_ESCAPE, 0)];
 const SCOPE_CHAT_PROMPT: [Scope; 1] = [Scope::ChatPrompt];
@@ -529,6 +545,7 @@ const KEYS_CTRL_SHIFT_C: [KeyCombo; 1] = [KeyCombo::key(qt::key_ascii(b'C'), CTR
 // t_01bee4c7 transcript focus keys (scope ChatTranscript). Plain keys: they
 // reach the registry only while the transcript holds focus (no text field).
 const SCOPE_CHAT_TRANSCRIPT: [Scope; 1] = [Scope::ChatTranscript];
+const SCOPE_CHAT_PICKER: [Scope; 1] = [Scope::ChatPicker];
 const KEYS_TRANSCRIPT_UP: [KeyCombo; 2] = [
     KeyCombo::key(qt::KEY_UP, 0),
     KeyCombo::text(qt::key_ascii(b'K'), "k"),
@@ -564,7 +581,7 @@ const SCOPE_KANBAN_LOG: [Scope; 1] = [Scope::KanbanLog];
 const SCOPE_KANBAN_BOARD_FILTER: [Scope; 1] = [Scope::KanbanBoardFilter];
 
 /// The whole table. First match in registry order wins.
-pub static REGISTRY: [ShortcutAction; 110] = [
+pub static REGISTRY: [ShortcutAction; 116] = [
     ShortcutAction {
         id: "nav.chat",
         action_id: ActionId::NavChat,
@@ -1148,6 +1165,22 @@ pub static REGISTRY: [ShortcutAction; 110] = [
         keys: &KEYS_CTRL_K,
         scopes: &SCOPE_SCREEN_CHAT,
     },
+    ShortcutAction {
+        id: "chat.model_picker",
+        action_id: ActionId::ChatModelPicker,
+        label: "Pick the session model",
+        sequence: "Alt+M",
+        keys: &KEYS_ALT_M,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
+    ShortcutAction {
+        id: "chat.reasoning_picker",
+        action_id: ActionId::ChatReasoningPicker,
+        label: "Pick the session reasoning level",
+        sequence: "Alt+R",
+        keys: &KEYS_ALT_R,
+        scopes: &SCOPE_SCREEN_CHAT,
+    },
     // Q11 slash popup: registered before the chat send/recall/escape rows so
     // an open popup takes Up/Down/Tab/Enter/Esc. The chat screen runs them
     // (ChatScreen + SlashPopup.qml); the palette lists them on chat.
@@ -1182,6 +1215,41 @@ pub static REGISTRY: [ShortcutAction; 110] = [
         sequence: "Esc",
         keys: &KEYS_ESCAPE,
         scopes: &SCOPE_SLASH_POPUP,
+    },
+    // Q23 picker keys: registered before the chat rows, so an open model or
+    // reasoning picker takes Up/Down/Enter/Esc (the chat screen runs them,
+    // ChatPicker.qml). Enter also commits from the filter field.
+    ShortcutAction {
+        id: "chat.picker_up",
+        action_id: ActionId::ChatPickerUp,
+        label: "Picker: move up",
+        sequence: "Up",
+        keys: &KEYS_UP,
+        scopes: &SCOPE_CHAT_PICKER,
+    },
+    ShortcutAction {
+        id: "chat.picker_down",
+        action_id: ActionId::ChatPickerDown,
+        label: "Picker: move down",
+        sequence: "Down",
+        keys: &KEYS_DOWN,
+        scopes: &SCOPE_CHAT_PICKER,
+    },
+    ShortcutAction {
+        id: "chat.picker_commit",
+        action_id: ActionId::ChatPickerCommit,
+        label: "Picker: choose the selected row",
+        sequence: "Enter",
+        keys: &KEYS_COMMIT,
+        scopes: &SCOPE_CHAT_PICKER,
+    },
+    ShortcutAction {
+        id: "chat.picker_cancel",
+        action_id: ActionId::ChatPickerCancel,
+        label: "Picker: close without choosing",
+        sequence: "Esc",
+        keys: &KEYS_ESCAPE,
+        scopes: &SCOPE_CHAT_PICKER,
     },
     ShortcutAction {
         id: "chat.transcript_up",
@@ -1536,6 +1604,12 @@ pub fn chat_command_name(id: ActionId) -> Option<&'static str> {
         ActionId::SlashPrev => "chat.slash_prev",
         ActionId::SlashAccept => "chat.slash_accept",
         ActionId::SlashClose => "chat.slash_close",
+        ActionId::ChatModelPicker => "chat.model_picker",
+        ActionId::ChatReasoningPicker => "chat.reasoning_picker",
+        ActionId::ChatPickerUp => "chat.picker_up",
+        ActionId::ChatPickerDown => "chat.picker_down",
+        ActionId::ChatPickerCommit => "chat.picker_commit",
+        ActionId::ChatPickerCancel => "chat.picker_cancel",
         _ => return None,
     })
 }
@@ -1611,6 +1685,8 @@ pub struct MatchCtx<'a> {
     pub prompt_pending: bool,
     /// Q11: the slash-command autocomplete popup is open above the composer.
     pub slash_open: bool,
+    /// Q23: the model or reasoning picker is open above the composer.
+    pub picker_open: bool,
     /// The kanban detail's confirm prompt is open (drives the ConfirmDialog scope).
     pub confirm_open: bool,
     /// t_4379e8a5: the maximized live worker log is open (drives KanbanLog).
@@ -1655,7 +1731,9 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
     scopes.iter().any(|s| match *s {
         Scope::Always => true,
         Scope::Main => !ctx.palette_open && !ctx.switcher_open,
-        Scope::Screen(id) => !ctx.palette_open && !ctx.switcher_open && ctx.current_screen == id,
+        Scope::Screen(id) => {
+            !ctx.palette_open && !ctx.switcher_open && !ctx.picker_open && ctx.current_screen == id
+        }
         Scope::Palette => ctx.palette_open,
         Scope::Switcher => ctx.switcher_open,
         Scope::ChatPrompt => {
@@ -1679,7 +1757,14 @@ fn scope_enabled(scopes: &[Scope], ctx: &MatchCtx) -> bool {
         Scope::ChatTranscript => {
             !ctx.palette_open
                 && !ctx.switcher_open
+                && !ctx.picker_open
                 && ctx.transcript_focus
+                && ctx.current_screen == SCREENS[0].id
+        }
+        Scope::ChatPicker => {
+            !ctx.palette_open
+                && !ctx.switcher_open
+                && ctx.picker_open
                 && ctx.current_screen == SCREENS[0].id
         }
         Scope::KanbanLog => {
@@ -1721,6 +1806,7 @@ pub fn listed_actions(current_screen: &str, confirm_open: bool) -> Vec<&'static 
         switcher_open: false,
         prompt_pending: false,
         slash_open: true,
+        picker_open: false,
         confirm_open,
         // t_4379e8a5: listed as if the log were open, like the slash popup.
         log_open: true,
@@ -1821,6 +1907,7 @@ mod tests {
             palette_open: false,
             switcher_open: false,
             slash_open: false,
+            picker_open: false,
             confirm_open: false,
             log_open: false,
             board_filter_open: false,
@@ -1835,6 +1922,7 @@ mod tests {
             palette_open: true,
             switcher_open: false,
             slash_open: false,
+            picker_open: false,
             confirm_open: false,
             log_open: false,
             board_filter_open: false,
@@ -2019,6 +2107,7 @@ mod tests {
                 // never hold at once (the popup opens from the composer).
                 (Scope::ChatTranscript, Scope::Screen(x))
                 | (Scope::Screen(x), Scope::ChatTranscript) => x == SCREENS[0].id,
+                (Scope::ChatPicker, Scope::Main) | (Scope::Main, Scope::ChatPicker) => true,
                 (Scope::ChatTranscript, Scope::Main)
                 | (Scope::Main, Scope::ChatTranscript)
                 | (Scope::ChatTranscript, Scope::ChatPrompt)
@@ -2112,6 +2201,7 @@ mod tests {
             palette_open: false,
             switcher_open: false,
             slash_open: false,
+            picker_open: false,
             confirm_open: false,
             log_open: false,
             board_filter_open: false,
@@ -2593,7 +2683,7 @@ mod tests {
         let settings = listed_actions("settings", false);
         let analytics = listed_actions("analytics", false);
         // Q8 adds one palette-only Main action (desktop toggle) to every screen.
-        assert_eq!(chat.len(), 48); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue + t_01bee4c7 transcript focus 6 + Ctrl+O + Q22 transcript copy
+        assert_eq!(chat.len(), 50); // 8 nav + Q7 shell 8 + Ctrl+N + composer/chat (Q5 transcript 5, Q6 9) + Q11 slash popup 4 + palette + quit + Q8 toggle + t_aaa23a8e queue + t_01bee4c7 transcript focus 6 + Ctrl+O + Q22 transcript copy + Q23 Alt+M / Alt+R pickers
         assert_eq!(sessions.len(), 21); // 8 nav + Q7 shell 8 + Ctrl+N + focus_search + palette + quit + Q8 toggle
         assert_eq!(connect.len(), 20); // 8 nav + Q7 shell 8 + Ctrl+N + palette + quit + Q8 toggle
         assert_eq!(logs.len(), 20); // E1.4: 8 nav + Q7 shell 8 + Ctrl+N + palette + quit (no screen action) + Q8 toggle
@@ -2690,7 +2780,7 @@ mod tests {
                 .map(|a| a.id)
                 .collect()
         };
-        assert_eq!(ids("conn"), vec!["nav.connect"]);
+        assert_eq!(ids("conn"), vec!["nav.connect", "chat.reasoning_picker"]);
         assert_eq!(
             ids("ch"),
             vec![
@@ -2704,6 +2794,8 @@ mod tests {
                 "chat.toggle_blocks",
                 "app.new_chat",
                 "chat.open_switcher",
+                "chat.model_picker",
+                "chat.reasoning_picker",
                 "chat.slash_next",
                 "chat.slash_prev",
                 "chat.slash_accept",
@@ -2745,6 +2837,7 @@ mod tests {
                 "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
+                "chat.reasoning_picker",
                 "chat.copy_last_agent",
                 "chat.send",
                 "chat.page_up",
@@ -2767,6 +2860,83 @@ mod tests {
         let n = ids("n");
         assert!(n.contains(&"nav.chat"));
         assert!(!n.contains(&"app.quit"));
+    }
+
+    /// Q23: Alt+M / Alt+R open the pickers from the chat screen only. The
+    /// prompt keys keep Alt+Y / Alt+N / Alt+1..9 (live only while a prompt
+    /// waits), and the picker keys take Up / Down / Enter / Esc only while a
+    /// picker is open (the chat rows and the chat chords stand down then).
+    #[test]
+    fn chat_picker_chords_do_not_collide_with_prompt_or_picker_keys() {
+        let alt_m = ev(qt::key_ascii(b'M'), ALT, "");
+        let alt_r = ev(qt::key_ascii(b'R'), ALT, "");
+        let id = |c: &MatchCtx, e: &KeyEvent| dispatch(c, e).map(|a| a.id);
+
+        assert_eq!(id(&ctx("chat"), &alt_m), Some("chat.model_picker"));
+        assert_eq!(id(&ctx("chat"), &alt_r), Some("chat.reasoning_picker"));
+        assert_eq!(
+            chat_command_name(ActionId::ChatModelPicker),
+            Some("chat.model_picker")
+        );
+        assert_eq!(
+            chat_command_name(ActionId::ChatReasoningPicker),
+            Some("chat.reasoning_picker")
+        );
+        // Other screens do not open the chat pickers.
+        assert_eq!(id(&ctx("kanban"), &alt_m), None);
+        assert_eq!(id(&ctx("sessions"), &alt_r), None);
+        // The palette and the switcher own the keys while open.
+        assert_eq!(id(&ctx_open("chat"), &alt_m), None);
+
+        // Prompt keys are unchanged: live with a prompt pending, dead without.
+        let mut prompt = ctx("chat");
+        prompt.prompt_pending = true;
+        let alt_y = ev(qt::key_ascii(b'Y'), ALT, "");
+        let alt_n = ev(qt::key_ascii(b'N'), ALT, "");
+        let alt_1 = ev(qt::key_ascii(b'1'), ALT, "");
+        assert_eq!(id(&prompt, &alt_y), Some("chat.prompt_allow_once"));
+        assert_eq!(id(&prompt, &alt_n), Some("chat.prompt_deny"));
+        assert_eq!(id(&prompt, &alt_1), Some("chat.prompt_choice_1"));
+        assert_eq!(id(&ctx("chat"), &alt_y), None);
+        assert_eq!(id(&ctx("chat"), &alt_n), None);
+        assert_eq!(id(&ctx("chat"), &alt_1), None);
+
+        // The picker's keys, while it is open.
+        let mut open = ctx("chat");
+        open.picker_open = true;
+        assert_eq!(id(&open, &ev(qt::KEY_UP, 0, "")), Some("chat.picker_up"));
+        assert_eq!(
+            id(&open, &ev(qt::KEY_DOWN, 0, "")),
+            Some("chat.picker_down")
+        );
+        assert_eq!(
+            id(&open, &ev(qt::KEY_RETURN, 0, "")),
+            Some("chat.picker_commit")
+        );
+        assert_eq!(
+            id(&open, &ev(qt::KEY_ENTER, 0, "")),
+            Some("chat.picker_commit")
+        );
+        assert_eq!(
+            id(&open, &ev(qt::KEY_ESCAPE, 0, "")),
+            Some("chat.picker_cancel")
+        );
+        // The chat chords and the chat rows stand down under the picker.
+        assert_eq!(id(&open, &alt_m), None);
+        assert_eq!(id(&open, &alt_r), None);
+        assert_ne!(id(&open, &ev(qt::KEY_ESCAPE, 0, "")), Some("chat.escape"));
+        // With the picker closed, Up is not the picker's.
+        assert_ne!(
+            id(&ctx("chat"), &ev(qt::KEY_UP, 0, "")),
+            Some("chat.picker_up")
+        );
+        // The palette keeps its own Up/Down/Enter/Esc while it is open.
+        let mut palette_and_picker = ctx_open("chat");
+        palette_and_picker.picker_open = true;
+        assert_ne!(
+            id(&palette_and_picker, &ev(qt::KEY_UP, 0, "")),
+            Some("chat.picker_up")
+        );
     }
 
     #[test]

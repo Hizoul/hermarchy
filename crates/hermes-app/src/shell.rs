@@ -308,6 +308,12 @@ pub mod qobject {
         #[cxx_name = "setSlashOpen"]
         fn set_slash_open(self: Pin<&mut Self>, open: bool);
 
+        /// Q23: the chat page reports whether a model or reasoning picker is
+        /// open, so its keys (Up/Down/Enter/Esc) are live only then.
+        #[qinvokable]
+        #[cxx_name = "setPickerOpen"]
+        fn set_picker_open(self: Pin<&mut Self>, open: bool);
+
         /// The kanban task detail reports whether its confirm prompt is open,
         /// so Enter / Esc / Backspace are live only then (ConfirmDialog scope).
         #[qinvokable]
@@ -361,6 +367,7 @@ pub struct ShellRust {
     prompt_pending: bool,
     /// Q11: the slash-command popup is open (reported by the chat page).
     slash_open: bool,
+    picker_open: bool,
     /// The kanban detail's confirm prompt is open (reported by the page).
     confirm_open: bool,
     /// t_4379e8a5: the kanban maximized live log is open (KanbanLog scope).
@@ -433,6 +440,7 @@ impl Default for ShellRust {
             switcher_open: false,
             prompt_pending: false,
             slash_open: false,
+            picker_open: false,
             confirm_open: false,
             log_open: false,
             board_filter_open: false,
@@ -586,6 +594,7 @@ impl ShellRust {
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
+            picker_open: self.picker_open,
             confirm_open: self.confirm_open,
             log_open: self.log_open,
             board_filter_open: self.board_filter_open,
@@ -726,7 +735,13 @@ impl ShellRust {
             | ActionId::ChatTranscriptToggle
             | ActionId::ChatTranscriptLeave
             | ActionId::ChatTranscriptCopy
-            | ActionId::ChatToggleBlocks => {
+            | ActionId::ChatToggleBlocks
+            | ActionId::ChatModelPicker
+            | ActionId::ChatReasoningPicker
+            | ActionId::ChatPickerUp
+            | ActionId::ChatPickerDown
+            | ActionId::ChatPickerCommit
+            | ActionId::ChatPickerCancel => {
                 // Q5/Q6: the chat screen runs the named command (the
                 // composer or the transcript, see ChatScreen.qml).
                 shortcuts::chat_command_name(id)
@@ -867,6 +882,7 @@ impl ShellRust {
             switcher_open: self.switcher_open,
             prompt_pending: self.prompt_pending,
             slash_open: self.slash_open,
+            picker_open: self.picker_open,
             confirm_open: self.confirm_open,
             log_open: self.log_open,
             board_filter_open: self.board_filter_open,
@@ -1107,6 +1123,11 @@ impl qobject::Shell {
         self.as_mut().rust_mut().get_mut().slash_open = open;
     }
 
+    /// Q23: the chat page reports the model/reasoning picker state.
+    pub fn set_picker_open(mut self: Pin<&mut Self>, open: bool) {
+        self.as_mut().rust_mut().get_mut().picker_open = open;
+    }
+
     /// t_01bee4c7: the transcript reports its keyboard focus (drives the
     /// ChatTranscript scope).
     pub fn set_transcript_focus(mut self: Pin<&mut Self>, focused: bool) {
@@ -1336,6 +1357,8 @@ mod tests {
                 "chat.toggle_blocks",
                 "app.new_chat",
                 "chat.open_switcher",
+                "chat.model_picker",
+                "chat.reasoning_picker",
                 "chat.slash_next",
                 "chat.slash_prev",
                 "chat.slash_accept",
@@ -1389,6 +1412,7 @@ mod tests {
                 "shell.screen_prev",
                 "chat.recall_next",
                 "app.open_palette",
+                "chat.reasoning_picker",
                 "chat.copy_last_agent",
                 "chat.send",
                 "chat.page_up",
@@ -1438,6 +1462,8 @@ mod tests {
                 "chat.copy_last_agent",
                 "chat.toggle_blocks",
                 "chat.open_switcher",
+                "chat.model_picker",
+                "chat.reasoning_picker",
                 "chat.slash_prev",
                 "chat.slash_accept",
                 "chat.slash_close",
@@ -1472,7 +1498,7 @@ mod tests {
         let mut shell = shell_open();
         // nav to the connect screen through the palette
         driver_type(&mut shell, "conn");
-        assert_eq!(shell.filtered, vec!["nav.connect"]);
+        assert_eq!(shell.filtered, vec!["nav.connect", "chat.reasoning_picker"]);
         let (step, effects) = press(&mut shell, shortcuts::qt::KEY_RETURN, 0, "\r");
         assert_eq!(step, Step::Do(ActionId::PaletteCommit));
         assert!(effects.is_empty());
@@ -1500,11 +1526,11 @@ mod tests {
 
     #[test]
     fn move_keys_clamp_at_the_ends() {
-        let mut shell = shell_open(); // 48 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one, t_01bee4c7 seven, Q22 copy one)
+        let mut shell = shell_open(); // 50 rows on the chat screen (Q7 added 8, Q8 one, Q11 four, queue one, t_01bee4c7 seven, Q22 copy one, Q23 two)
         for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_DOWN, 0, "");
         }
-        assert_eq!(shell.palette_index, 47);
+        assert_eq!(shell.palette_index, 49);
         for _ in 0..50 {
             press(&mut shell, shortcuts::qt::KEY_UP, 0, "");
         }
@@ -1850,6 +1876,8 @@ mod tests {
         for id in [
             "app.new_chat",
             "chat.open_switcher",
+            "chat.model_picker",
+            "chat.reasoning_picker",
             "chat.slash_next",
             "chat.slash_prev",
             "chat.slash_accept",

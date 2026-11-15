@@ -145,6 +145,8 @@ Desktop notifications have no key; toggle them from the palette.
 |----|--------|------|
 | `chat.focus_composer` | Focus composer | `Ctrl+L` |
 | `chat.open_switcher` | Switch session | `Ctrl+K` |
+| `chat.model_picker` | Pick the session model | `Alt+M` |
+| `chat.reasoning_picker` | Pick the session reasoning level | `Alt+R` |
 | `chat.send` | Send message (steers a running turn) | `Shift+Enter` |
 | `chat.recall_prev` | Recall previous message (empty composer) | `Up` |
 | `chat.recall_next` | Recall next message, or clear back to empty | `Down` |
@@ -197,6 +199,15 @@ Desktop notifications have no key; toggle them from the palette.
 | `chat.slash_prev` | Previous slash suggestion | `Up` |
 | `chat.slash_accept` | Complete slash suggestion | `Tab` |
 | `chat.slash_close` | Dismiss slash suggestions | `Esc` |
+
+### Model and reasoning pickers (while open)
+
+| Id | Action | Keys |
+|----|--------|------|
+| `chat.picker_up` | Picker: move up | `Up` |
+| `chat.picker_down` | Picker: move down | `Down` |
+| `chat.picker_commit` | Picker: choose the selected row | `Enter` |
+| `chat.picker_cancel` | Picker: close without choosing | `Esc` |
 
 ### Kanban
 

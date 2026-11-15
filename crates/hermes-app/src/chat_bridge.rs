@@ -201,6 +201,17 @@ pub mod qobject {
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // The composer toolbar's model label (empty until a model is known).
         #[qproperty(QString, session_model, cxx_name = "sessionModel", READ, NOTIFY = chat_changed)]
+        // Q23: the reasoning side of the composer pill. `reasoningLevel` is the
+        // wire level ("" when unknown); `reasoningLabel` is the pill text;
+        // `reasoningSupported` false disables the side ("No reasoning").
+        #[qproperty(QString, reasoning_level, cxx_name = "reasoningLevel", READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, reasoning_label, cxx_name = "reasoningLabel", READ, NOTIFY = chat_changed)]
+        #[qproperty(bool, reasoning_supported, cxx_name = "reasoningSupported", READ, NOTIFY = chat_changed)]
+        #[qproperty(bool, reasoning_pending, cxx_name = "reasoningPending", READ, NOTIFY = chat_changed)]
+        #[qproperty(QString, reasoning_hint, cxx_name = "reasoningHint", READ, NOTIFY = chat_changed)]
+        // Q23: "kind#n" per picker request (`/model`, `/reasoning` typed). The
+        // screen opens the picker when the value changes; "" until a request.
+        #[qproperty(QString, picker_request, cxx_name = "pickerRequest", READ, NOTIFY = chat_changed)]
         // A session switch is loading its history: the transcript is cleared
         // and the screen shows the loading state until the new rows arrive.
         #[qproperty(bool, loading, READ, NOTIFY = chat_changed)]
@@ -415,6 +426,33 @@ pub mod qobject {
         #[cxx_name = "slashSuggest"]
         fn slash_suggest(&self, text: &QString) -> QString;
 
+        /// Q23 model picker rows for the filter text: a JSON array of
+        /// {provider, provider_name, model, cues} (`chat_model::model_rows`).
+        #[qinvokable]
+        #[cxx_name = "modelPickerRows"]
+        fn model_picker_rows(&self, query: &QString) -> QString;
+
+        /// Q23 reasoning picker rows: a JSON array of {level, label} for the
+        /// levels the session model offers ("[]" when it takes no reasoning).
+        #[qinvokable]
+        #[cxx_name = "reasoningLevelsJson"]
+        fn reasoning_levels_json(&self) -> QString;
+
+        /// Q23: switch the session model to the picker's choice (`config.set`).
+        #[qinvokable]
+        #[cxx_name = "setSessionModel"]
+        fn set_session_model(&self, provider: &QString, model: &QString);
+
+        /// Q23: write the reasoning level the picker chose (session scope).
+        #[qinvokable]
+        #[cxx_name = "setReasoning"]
+        fn set_reasoning(&self, level: &QString);
+
+        /// Q23: refresh the model catalog (the picker calls it when it opens).
+        #[qinvokable]
+        #[cxx_name = "refreshModelCatalog"]
+        fn refresh_model_catalog(&self);
+
         /// Q10: the chat command a key event maps to in the registry while
         /// a prompt is pending ("" when none). Used by the chatsmoke.
         #[qinvokable]
@@ -511,6 +549,14 @@ pub struct ChatRust {
     usage_unavailable: bool,
     export_url: QString,
     session_model: QString,
+    reasoning_level: QString,
+    reasoning_label: QString,
+    reasoning_supported: bool,
+    reasoning_pending: bool,
+    reasoning_hint: QString,
+    picker_request: QString,
+    /// Q23: the offered levels for the reasoning picker (not a Qt property).
+    reasoning_rule: crate::chat_model::ReasoningRule,
     loading: bool,
     chatsmoke: bool,
     /// Owned chat engine (tokio sidecar + mpsc snapshot endpoint).
@@ -598,6 +644,13 @@ impl Default for ChatRust {
             export_url: QString::default(),
             pending_export: None,
             session_model: QString::default(),
+            reasoning_level: QString::default(),
+            reasoning_label: QString::from("Default"),
+            reasoning_supported: true,
+            reasoning_pending: false,
+            reasoning_hint: QString::default(),
+            picker_request: QString::default(),
+            reasoning_rule: crate::chat_model::reasoning_rule(None),
             loading: false,
             chatsmoke,
             engine,
@@ -747,6 +800,15 @@ impl qobject::Chat {
             rust.usage_unavailable = snapshot.usage.unavailable;
             rust.session_model =
                 QString::from(snapshot.session_model.as_deref().unwrap_or_default());
+            rust.reasoning_level =
+                QString::from(snapshot.reasoning.level.as_deref().unwrap_or_default());
+            rust.reasoning_label = QString::from(snapshot.reasoning.pill_label().as_str());
+            rust.reasoning_supported = snapshot.reasoning.rule.supported;
+            rust.reasoning_pending = snapshot.reasoning.pending.is_some();
+            rust.reasoning_hint =
+                QString::from(crate::chat_model::reasoning_hint(&snapshot.reasoning.rule));
+            rust.reasoning_rule = snapshot.reasoning.rule.clone();
+            rust.picker_request = QString::from(snapshot.picker_request.as_str());
             rust.loading = !loaded;
         });
         if let Some(file) = exported {
@@ -868,6 +930,35 @@ impl qobject::Chat {
         QString::from(self.rust().drafts.get(&key.to_string()).as_str())
     }
 
+    /// Q23 model picker rows (see `model_picker_rows`).
+    pub fn model_picker_rows(&self, query: &QString) -> QString {
+        let rows = self.rust().engine.model_rows(&query.to_string());
+        QString::from(serde_json::Value::Array(rows).to_string().as_str())
+    }
+
+    /// Q23 reasoning picker rows (see `reasoning_levels_json`).
+    pub fn reasoning_levels_json(&self) -> QString {
+        let rows = crate::chat_model::level_rows(&self.rust().reasoning_rule);
+        QString::from(serde_json::Value::Array(rows).to_string().as_str())
+    }
+
+    /// Q23: the picker's model choice.
+    pub fn set_session_model(&self, provider: &QString, model: &QString) {
+        self.rust()
+            .engine
+            .set_session_model(&provider.to_string(), &model.to_string());
+    }
+
+    /// Q23: the picker's reasoning choice.
+    pub fn set_reasoning(&self, level: &QString) {
+        self.rust().engine.set_reasoning(&level.to_string());
+    }
+
+    /// Q23: refresh the model catalog.
+    pub fn refresh_model_catalog(&self) {
+        self.rust().engine.refresh_models();
+    }
+
     /// Q11 slash popup rows for the composer text (see `slash_suggest`).
     pub fn slash_suggest(&self, text: &QString) -> QString {
         let rows: Vec<serde_json::Value> = self
@@ -965,6 +1056,7 @@ impl qobject::Chat {
             // The probe answers for the composer (no transcript focus).
             transcript_focus: false,
             slash_open: false,
+            picker_open: false,
             current_screen: crate::shortcuts::SCREENS[0].id,
         };
         let event = crate::shortcuts::KeyEvent {
