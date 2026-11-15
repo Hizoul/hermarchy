@@ -41,6 +41,29 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 | Q19 | kanban: Inbox board across all boards | done (code in this card); live check open | Leftmost tab; open work (every status but done) across all boards, running first; settings list limits the boards (default all); card opens inline, read-only, Enter/Esc. Unit tests in `kanban_inbox.rs`; 1280x800 capture `--screenshot kanban --inbox` shows 6 cards from Desktop and Ops; smoke EXIT=0. Not driven by smoke: settings list clicks, inline open/close keys. No key binds the Inbox yet (tab click only) |
 | Q22 | chat: copy code blocks and focused message | done (code + smoke + offscreen shot); live Omarchy paste check open | Y copies the focused message's plain text (transcript focus). Code-block "Copy code" buttons already existed (Q4). Qt clipboard only; no wl-copy fallback added (live test not run) |
 | Q23 | chat: model and reasoning pickers (composer pill, /model, /reasoning, Alt+M / Alt+R) | done (code + unit tests + smoke + offscreen shots); live gateway check open | Pill and Alt+M / Alt+R open a keyboard picker over the composer. `/model` and `/reasoning` are routed (no longer deferred). Reasoning levels and the no-reasoning / always-on rule come from mobile. Live check: not run (no gateway in the sandbox); the mobile contract is in docs/protocol-notes.md "Chat model and reasoning pickers" |
+| Q24 | login: keyring-backed silent re-login, newline guard, ticket-mode sign-in | done (code + 11 unit tests + smoke); live keyring round-trip open | Owner decision 2026-11-15 (option A). See "Login decision" below. Real Secret Service round-trip NOT run: no Secret Service in the container. |
+
+### Login decision (Q24, owner 2026-11-15)
+
+Owner: "log in once and almost never again". Decided, not open:
+
+- **Storage.** A gated (ticket-mode) password is saved on a successful sign-in in the desktop Secret Service (`hermes-store/src/vault.rs`, crate `secret-service` 5, pure-Rust crypto, tokio). Items carry `application=rusty-hermes` and `profile=<profile id>`. The keyring file is cleartext on the owner's machine (`Default_keyring.keyring`); accepted risk. Tokens and session cookies stay in `secrets.toml` (0600). The 0600 password file is rejected. The SSH-tunnel "Q2" keyring reference was ported from mobile by mistake and is not a precedent.
+- **Profile fields.** `profiles.toml` gains `username` (prefills sign-in) and `reprompt_on_expiry`. Neither is a secret.
+- **Newline guard.** `guard_secret` rejects any value with `\n` or `\r`. A rejected password is never stored and any older one is deleted. The profile gets `reprompt_on_expiry` and the connect shows a notice saying why. A token with a line break is never stored either. Escaping is not used, because the gnome-keyring writer/reader bug (gnome-keyring MR !111) corrupts such values.
+- **Silent re-login.** On connect to a saved gated profile: a live cookie is used first. On 401 the engine reads the password from the keyring and calls `auth/password-login`, then re-verifies `api/sessions` and persists the new cookie. The password is used for that call only and is not logged.
+- **Prompt fallback.** The password is asked for (username prefilled and locked) when: `reprompt_on_expiry` is set, no username is stored, the keyring is missing, locked or empty, or the stored password is rejected (401). The engine probes the URL first so the form is in password mode.
+- **Ticket mode never offers "Refresh session token".** Token refresh is a token-mode-only operation. A ticket-mode failure never sets the stale flag, so the button stays hidden (engine-enforced).
+- **Scope gap.** Silent renewal covers connect and reconnect from the connect screen. A mid-session 401 from the WS ticket mint is NOT handled here; it still ends in the existing auth-expired state. Follow-up needed if the owner wants the renewal while connected.
+
+Unit tests (fake vault and wiremock gateway, `connect::credential_tests`): newline rejects `\n` and `\r`; ordinary password is stored; keyring missing on connect marks reprompt; expired cookie renews silently; locked/missing/empty keyring falls back to prompt; rejected stored password falls back to prompt; reprompt flag skips the keyring; live cookie skips login; newline token never persisted.
+
+Unverified host checks (run on the Omarchy host, NOT passed in the container):
+
+- [ ] Sign in to a gated dashboard (no checkbox: every successful sign-in saves): the item `application=rusty-hermes, profile=p-…` appears in Seahorse / `secret-tool search application rusty-hermes`.
+- [ ] Restart the app with the session cookie removed or expired: the app re-signs in without a prompt when the keyring is unlocked.
+- [ ] Lock the keyring (`gnome-keyring-daemon` lock or log out and in) and reconnect: the app shows the password prompt with the username prefilled; it does not hang.
+- [ ] Change the dashboard password, reconnect: the rejected-password prompt appears.
+- [ ] Sign in with a password containing a line break (paste): the notice says it was not saved, and reconnect asks for the password.
 
 ### Q12 notes (integration pass)
 
