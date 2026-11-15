@@ -15,6 +15,7 @@ mod chat;
 mod chat_bridge;
 mod chat_engine;
 mod chat_export;
+mod chat_model;
 mod chat_prompts;
 mod chat_rows;
 mod chat_terminal;

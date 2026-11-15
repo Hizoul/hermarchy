@@ -500,6 +500,13 @@ pub struct ChatSnapshot {
     pub rows_gen: u64,
     /// A session switch is loading its history: the rows are not ready yet.
     pub loading: bool,
+    /// Q23: the reasoning pill's state and the offered levels (see
+    /// `chat_model::ReasoningView`).
+    pub reasoning: crate::chat_model::ReasoningView,
+    /// Q23: a request to open a picker (`"model#3"` or `"reasoning#4"`). A new
+    /// value per request, so the screen opens the picker once per request.
+    /// Empty until the first request.
+    pub picker_request: String,
 }
 
 impl ChatSnapshot {
@@ -619,6 +626,50 @@ pub enum ChatOp {
     /// --chatsmoke / tests: emit one canned approval and one canned clarify
     /// through the reducer (fixture mode only).
     FixturePrompts,
+    /// Q23: switch the session model. `spec` is the `config.set` value (the
+    /// picker builds `model --provider P --session`; a typed `/model` passes
+    /// its own text). `label` is the `provider/model` label to show on success,
+    /// None for a typed value (live usage names the model then).
+    SetSessionModel {
+        spec: String,
+        label: Option<String>,
+        notify: bool,
+    },
+    /// The `config.set` for a model switch answered (runtime-checked).
+    SessionModelSet {
+        runtime_id: String,
+        label: Option<String>,
+        notify: bool,
+        result: Result<Value, String>,
+    },
+    /// Q23: write the reasoning level (or a display value, as typed).
+    /// `scope` is `session` or `global`; `enforce` applies the capability
+    /// checks (mobile: skipped for global writes); `notify` posts the result
+    /// as a system notice (typed slash commands do, the pickers do not).
+    SetReasoning {
+        value: String,
+        scope: String,
+        enforce: bool,
+        notify: bool,
+    },
+    /// The `config.set` for a reasoning write answered (runtime-checked).
+    ReasoningSet {
+        runtime_id: String,
+        value: String,
+        notify: bool,
+        result: Result<Value, String>,
+    },
+    /// The `config.get` for the reasoning level answered.
+    ReasoningRead {
+        runtime_id: String,
+        notify: bool,
+        result: Result<Value, String>,
+    },
+    /// Q23: fetch the model catalog (`model.options`) for the picker and the
+    /// reasoning rule. The fetch lands as `ModelsLoaded`.
+    RefreshModels,
+    /// The model catalog was updated by a fetch (marks the snapshot dirty).
+    ModelsLoaded,
 }
 
 // ── Reducer state ───────────────────────────────────────────────────────────
@@ -699,6 +750,10 @@ pub struct EngineState {
     /// model that live `session.usage` reports, and the echo of a
     /// `/model reset`. None until one of them reports a model.
     pub session_model: Option<String>,
+    /// Q23: the session's reasoning level as the gateway reports it, and the
+    /// write in flight (`config.set` key `reasoning`).
+    pub reasoning_level: Option<String>,
+    pub reasoning_pending: Option<String>,
     /// Pending approvals / clarify questions, in arrival order (card Q9).
     pub prompts: Vec<PendingPrompt>,
     /// Gateway request ids closed for good (answered, settled, expired or
@@ -954,6 +1009,8 @@ impl EngineState {
     pub fn bind_runtime(&mut self, runtime_id: &str, stale: bool) {
         if self.runtime_id != runtime_id {
             self.session_model = None;
+            self.reasoning_level = None;
+            self.reasoning_pending = None;
         }
         self.runtime_id = runtime_id.to_owned();
         self.runtime_stale = stale;

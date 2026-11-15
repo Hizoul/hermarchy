@@ -280,7 +280,9 @@ impl EngineTask {
             // fetches after connect); the menu falls back to the locals until
             // it answers.
             if let Some(ws) = self.ws().cloned() {
-                self.fetch_catalog(ws);
+                self.fetch_catalog(ws.clone());
+                // Q23: the model catalog feeds the picker and the reasoning rule.
+                self.fetch_models(ws, false);
             }
             if self.pending_restore {
                 // Restart parity: the first connect after activate restores

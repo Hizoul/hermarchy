@@ -39,6 +39,17 @@ pub enum Route {
     /// `/model reset`: drop the session model pin (`config.set` key `model`,
     /// value `reset`; mobile `ChatModelSwitchDelegate.resetSessionModel`).
     ModelReset,
+    /// Bare `/model`: open the model picker (Q23; mobile opens its picker).
+    ModelPicker,
+    /// `/model <args>`: switch the session model with the typed value
+    /// (`config.set` key `model`; mobile `handleModelSwitch`).
+    ModelSet {
+        spec: String,
+    },
+    /// Bare `/reasoning`: read the reasoning status (`config.get`).
+    ReasoningStatus,
+    /// `/reasoning <level|show|hide|...> [--global|--session]`: `config.set`.
+    ReasoningSet(ReasoningArgs),
     /// Sent to the gateway. `name` is `/name` (lowercase); `command` is the
     /// typed line without its leading slash (mobile `slash.exec` params).
     Gateway {
@@ -57,6 +68,35 @@ pub enum Route {
     Unknown {
         name: String,
     },
+}
+
+/// A parsed `/reasoning` line: the value and the scope flag, if one was typed
+/// (mobile `parseReasoningSlashArgs`: flags may come in any order).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReasoningArgs {
+    pub value: String,
+    pub scope: Option<String>,
+}
+
+/// Parse the arguments after `/reasoning`. None when only flags (or nothing)
+/// were typed, which is the status query.
+pub fn parse_reasoning_args(arg: &str) -> Option<ReasoningArgs> {
+    let mut scope = None;
+    let mut values: Vec<&str> = Vec::new();
+    for part in arg.split_whitespace() {
+        match part.to_lowercase().as_str() {
+            "--global" | "-g" | "global" => scope = Some("global".to_owned()),
+            "--session" | "-s" | "session" => scope = Some("session".to_owned()),
+            _ => values.push(part),
+        }
+    }
+    if values.is_empty() {
+        return None;
+    }
+    Some(ReasoningArgs {
+        value: values.join(" ").to_lowercase(),
+        scope,
+    })
 }
 
 /// One command row: the name with its leading slash, a description and an
@@ -119,17 +159,14 @@ const UNSUPPORTED: [&str; 31] = [
 ];
 
 /// Commands mobile handles with their own RPC or client-side flow, which the
-/// desktop has no path for yet: `/model` (except `/model reset`, see
-/// [`is_model_reset`]), `/reasoning` (`config.set`), `/fork`
+/// desktop has no path for yet: `/fork`
 /// and `/branch` (`session.branch_whole`), `/queue` and `/q` (`prompt.submit`
 /// queued), `/btw` (`prompt.btw`), `/undo` (`command.dispatch` + composer
 /// prefill), `/compress` and `/compact` (`session.compress`), `/update` (REST
 /// update flow), `/resume` and `/history` (session history tab). The generic
 /// `slash.exec` route would be wrong for them, so they are hidden from the
 /// menu and typing one gets a notice instead of a call.
-const DEFERRED: [&str; 13] = [
-    "/model",
-    "/reasoning",
+const DEFERRED: [&str; 11] = [
     "/fork",
     "/branch",
     "/queue",
@@ -163,6 +200,30 @@ fn local_of(name: &str) -> Option<Local> {
     }
 }
 
+/// The text after the `/name` token, trimmed ("" when there is none).
+fn rest_of(line: &str) -> &str {
+    line.trim()
+        .split_once(char::is_whitespace)
+        .map(|(_, rest)| rest.trim())
+        .unwrap_or("")
+}
+
+/// `/model` routes: bare opens the picker, `reset` drops the pin, anything
+/// else is the typed switch value.
+fn route_model(line: &str) -> Route {
+    if is_model_reset(line) {
+        return Route::ModelReset;
+    }
+    let rest = rest_of(line);
+    if rest.is_empty() {
+        Route::ModelPicker
+    } else {
+        Route::ModelSet {
+            spec: rest.to_owned(),
+        }
+    }
+}
+
 /// The lowercase `/name` token of a slash line, or None for a prompt.
 fn command_name(line: &str) -> Option<String> {
     let trimmed = line.trim();
@@ -188,8 +249,14 @@ pub fn route(line: &str, catalog: &[Entry]) -> Route {
     if UNSUPPORTED.contains(&name.as_str()) {
         return Route::Unsupported { name };
     }
-    if is_model_reset(line) {
-        return Route::ModelReset;
+    if name == "/model" {
+        return route_model(line);
+    }
+    if name == "/reasoning" {
+        return match parse_reasoning_args(rest_of(line)) {
+            Some(args) => Route::ReasoningSet(args),
+            None => Route::ReasoningStatus,
+        };
     }
     if DEFERRED.contains(&name.as_str()) {
         return Route::Deferred { name };
@@ -203,7 +270,7 @@ pub fn route(line: &str, catalog: &[Entry]) -> Route {
 
 /// The commands the menu and `/help` show: the local set plus the catalog,
 /// minus blocked and deferred names, one row per name (local wins), sorted.
-/// `/model reset` is the one `/model` row the desktop runs itself.
+/// `/model` and `/reasoning` are the desktop's own rows (Q23).
 pub fn menu(catalog: &[Entry]) -> Vec<Entry> {
     let mut rows: Vec<Entry> = LOCAL
         .iter()
@@ -215,8 +282,13 @@ pub fn menu(catalog: &[Entry]) -> Vec<Entry> {
         .collect();
     rows.push(Entry {
         name: "/model".to_string(),
-        desc: "Reset the session model to the configured default".to_string(),
-        args: "reset".to_string(),
+        desc: "Pick the session model, or reset it".to_string(),
+        args: "[model|reset]".to_string(),
+    });
+    rows.push(Entry {
+        name: "/reasoning".to_string(),
+        desc: "Show or set the session reasoning level".to_string(),
+        args: "[level]".to_string(),
     });
     for entry in catalog {
         if rows.iter().any(|row| row.name == entry.name) {
@@ -434,7 +506,7 @@ mod tests {
 
     #[test]
     fn desktop_only_and_deferred_commands_are_refused_not_sent() {
-        let catalog = [e("/clear", "x"), e("/model", "x")];
+        let catalog = [e("/clear", "x"), e("/fork", "x")];
         assert_eq!(
             route("/clear", &catalog),
             Route::Unsupported {
@@ -442,15 +514,9 @@ mod tests {
             }
         );
         assert_eq!(
-            route("/model gpt-x --session", &catalog),
+            route("/fork", &catalog),
             Route::Deferred {
-                name: "/model".into()
-            }
-        );
-        assert_eq!(
-            route("/model reset now", &catalog),
-            Route::Deferred {
-                name: "/model".into()
+                name: "/fork".into()
             }
         );
         assert_eq!(
@@ -459,6 +525,8 @@ mod tests {
                 name: "/resume".into()
             }
         );
+        // Q23: the two commands the desktop now routes are no longer deferred.
+        assert!(!DEFERRED.contains(&"/model") && !DEFERRED.contains(&"/reasoning"));
     }
 
     #[test]
@@ -477,12 +545,86 @@ mod tests {
     fn model_reset_shows_in_the_menu_with_its_argument_hint() {
         let rows = menu(&[]);
         let row = rows.iter().find(|row| row.name == "/model").expect("row");
-        assert_eq!(row.args, "reset");
-        assert!(help_text(&[]).contains("/model reset — Reset the session model"));
+        assert_eq!(row.args, "[model|reset]");
+        assert!(
+            help_text(&[]).contains("/model [model|reset] — Pick the session model, or reset it")
+        );
         assert_eq!(
             names(&suggest("/mo", &[])),
             ["/model"],
-            "typing /mo offers the reset row"
+            "typing /mo offers the model row"
+        );
+    }
+
+    #[test]
+    fn bare_model_opens_the_picker_and_model_args_switch_the_session() {
+        assert_eq!(route("/model", &[]), Route::ModelPicker);
+        assert_eq!(route("/MODEL   ", &[]), Route::ModelPicker);
+        assert_eq!(
+            route("/model glm-x --provider nous --session", &[]),
+            Route::ModelSet {
+                spec: "glm-x --provider nous --session".into()
+            }
+        );
+        // `reset` keeps its own route, in any case, and nothing else.
+        assert_eq!(route("/model reset", &[]), Route::ModelReset);
+        assert_eq!(
+            route("/model reset now", &[]),
+            Route::ModelSet {
+                spec: "reset now".into()
+            }
+        );
+        // A gateway catalog entry never takes the name from the desktop row.
+        assert_eq!(
+            route("/model", &[e("/model", "gateway")]),
+            Route::ModelPicker
+        );
+    }
+
+    #[test]
+    fn reasoning_routes_status_and_set_with_scope_flags() {
+        assert_eq!(route("/reasoning", &[]), Route::ReasoningStatus);
+        assert_eq!(route("/reasoning --global", &[]), Route::ReasoningStatus);
+        assert_eq!(
+            route("/reasoning High", &[]),
+            Route::ReasoningSet(ReasoningArgs {
+                value: "high".into(),
+                scope: None,
+            })
+        );
+        assert_eq!(
+            route("/reasoning --global xhigh", &[]),
+            Route::ReasoningSet(ReasoningArgs {
+                value: "xhigh".into(),
+                scope: Some("global".into()),
+            })
+        );
+        assert_eq!(
+            route("/reasoning show -s", &[]),
+            Route::ReasoningSet(ReasoningArgs {
+                value: "show".into(),
+                scope: Some("session".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn reasoning_args_accept_flags_in_any_order() {
+        assert_eq!(parse_reasoning_args("   "), None);
+        assert_eq!(parse_reasoning_args("-g"), None);
+        assert_eq!(
+            parse_reasoning_args("low -g"),
+            Some(ReasoningArgs {
+                value: "low".into(),
+                scope: Some("global".into()),
+            })
+        );
+        assert_eq!(
+            parse_reasoning_args("session MAX"),
+            Some(ReasoningArgs {
+                value: "max".into(),
+                scope: Some("session".into()),
+            })
         );
     }
 
@@ -493,10 +635,19 @@ mod tests {
             e("/model", "x"),
             e("/usage", "Show usage"),
             e("/new", "dup"),
+            e("/fork", "x"),
         ];
         assert_eq!(
             names(&menu(&catalog)),
-            ["/help", "/interrupt", "/model", "/new", "/stop", "/usage"]
+            [
+                "/help",
+                "/interrupt",
+                "/model",
+                "/new",
+                "/reasoning",
+                "/stop",
+                "/usage"
+            ]
         );
     }
 
@@ -504,7 +655,14 @@ mod tests {
     fn bare_slash_lists_the_whole_menu() {
         assert_eq!(
             names(&suggest("/", &[])),
-            ["/help", "/interrupt", "/model", "/new", "/stop"]
+            [
+                "/help",
+                "/interrupt",
+                "/model",
+                "/new",
+                "/reasoning",
+                "/stop"
+            ]
         );
     }
 
@@ -530,9 +688,11 @@ mod tests {
 
     #[test]
     fn suggestions_skip_blocked_and_deferred_names() {
-        let catalog = [e("/clear", "x"), e("/reasoning", "x")];
+        let catalog = [e("/clear", "x"), e("/resume", "x")];
         assert!(suggest("/cl", &catalog).is_empty());
-        assert!(suggest("/rea", &catalog).is_empty());
+        assert!(suggest("/res", &catalog).is_empty());
+        // The desktop's own /reasoning row is offered, not the catalog copy.
+        assert_eq!(names(&suggest("/rea", &catalog)), ["/reasoning"]);
     }
 
     #[test]
@@ -578,7 +738,7 @@ mod tests {
         assert!(text.starts_with("Slash commands:"));
         assert!(text.contains("/new — Start a new chat"));
         assert!(text.contains("/usage — Show usage"));
-        assert!(text.contains("/model reset — Reset the session model"));
+        assert!(text.contains("/reasoning [level] — Show or set the session reasoning level"));
     }
 
     #[test]
@@ -592,8 +752,8 @@ mod tests {
             "/clear is not supported in the desktop app"
         );
         assert_eq!(
-            deferred_notice("/model"),
-            "/model is not available in the desktop app yet"
+            deferred_notice("/fork"),
+            "/fork is not available in the desktop app yet"
         );
     }
 

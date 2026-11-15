@@ -486,6 +486,27 @@ impl EngineTask {
                 "pairs": [["/usage", "Show token usage"]]
             }));
         }
+        // Q23: a canned catalog for the model picker and the reasoning rule:
+        // one model with reasoning that cannot be turned off, one without
+        // any reasoning parameter, and one with the full scale.
+        if let Ok(mut guard) = self.models.lock()
+            && let Ok(parsed) = serde_json::from_value::<hermes_proto::rest::ModelOptionsResponse>(
+                json!({
+                    "providers": [{
+                        "slug": "nous",
+                        "name": "Nous",
+                        "models": ["glm-x", "plain-y", "full-z"],
+                        "capabilities": {
+                            "glm-x": { "supports_reasoning": true, "can_disable_reasoning": false, "supports_tools": true },
+                            "plain-y": { "supports_reasoning": false },
+                            "full-z": { "supports_reasoning": true, "can_disable_reasoning": true }
+                        }
+                    }]
+                }),
+            )
+        {
+            *guard = parsed.providers;
+        }
         // In-memory only by default (the shipped --chatsmoke: no sockets, no
         // stores); the fixture_persist seam — engine tests — keeps the OPEN
         // temp store so persistence round-trips without sockets.

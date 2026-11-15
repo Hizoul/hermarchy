@@ -32,20 +32,21 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::chat_export::{self, ExportFile};
+use crate::chat_model;
 use crate::slash::{self, Local, Route};
 use hermes_proto::jsonrpc2::EventEnvelope;
 use hermes_proto::methods::{
-    APPROVAL_PENDING, APPROVAL_RESPOND, CLARIFY_LOCK, CONFIG_SET, PROCESS_KILL, PROCESS_LIST,
-    PROCESS_STOP, SESSION_USAGE,
+    APPROVAL_PENDING, APPROVAL_RESPOND, CLARIFY_LOCK, CONFIG_GET, CONFIG_SET, PROCESS_KILL,
+    PROCESS_LIST, PROCESS_STOP, SESSION_USAGE,
 };
 use hermes_proto::params::{
     ApprovalAnswer, ApprovalPendingParams, ApprovalRespondParams, ClarifyAnswer, ClarifyLockParams,
-    ClarifyLockResult, ClarifyQuestion, ConfigSetParams, DESKTOP_SESSION_SOURCE, ProcessEntry,
-    ProcessKillParams, ProcessKillResult, ProcessListParams, ProcessListResult, ProcessStopResult,
-    SessionCorrectionParams, SessionCreateParams, SessionInterruptParams, SessionResumeParams,
-    SessionUsageParams, SessionUsageResult,
+    ClarifyLockResult, ClarifyQuestion, ConfigGetParams, ConfigSetParams, DESKTOP_SESSION_SOURCE,
+    ProcessEntry, ProcessKillParams, ProcessKillResult, ProcessListParams, ProcessListResult,
+    ProcessStopResult, SessionCorrectionParams, SessionCreateParams, SessionInterruptParams,
+    SessionResumeParams, SessionUsageParams, SessionUsageResult,
 };
-use hermes_proto::rest::{AuthMode, RestClient, RestError, ServerEndpoint};
+use hermes_proto::rest::{AuthMode, ModelProvider, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
     CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, RpcCallError,
     WsAuthParam, WsClient, WsConfig, WsIncoming,
@@ -78,6 +79,7 @@ mod events;
 /// `session.create` safety timeout (mobile ChatViewModel 5215-5225 parity).
 mod export;
 mod meter;
+mod picker;
 mod processes;
 mod prompts;
 mod queue;
@@ -190,6 +192,9 @@ pub struct ChatEngine {
     /// Q11: the slash-command catalog of the current connection (empty until
     /// `commands.catalog` answers; the desktop's static local set fills in).
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
+    /// Q23: the provider/model catalog (`model.options`), shared with the
+    /// bridge for the model picker rows and the reasoning rule.
+    models: Arc<Mutex<Vec<ModelProvider>>>,
     /// The newest session switch (see [`ChatEngine::switch_gen`]).
     switch_gen: Arc<AtomicU64>,
     _rt: Runtime,
@@ -208,6 +213,7 @@ impl ChatEngine {
         let (fixture_tx, fixture_rx) = tio_mpsc::channel(256);
         let rt = Runtime::new().expect("tokio runtime for the chat engine");
         let catalog = Arc::new(Mutex::new(Vec::new()));
+        let models = Arc::new(Mutex::new(Vec::new()));
         let switch_gen = Arc::new(AtomicU64::new(0));
         // Hermetic --selftest: no engine task (T2/T6/T7 parity — no sockets,
         // no config-dir side effects under that smoke).
@@ -220,6 +226,7 @@ impl ChatEngine {
                 fixture_rx,
                 snapshot_tx,
                 catalog.clone(),
+                models.clone(),
                 switch_gen.clone(),
             );
             rt.spawn(task.run());
@@ -229,6 +236,7 @@ impl ChatEngine {
             ops: ops_tx,
             fx_tx: fixture_tx,
             catalog,
+            models,
             switch_gen,
             _rt: rt,
         }
@@ -245,6 +253,37 @@ impl ChatEngine {
     pub fn slash_suggest(&self, text: &str) -> Vec<slash::Entry> {
         let catalog = self.catalog.lock().map(|g| g.clone()).unwrap_or_default();
         slash::suggest(text, &catalog)
+    }
+
+    /// Q23: the picker rows for the model picker's query (see
+    /// `chat_model::model_rows`).
+    pub fn model_rows(&self, query: &str) -> Vec<Value> {
+        let providers = self.models.lock().map(|g| g.clone()).unwrap_or_default();
+        chat_model::model_rows(&providers, query)
+    }
+
+    /// Q23: switch the bound session's model (the picker's choice).
+    pub fn set_session_model(&self, provider: &str, model: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::SetSessionModel {
+            spec: chat_model::model_set_value(provider, model),
+            label: Some(chat_model::session_label(provider, model)),
+            notify: false,
+        }));
+    }
+
+    /// Q23: write the session's reasoning level (the picker's choice).
+    pub fn set_reasoning(&self, level: &str) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::SetReasoning {
+            value: level.to_owned(),
+            scope: "session".to_owned(),
+            enforce: true,
+            notify: false,
+        }));
+    }
+
+    /// Q23: refresh the model catalog (the picker opens with it loaded).
+    pub fn refresh_models(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::RefreshModels));
     }
 
     /// The public engine handle: answer a pending approval by choice.
@@ -397,6 +436,7 @@ fn engine_task(
     fixture_rx: tio_mpsc::Receiver<GatewayEvent>,
     snapshot_tx: mpsc::Sender<ChatSnapshot>,
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
+    models: Arc<Mutex<Vec<ModelProvider>>>,
     switch_gen: Arc<AtomicU64>,
 ) -> EngineTask {
     EngineTask {
@@ -408,6 +448,9 @@ fn engine_task(
         fixture_rx: Some(fixture_rx),
         snapshot_tx,
         catalog,
+        models,
+        picker_seq: 0,
+        picker_request: String::new(),
         generation: 0,
         state: core::EngineState::default(),
         profile: None,
@@ -505,6 +548,12 @@ struct EngineTask {
     loading: bool,
     /// Q11: the slash-command catalog shared with the chat bridge.
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
+    /// Q23: the model catalog shared with the chat bridge (see `ChatEngine`).
+    models: Arc<Mutex<Vec<ModelProvider>>>,
+    /// Q23: how many picker requests this run has published, and the last one
+    /// (the snapshot's `picker_request`; a new value per request).
+    picker_seq: u64,
+    picker_request: String,
     /// Stamped stream dedupe (mobile StreamSegmentGate, #382): drops the
     /// re-sent chunks of a reconnect or replay. Reset on profile wiring.
     stream_gate: StreamSegmentGate,

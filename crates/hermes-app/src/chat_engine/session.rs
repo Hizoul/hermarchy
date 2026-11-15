@@ -239,6 +239,7 @@ impl EngineTask {
         self.run_writes(writes);
         self.mark_dirty();
         self.request_usage(); // E4.6: meter read on session open
+        self.request_reasoning_read(false); // Q23: the pill's level
     }
 
     /// The user-row canonical binding: `prompt.submit.user_row_id` re-keys
@@ -385,6 +386,7 @@ impl EngineTask {
             updated_at: now_ms(),
         })]);
         self.request_usage(); // E4.6: meter read on session open
+        self.request_reasoning_read(false); // Q23: the pill's level
         true
     }
 

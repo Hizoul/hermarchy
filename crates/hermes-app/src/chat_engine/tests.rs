@@ -1724,13 +1724,14 @@ fn slash_lines_route_locally_or_to_the_gateway_and_never_prompt() {
         "an unknown command is never sent as a prompt"
     );
 
+    // Q23: `/model <value>` is a session switch (the fixture acknowledges it).
     engine.send("/model gpt-x", false);
     wait_snapshot(
         &rx,
         |s| {
-            s.rows.iter().any(|r| {
-                r.kind == "system" && r.text == "/model is not available in the desktop app yet"
-            })
+            s.rows
+                .iter()
+                .any(|r| r.kind == "system" && r.text == "Session model changed.")
         },
         5_000,
     );
@@ -1755,15 +1756,15 @@ fn slash_lines_route_locally_or_to_the_gateway_and_never_prompt() {
         help_text.contains("/usage — Show token usage"),
         "{help_text}"
     );
-    // `/model reset` is the one /model row the desktop runs; the rest of
-    // the deferred set (here /reasoning) stays out of the menu.
+    // The desktop's own /model and /reasoning rows are listed; a deferred
+    // name (here /fork) stays out of the menu.
     assert!(
-        help_text.contains("/model reset — "),
-        "the reset row is listed: {help_text}"
+        help_text.contains("/model [model|reset] — "),
+        "the model row is listed: {help_text}"
     );
     assert!(
-        !help_text.contains("/reasoning"),
-        "deferred names stay out of the menu"
+        help_text.contains("/reasoning [level] — "),
+        "the reasoning row is listed: {help_text}"
     );
 
     engine.send("/usage 7d", false);
@@ -1900,4 +1901,67 @@ fn uptime_and_stop_notice_formats() {
     assert_eq!(stop_notice_text(0), "No background processes to stop.");
     assert_eq!(stop_notice_text(1), "Stopped 1 background process.");
     assert_eq!(stop_notice_text(2), "Stopped 2 background processes.");
+}
+
+/// Q23: the picker's choices reach the engine. A model switch sets the
+/// session label, and the reasoning rule follows that model's capabilities:
+/// a level the rule refuses is dropped, an offered one is written and shown.
+/// A typed `/model` asks the screen for the model picker, once per request.
+#[test]
+fn fixture_model_and_reasoning_pickers_drive_the_rule() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |_| true, 5_000);
+
+    // The catalog rows come from the fixture's model.options answer.
+    assert_eq!(engine.model_rows("").len(), 3);
+    assert_eq!(engine.model_rows("plain")[0]["model"], "plain-y");
+
+    // A bare /model asks the screen for the picker.
+    engine.send("/model", false);
+    let asked = wait_snapshot(&rx, |s| s.picker_request.starts_with("model#"), 5_000);
+    let request = asked.picker_request.clone();
+
+    // A model without a reasoning parameter: the pill says so, nothing offered.
+    engine.set_session_model("nous", "plain-y");
+    let plain = wait_snapshot(
+        &rx,
+        |s| s.session_model.as_deref() == Some("nous/plain-y"),
+        5_000,
+    );
+    assert!(!plain.reasoning.rule.supported);
+    assert_eq!(plain.reasoning.pill_label(), "No reasoning");
+    assert!(plain.reasoning.rule.levels.is_empty());
+
+    // Reasoning that cannot be turned off: "none" is not offered.
+    engine.set_session_model("nous", "glm-x");
+    let glm = wait_snapshot(
+        &rx,
+        |s| s.session_model.as_deref() == Some("nous/glm-x"),
+        5_000,
+    );
+    assert_eq!(glm.reasoning.rule.levels.len(), 7);
+    assert!(!glm.reasoning.rule.levels.contains(&"none"));
+
+    // The refused level is dropped; an offered one is written and shown.
+    engine.set_reasoning("none");
+    engine.set_reasoning("high");
+    let set = wait_snapshot(&rx, |s| s.reasoning.level.as_deref() == Some("high"), 5_000);
+    assert_eq!(set.reasoning.pill_label(), "High");
+    assert!(set.reasoning.pending.is_none());
+    assert_eq!(set.picker_request, request, "one request, not repeated");
+
+    let ops = fixture_ops_snapshot();
+    assert!(
+        ops.iter()
+            .any(|op| op.contains("reasoning") && op.contains("high")),
+        "the picker's level was written: {ops:?}"
+    );
+    assert!(
+        !ops.iter().any(|op| op.contains("none")),
+        "a refused level is never written: {ops:?}"
+    );
 }

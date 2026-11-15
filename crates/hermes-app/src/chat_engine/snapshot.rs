@@ -39,6 +39,8 @@ impl EngineTask {
             session_model: self.state.session_model.clone(),
             rows_gen: self.rows_gen,
             loading: self.loading,
+            reasoning: self.reasoning_view(),
+            picker_request: self.picker_request.clone(),
         };
         let _ = self.snapshot_tx.send(snapshot);
     }

@@ -30,6 +30,14 @@ impl EngineTask {
             }
             Route::Unsupported { name } => self.slash_notice(slash::unsupported_notice(&name)),
             Route::ModelReset => self.op_model_reset().await,
+            // Q23: the desktop's own model and reasoning routes (picker.rs).
+            Route::ModelPicker => self.request_picker("model"),
+            Route::ModelSet { spec } => self.op_set_session_model(spec, None, true),
+            Route::ReasoningStatus => self.request_reasoning_read(true),
+            Route::ReasoningSet(args) => {
+                let enforce = args.scope.as_deref() != Some("global");
+                self.op_set_reasoning(args.value, args.scope.unwrap_or_default(), enforce, true);
+            }
             Route::Deferred { name } => self.slash_notice(slash::deferred_notice(&name)),
             Route::Unknown { name } => self.slash_notice(slash::unknown_notice(&name)),
             Route::Gateway { name, command } => self.op_slash_gateway(&name, command).await,

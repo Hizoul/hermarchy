@@ -163,6 +163,36 @@ impl EngineTask {
             ChatOp::ClarifySubmit { prompt_id } => self.op_clarify_submit(prompt_id).await,
             ChatOp::ClarifyDismiss { prompt_id } => self.op_clarify_dismiss(prompt_id).await,
             ChatOp::FixturePrompts => self.emit_fixture_prompts().await,
+            ChatOp::SetSessionModel {
+                spec,
+                label,
+                notify,
+            } => self.op_set_session_model(spec, label, notify),
+            ChatOp::SessionModelSet {
+                runtime_id,
+                label,
+                notify,
+                result,
+            } => self.on_session_model_set(runtime_id, label, notify, result),
+            ChatOp::SetReasoning {
+                value,
+                scope,
+                enforce,
+                notify,
+            } => self.op_set_reasoning(value, scope, enforce, notify),
+            ChatOp::ReasoningSet {
+                runtime_id,
+                value,
+                notify,
+                result,
+            } => self.on_reasoning_set(runtime_id, value, notify, result),
+            ChatOp::ReasoningRead {
+                runtime_id,
+                notify,
+                result,
+            } => self.on_reasoning_read(runtime_id, notify, result),
+            ChatOp::RefreshModels => self.refresh_models(),
+            ChatOp::ModelsLoaded => self.mark_dirty(),
         }
     }
 }
