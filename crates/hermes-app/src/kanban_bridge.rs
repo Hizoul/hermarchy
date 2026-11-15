@@ -113,6 +113,94 @@ pub mod qobject {
             READ,
             NOTIFY = kanban_changed
         )]
+        // ── t_5bc81ab7 Inbox: the open work of every board the settings
+        // limit reads (one parallel array per row field), the settings list,
+        // the read failure and the read-only flag of an Inbox-opened detail. ──
+        #[qproperty(
+            QStringList,
+            inbox_ids,
+            cxx_name = "inboxIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_board_slugs,
+            cxx_name = "inboxBoardSlugs",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_board_labels,
+            cxx_name = "inboxBoardLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_short_ids,
+            cxx_name = "inboxShortIds",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_titles,
+            cxx_name = "inboxTitles",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_statuses,
+            cxx_name = "inboxStatuses",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_assignees,
+            cxx_name = "inboxAssignees",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_priorities,
+            cxx_name = "inboxPriorities",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_settings_slugs,
+            cxx_name = "inboxSettingsSlugs",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_settings_labels,
+            cxx_name = "inboxSettingsLabels",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_settings_picked,
+            cxx_name = "inboxSettingsPicked",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QString,
+            inbox_error,
+            cxx_name = "inboxError",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(bool, detail_readonly, cxx_name = "detailReadonly", READ, NOTIFY = kanban_changed)]
         #[qproperty(
             QString,
             selected_board_id,
@@ -563,6 +651,15 @@ pub mod qobject {
         #[cxx_name = "selectBoard"]
         fn select_board(self: Pin<&mut Self>, slug: &QString);
 
+        /// t_5bc81ab7: re-read the Inbox (the tab opens and Refresh).
+        fn refresh_inbox(self: Pin<&mut Self>);
+
+        /// t_5bc81ab7: pick or unpick a board in the Inbox settings list.
+        fn set_inbox_board(self: Pin<&mut Self>, slug: &QString, on: bool);
+
+        /// t_5bc81ab7: open a task from the Inbox inline (its own board).
+        fn open_inbox_task(self: Pin<&mut Self>, task_id: &QString, board: &QString);
+
         /// t_83fc458a: Alt+1..4 (1-based) select a visible board tab; a key
         /// for a tab that is not shown does nothing.
         #[qinvokable]
@@ -721,6 +818,19 @@ pub struct KanbanRust {
     /// t_83fc458a: every board as (slug, label, selected) in engine order; the
     /// tab and filter lists are derived from it by `publish_boards`.
     board_rows: Vec<(String, String, bool)>,
+    inbox_ids: QStringList,
+    inbox_board_slugs: QStringList,
+    inbox_board_labels: QStringList,
+    inbox_short_ids: QStringList,
+    inbox_titles: QStringList,
+    inbox_statuses: QStringList,
+    inbox_assignees: QStringList,
+    inbox_priorities: QStringList,
+    inbox_settings_slugs: QStringList,
+    inbox_settings_labels: QStringList,
+    inbox_settings_picked: QStringList,
+    inbox_error: QString,
+    detail_readonly: bool,
     board_tab_ids: QStringList,
     board_tab_labels: QStringList,
     board_tab_selected: QStringList,
@@ -826,6 +936,19 @@ impl KanbanRust {
             board_selected: QStringList::default(),
             selected_board_id: QString::default(),
             board_rows: Vec::new(),
+            inbox_ids: QStringList::default(),
+            inbox_board_slugs: QStringList::default(),
+            inbox_board_labels: QStringList::default(),
+            inbox_short_ids: QStringList::default(),
+            inbox_titles: QStringList::default(),
+            inbox_statuses: QStringList::default(),
+            inbox_assignees: QStringList::default(),
+            inbox_priorities: QStringList::default(),
+            inbox_settings_slugs: QStringList::default(),
+            inbox_settings_labels: QStringList::default(),
+            inbox_settings_picked: QStringList::default(),
+            inbox_error: QString::default(),
+            detail_readonly: false,
             board_tab_ids: QStringList::default(),
             board_tab_labels: QStringList::default(),
             board_tab_selected: QStringList::default(),
@@ -944,6 +1067,7 @@ impl qobject::Kanban {
                 .map(|((id, label), sel)| (id.clone(), label.clone(), sel == "true"))
                 .collect();
             publish_boards(rust);
+            publish_inbox(rust, &snapshot);
             rust.col_names = qsl_snap(snapshot.board.columns.iter().map(|c| c.name.clone()));
             rust.col_headers = qsl_snap(snapshot.board.columns.iter().map(|c| c.header.clone()));
             rust.col_slots = qsl_snap(snapshot.board.columns.iter().map(|c| c.slot.to_owned()));
@@ -1077,6 +1201,27 @@ impl qobject::Kanban {
 
     pub fn refresh(mut self: Pin<&mut Self>) {
         self.as_ref().rust().engine.load();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn refresh_inbox(mut self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.refresh_inbox();
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn set_inbox_board(mut self: Pin<&mut Self>, slug: &QString, on: bool) {
+        self.as_ref()
+            .rust()
+            .engine
+            .set_inbox_board(&slug.to_string(), on);
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn open_inbox_task(mut self: Pin<&mut Self>, task_id: &QString, board: &QString) {
+        self.as_ref()
+            .rust()
+            .engine
+            .open_inbox_task(&task_id.to_string(), &board.to_string());
         self.as_mut().kanban_changed();
     }
 
@@ -1314,6 +1459,25 @@ fn publish_boards(rust: &mut KanbanRust) {
     rust.board_filter_ids = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].0.clone()));
     rust.board_filter_labels = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].1.clone()));
     rust.board_filter_selected = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].2.to_string()));
+}
+
+/// t_5bc81ab7: publish the Inbox rows, the settings list and the read flags.
+fn publish_inbox(rust: &mut KanbanRust, snapshot: &KanbanSnapshot) {
+    let rows = &snapshot.inbox;
+    rust.inbox_ids = qsl_snap(rows.iter().map(|r| r.card.id.clone()));
+    rust.inbox_board_slugs = qsl_snap(rows.iter().map(|r| r.board_slug.clone()));
+    rust.inbox_board_labels = qsl_snap(rows.iter().map(|r| r.board_label.clone()));
+    rust.inbox_short_ids = qsl_snap(rows.iter().map(|r| r.card.short_id.clone()));
+    rust.inbox_titles = qsl_snap(rows.iter().map(|r| r.card.title.clone()));
+    rust.inbox_statuses = qsl_snap(rows.iter().map(|r| r.card.status.clone()));
+    rust.inbox_assignees = qsl_snap(rows.iter().map(|r| r.card.assignee.clone()));
+    rust.inbox_priorities = qsl_snap(rows.iter().map(|r| r.card.priority.clone()));
+    let settings = &snapshot.inbox_settings;
+    rust.inbox_settings_slugs = qsl_snap(settings.iter().map(|s| s.0.clone()));
+    rust.inbox_settings_labels = qsl_snap(settings.iter().map(|s| s.1.clone()));
+    rust.inbox_settings_picked = qsl_snap(settings.iter().map(|s| s.2.to_string()));
+    rust.inbox_error = QString::from(snapshot.inbox_error.as_str());
+    rust.detail_readonly = snapshot.detail_readonly;
 }
 
 /// Publish the cursor as the flat/column indices QML draws from.

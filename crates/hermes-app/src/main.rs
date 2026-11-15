@@ -29,6 +29,7 @@ mod kanban;
 mod kanban_boards;
 mod kanban_bridge;
 mod kanban_events;
+mod kanban_inbox;
 mod kanban_log;
 mod kanban_nav;
 mod keys;

@@ -62,6 +62,7 @@ use tokio::sync::mpsc as tio_mpsc;
 
 use crate::connect::AUTH_STALE_MESSAGE;
 use crate::kanban_events::{EventsClient, TailDebug, TailStatus};
+use crate::kanban_inbox;
 use crate::kanban_log::{
     LOG_TAIL_DEFAULT, LOG_TAIL_FULL, content_digest, meta_line, strip_ansi, truncation_note,
 };
@@ -972,6 +973,12 @@ pub enum KanbanOp {
     /// ── E2.5 task detail + actions ──
     /// Open the drill-in detail (typed `get_task` — engine-own truth).
     Open { task_id: String },
+    /// t_5bc81ab7: re-read every board the Inbox reads (open work only).
+    RefreshInbox,
+    /// t_5bc81ab7: the Inbox settings list — pick or unpick one board.
+    SetInboxBoard { slug: String, on: bool },
+    /// t_5bc81ab7: open a task from the Inbox, read against its own board.
+    OpenInbox { task_id: String, board: String },
     /// Pop the drill-in page (state drop; the board snapshot is untouched).
     CloseDetail,
     /// The composer's submit: comment POST, then detail re-fetch (mobile
@@ -1100,6 +1107,22 @@ pub struct KanbanSnapshot {
     pub detail_comment_wire: String,
     /// t_4379e8a5: the maximized live log (closed = `open: false`).
     pub log_live: LogLive,
+    /// t_5bc81ab7: the Inbox rows (every board the limit reads, open work only).
+    pub inbox: Vec<InboxRow>,
+    /// The Inbox settings list: (slug, label, picked) for every board.
+    pub inbox_settings: Vec<(String, String, bool)>,
+    /// Names of boards the Inbox could not read ("" = none).
+    pub inbox_error: String,
+    /// The open detail came from the Inbox: read-only (no board mutations).
+    pub detail_readonly: bool,
+}
+
+/// t_5bc81ab7: one Inbox row — the card plus the board it lives on.
+#[derive(Debug, Clone)]
+pub struct InboxRow {
+    pub board_slug: String,
+    pub board_label: String,
+    pub card: KanbanCardView,
 }
 
 #[derive(Default)]
@@ -1195,6 +1218,13 @@ struct EngineTask {
     profiles: Option<ProfileStore>,
     // ── view state ──
     boards: Vec<KanbanBoard>,
+    /// t_5bc81ab7: the Inbox settings limit (`None` = every board).
+    inbox_limit: Option<Vec<String>>,
+    inbox_rows: Vec<InboxRow>,
+    inbox_error: String,
+    /// The board an Inbox-opened detail was read from (`None` = the
+    /// selected board). Board mutations are refused while it is set.
+    detail_board: Option<String>,
     /// The selected board slug (the mobile in-memory preferences parity;
     /// disk persistence is a recorded delta).
     selected_board: Option<String>,
@@ -1265,6 +1295,10 @@ fn engine_task(
         wired_profile_id: None,
         profiles: None,
         boards: Vec::new(),
+        inbox_limit: None,
+        inbox_rows: Vec::new(),
+        inbox_error: String::new(),
+        detail_board: None,
         selected_board: None,
         columns: Vec::new(),
         collapse: HashMap::new(),
@@ -1343,6 +1377,24 @@ impl KanbanEngine {
     pub fn select_board(&self, slug: &str) {
         let _ = self.ops.send(Inbox::Op(KanbanOp::SelectBoard {
             slug: slug.to_owned(),
+        }));
+    }
+
+    pub fn refresh_inbox(&self) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::RefreshInbox));
+    }
+
+    pub fn set_inbox_board(&self, slug: &str, on: bool) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::SetInboxBoard {
+            slug: slug.to_owned(),
+            on,
+        }));
+    }
+
+    pub fn open_inbox_task(&self, task_id: &str, board: &str) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::OpenInbox {
+            task_id: task_id.to_owned(),
+            board: board.to_owned(),
         }));
     }
 
@@ -1569,6 +1621,10 @@ impl EngineTask {
             detail_log_hint: detail.log_hint,
             detail_action_wire: self.detail_wire_action.clone(),
             detail_comment_wire: self.detail_wire_comment.clone(),
+            inbox: self.inbox_rows.clone(),
+            inbox_settings: self.inbox_settings(),
+            inbox_error: self.inbox_error.clone(),
+            detail_readonly: self.detail_board.is_some(),
             log_live: self
                 .log_view
                 .as_ref()
@@ -1640,6 +1696,9 @@ impl EngineTask {
             KanbanOp::BackstopTick => self.op_backstop_tick(),
             KanbanOp::Nudge => self.op_arm_nudge(),
             KanbanOp::Open { task_id } => self.op_open(task_id).await,
+            KanbanOp::RefreshInbox => self.op_refresh_inbox().await,
+            KanbanOp::SetInboxBoard { slug, on } => self.op_set_inbox_board(slug, on).await,
+            KanbanOp::OpenInbox { task_id, board } => self.op_open_inbox(task_id, board).await,
             KanbanOp::CloseDetail => self.op_close_detail(),
             KanbanOp::SubmitComment { text } => self.op_submit_comment(text).await,
             KanbanOp::ApplyAnswer { text } => self.op_apply_answer(text).await,
@@ -1899,6 +1958,8 @@ impl EngineTask {
     async fn op_load(&mut self) {
         if self.fixture {
             self.fixture_reload();
+            // t_5bc81ab7: the Inbox reads the boards, so it re-reads once they exist.
+            self.op_refresh_inbox().await;
             return;
         }
         // The rest borrow is HOISTED: it ends when the owned result
@@ -1919,6 +1980,7 @@ impl EngineTask {
                 self.error = String::new();
                 self.error_auth_stale = false;
                 self.mark_dirty();
+                self.op_refresh_inbox().await;
                 let previous = self.selected_board.clone();
                 match target_board_index(
                     &self.boards,
@@ -2013,6 +2075,89 @@ impl EngineTask {
         self.loading = false;
         self.error = String::new();
         self.error_auth_stale = false;
+    }
+
+    /// t_5bc81ab7: read every board the Inbox reads and keep its open work.
+    /// A board that fails keeps the others; its name rides `inbox_error`.
+    async fn op_refresh_inbox(&mut self) {
+        let slugs: Vec<String> = self.boards.iter().map(|b| b.id.clone()).collect();
+        let indices = kanban_inbox::inbox_board_indices(&slugs, self.inbox_limit.as_deref());
+        let mut rows = Vec::new();
+        let mut failed = Vec::new();
+        for index in indices {
+            let board = self.boards[index].clone();
+            let body = if self.fixture {
+                Ok(self.fixture_board_response(&board.id))
+            } else {
+                match self.rest.as_ref() {
+                    Some(rest) => {
+                        rest.get_kanban_board(Some(&board.id), false, None, None, None)
+                            .await
+                    }
+                    None => break,
+                }
+            };
+            match body {
+                Ok(body) => {
+                    for column in &body.columns {
+                        for task in &column.tasks {
+                            if kanban_inbox::status_in_inbox(&task.status) {
+                                rows.push(InboxRow {
+                                    board_slug: board.id.clone(),
+                                    board_label: board.display_name(),
+                                    card: card_view(task),
+                                });
+                            }
+                        }
+                    }
+                }
+                Err(_) => failed.push(board.display_name()),
+            }
+        }
+        kanban_inbox::order_rows(&mut rows, |row: &InboxRow| row.card.status.as_str());
+        self.inbox_rows = rows;
+        self.inbox_error = if failed.is_empty() {
+            String::new()
+        } else {
+            format!("Inbox could not read: {}", failed.join(", "))
+        };
+        self.mark_dirty();
+    }
+
+    /// t_5bc81ab7: pick or unpick one board in the Inbox settings list.
+    async fn op_set_inbox_board(&mut self, slug: String, on: bool) {
+        let slugs: Vec<String> = self.boards.iter().map(|b| b.id.clone()).collect();
+        let mut picked: Vec<String> = match &self.inbox_limit {
+            None => slugs.clone(),
+            Some(limit) => limit.clone(),
+        };
+        picked.retain(|picked_slug| *picked_slug != slug);
+        if on {
+            picked.push(slug);
+        }
+        self.inbox_limit = kanban_inbox::normalised_limit(&slugs, picked);
+        self.op_refresh_inbox().await;
+    }
+
+    /// t_5bc81ab7: open a task from the Inbox against its own board. The
+    /// board selection stays where it was.
+    async fn op_open_inbox(&mut self, task_id: String, board: String) {
+        self.detail_board = Some(board);
+        self.open_task_detail(&task_id).await;
+    }
+
+    /// Every board with its picked flag (no limit = all picked).
+    fn inbox_settings(&self) -> Vec<(String, String, bool)> {
+        self.boards
+            .iter()
+            .map(|board| {
+                let picked = match &self.inbox_limit {
+                    None => true,
+                    Some(limit) => limit.contains(&board.id),
+                };
+                (board.id.clone(), board.display_name(), picked)
+            })
+            .collect()
     }
 
     async fn op_select_board(&mut self, slug: String) {
@@ -2271,11 +2416,13 @@ impl EngineTask {
     /// Open the drill-in detail: the typed `get_task` fetch →
     /// [`detail_view_from`]. Never reads the board snapshot's vectors.
     async fn op_open(&mut self, task_id: String) {
+        self.detail_board = None;
         self.open_task_detail(&task_id).await;
     }
 
     fn op_close_detail(&mut self) {
         self.detail = None;
+        self.detail_board = None;
         // Closing the detail closes the maximized log with it.
         self.log_view = None;
         self.mark_dirty();
@@ -2381,7 +2528,10 @@ impl EngineTask {
             self.fixture_open_detail(task_id);
             return;
         }
-        let board = self.selected_board.clone();
+        let board = self
+            .detail_board
+            .clone()
+            .or_else(|| self.selected_board.clone());
         if let Some(detail) = self.detail.as_mut() {
             detail.busy = true;
         }
@@ -2479,6 +2629,9 @@ impl EngineTask {
     /// Comment submit (mobile KanbanTaskViewModel.addComment 489-518): POST,
     /// then detail re-fetch ONLY (no board reload, no nudge).
     async fn op_submit_comment(&mut self, text: String) {
+        if self.detail_board.is_some() {
+            return;
+        }
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -2496,6 +2649,9 @@ impl EngineTask {
     /// action, then the mutation aftermath (board re-snapshot + detail
     /// re-fetch + nudge). A comment failure aborts before the PATCH.
     async fn op_apply_answer(&mut self, text: String) {
+        if self.detail_board.is_some() {
+            return;
+        }
         let text = text.trim();
         if text.is_empty() {
             return;
@@ -2519,6 +2675,9 @@ impl EngineTask {
     /// A detail action button (mobile `moveTask` gate): parsed action,
     /// local gate refusal NEVER reaches the wire.
     async fn op_apply_action(&mut self, action_label: &str, summary: &str) {
+        if self.detail_board.is_some() {
+            return;
+        }
         let Some(task_id) = self.detail.as_ref().map(|detail| detail.id.clone()) else {
             self.detail_error_no_detail("No task detail is open.");
             return;
