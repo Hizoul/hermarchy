@@ -101,6 +101,10 @@ HScrollView {
                 // typed draft keeps them for the caret).
                 forward = area.text.length === 0
             }
+            // Q23: Alt+M / Alt+R open the model and reasoning pickers from the
+            // composer, so the letters never reach the TextArea.
+            if ((k === Qt.Key_M || k === Qt.Key_R) && (event.modifiers & Qt.AltModifier))
+                forward = true
             // Q10: while a prompt waits, Tab (focus into the prompt) and every
             // Alt chord (Alt+Y/N, Alt+1..9) reach the registry even from here.
             if (chat.promptIds.length > 0

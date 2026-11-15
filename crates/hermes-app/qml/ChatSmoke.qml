@@ -95,6 +95,24 @@ ApplicationWindow {
         }
     }
 
+    // Card Q23: the model and reasoning picker under test, as ChatScreen hosts
+    // it above the composer. The smoke drives it through its command function
+    // (the registry keys reach it through ChatScreen in the app).
+    ChatPicker {
+        id: pickerSmoke
+        chat: chat
+        shell: shell
+        x: 0
+        y: 300
+        width: 640
+    }
+    Connections {
+        target: pickerSmoke
+        function onOpenChanged() {
+            shell.setPickerOpen(pickerSmoke.open)
+        }
+    }
+
     // Card t_517f88be: the real shell sink, routed the way ChatScreen routes
     // chat-scope commands (prompt blocks first, then the transcript). A
     // command neither takes is declined, so handleKey reports it unhandled.
@@ -813,7 +831,7 @@ ApplicationWindow {
             // gateway's /usage (the fixture catalog).
             root.slashText = "/"
             var names = slashNames()
-            check(slashSmoke.open && names.join(" ") === "/help /interrupt /model /new /stop /usage",
+            check(slashSmoke.open && names.join(" ") === "/help /interrupt /model /new /reasoning /stop /usage",
                   "Q11: typing / opens the popup with the menu", names.join(" "))
             check(shell.handleKey(Qt.Key_Down, 0, "") === true && slashSmoke.index === 1,
                   "Q11: Down selects the next row", String(slashSmoke.index))
@@ -913,8 +931,70 @@ ApplicationWindow {
             if (chat.turning)
                 return
             // Advance first so a nested event pump cannot re-enter this step.
-            root.step = 150
+            root.step = 135
             root.checkTranscriptKeys()
+            return
+        }
+        // Card Q23: the model and reasoning pickers, through their commands.
+        // Each waiting step returns until the fixture engine's snapshot lands.
+        case 135: {
+            pickerSmoke.show("model")
+            check(pickerSmoke.open && pickerSmoke.items.length === 3,
+                  "Q23: the model picker lists the catalog", pickerSmoke.items.length)
+            pickerSmoke.command("chat.picker_down")
+            check(pickerSmoke.index === 1, "Q23: Down moves the picker selection", pickerSmoke.index)
+            pickerSmoke.command("chat.picker_commit")
+            check(!pickerSmoke.open, "Q23: Enter chooses and closes the model picker")
+            root.step = 136
+            return
+        }
+        case 136: {
+            if (chat.sessionModel !== "nous/plain-y")
+                return
+            check(!chat.reasoningSupported && chat.reasoningLabel === "No reasoning",
+                  "Q23: a model without reasoning disables the reasoning side",
+                  chat.reasoningLabel)
+            pickerSmoke.show("reasoning")
+            check(pickerSmoke.open && pickerSmoke.items.length === 0,
+                  "Q23: a model without reasoning offers no level")
+            pickerSmoke.command("chat.picker_cancel")
+            check(!pickerSmoke.open, "Q23: Esc closes the reasoning picker")
+            pickerSmoke.show("model")
+            pickerSmoke.command("chat.picker_commit")  // index 0: nous/glm-x
+            check(!pickerSmoke.open, "Q23: the model picker closes on a choice")
+            root.step = 137
+            return
+        }
+        case 137: {
+            if (chat.sessionModel !== "nous/glm-x")
+                return
+            check(chat.reasoningSupported && chat.reasoningLabel === "Default",
+                  "Q23: a model with reasoning enables the side at its default",
+                  chat.reasoningLabel)
+            pickerSmoke.show("reasoning")
+            check(pickerSmoke.items.length === 7,
+                  "Q23: reasoning that cannot be turned off offers seven levels",
+                  pickerSmoke.items.length)
+            for (var i = 0; i < 3; i++)
+                pickerSmoke.command("chat.picker_down")
+            check(pickerSmoke.items[pickerSmoke.index].level === "high",
+                  "Q23: Down reaches the high level")
+            pickerSmoke.command("chat.picker_commit")
+            check(!pickerSmoke.open, "Q23: Enter closes the reasoning picker")
+            root.step = 138
+            return
+        }
+        case 138: {
+            if (chat.reasoningLevel !== "high")
+                return
+            check(chat.reasoningLabel === "High" && !chat.reasoningPending,
+                  "Q23: the chosen level shows on the pill", chat.reasoningLabel)
+            pickerSmoke.show("reasoning")
+            pickerSmoke.command("chat.picker_down")
+            pickerSmoke.command("chat.picker_cancel")
+            check(!pickerSmoke.open && chat.reasoningLevel === "high",
+                  "Q23: Esc closes the reasoning picker without a write")
+            root.step = 150
             return
         }
         case 150: {

@@ -61,7 +61,7 @@ Item {
                           "selection starts at the first row",
                           shell.paletteIndex)
             driver.expect(
-                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,shell.screen_next,shell.screen_prev,app.zoom_in,app.zoom_out,app.zoom_reset,app.toggle_rail,app.toggle_desktop_notifications,app.settings,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,chat.toggle_blocks,app.new_chat,chat.open_switcher,chat.slash_next,chat.slash_prev,chat.slash_accept,chat.slash_close,chat.transcript_up,chat.transcript_down,chat.transcript_first,chat.transcript_last,chat.transcript_toggle,chat.transcript_leave,chat.transcript_copy,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.queue,chat.toggle_processes,chat.switch_prev,chat.switch_next,app.refresh",
+                shell.paletteIds.join(",") === "nav.chat,nav.sessions,nav.connect,nav.logs,nav.cron,nav.kanban,nav.settings,nav.analytics,shell.screen_next,shell.screen_prev,app.zoom_in,app.zoom_out,app.zoom_reset,app.toggle_rail,app.toggle_desktop_notifications,app.settings,chat.focus_composer,app.open_palette,app.quit,chat.page_up,chat.page_down,chat.scroll_top,chat.scroll_bottom,chat.copy_last_agent,chat.toggle_blocks,app.new_chat,chat.open_switcher,chat.model_picker,chat.reasoning_picker,chat.slash_next,chat.slash_prev,chat.slash_accept,chat.slash_close,chat.transcript_up,chat.transcript_down,chat.transcript_first,chat.transcript_last,chat.transcript_toggle,chat.transcript_leave,chat.transcript_copy,chat.send,chat.recall_prev,chat.recall_next,chat.escape,chat.interrupt,chat.queue,chat.toggle_processes,chat.switch_prev,chat.switch_next,app.refresh",
                 "registry order before filtering (Q7: 8 shell rows added)")
         },
         // ── typing edits the Rust-owned buffer and filters ──
@@ -69,14 +69,21 @@ Item {
             driver.typeText("conn")
             driver.expect(shell.paletteQuery === "conn",
                           "typing writes the query buffer", shell.paletteQuery)
-            driver.expect(shell.paletteIds.length === 1
+            // Q23: "conn" also matches chat.reasoning_picker (a subsequence hit,
+            // like any fuzzy match); nav.connect still ranks first.
+            driver.expect(shell.paletteIds.length === 2
                           && shell.paletteIds[0] === "nav.connect",
-                          "fuzzy filter narrows to nav.connect")
+                          "fuzzy filter narrows to nav.connect first")
         },
         function() {
+            // Two rows now: Down moves to the second, Up returns to nav.connect.
             shell.handleKey(driver.keyDown, 0, "")
+            driver.expect(shell.paletteIndex === 1,
+                          "Down moves to the second row",
+                          shell.paletteIndex)
+            shell.handleKey(driver.keyUp, 0, "")
             driver.expect(shell.paletteIndex === 0,
-                          "Down clamps on a single-row list",
+                          "Up returns to the first row",
                           shell.paletteIndex)
         },
         // ── Enter executes the selected command ──
@@ -135,8 +142,8 @@ Item {
             shell.handleKey(driver.keyQuestion, 0, "?")
             for (var i = 0; i < 50; i++)
                 shell.handleKey(driver.keyDown, 0, "")
-            driver.expect(shell.paletteIndex === 47,
-                          "Down clamps at the last of 48 chat rows (Q7 table + Q8 toggle + Q11 slash popup + queue + t_01bee4c7 transcript keys + Q22 copy)",
+            driver.expect(shell.paletteIndex === 49,
+                          "Down clamps at the last of 50 chat rows (Q7 table + Q8 toggle + Q11 slash popup + queue + t_01bee4c7 transcript keys + Q22 copy + Q23 pickers)",
                           shell.paletteIndex)
             for (var j = 0; j < 50; j++)
                 shell.handleKey(driver.keyUp, 0, "")

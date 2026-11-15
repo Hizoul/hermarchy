@@ -188,6 +188,10 @@ Window {
     // its capped height, so the capture shows the scrolled field.
     readonly property int draftLines: parseInt(argAfter("--draft-lines", 1)) || 0
     property bool draftStaged: false
+    // Q23: `--picker model|reasoning` (chat only) opens that picker over the
+    // composer and waits until it is on screen.
+    readonly property string pickerWanted: argAfter("--picker", 1)
+    property bool pickerStaged: false
     property int promptStage: 0
     // Card t_01bee4c7: `--keys <list>` (chat only) sends keys through the shell
     // sink once the turn has settled, after the transcript takes focus. Names:
@@ -280,6 +284,17 @@ Window {
         return pageLoader.item.slashPopupOpen
     }
 
+    function pumpPicker() {
+        if (pageLoader.item === null)
+            return false
+        if (!pickerStaged) {
+            pickerStaged = true
+            pageLoader.item.openPickerForCapture(pickerWanted)
+        }
+        lastState = "picker open=" + pageLoader.item.pickerOpen
+        return pageLoader.item.pickerOpen
+    }
+
     function pumpDraft() {
         if (pageLoader.item === null)
             return false
@@ -348,6 +363,8 @@ Window {
                 }
                 sendKeys()
             }
+            if (pickerWanted.length > 0)
+                return pumpPicker()
             return slashWanted.length === 0 || pumpSlash()
         case "sessions":
             lastState = "sessions refreshSeq=" + sessions.refreshSeq

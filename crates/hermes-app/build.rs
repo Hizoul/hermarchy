@@ -58,6 +58,7 @@ fn main() {
                 "qml/ChatPromptBlock.qml",
                 // Card Q11 slash-command popup above the composer:
                 "qml/SlashPopup.qml",
+                "qml/ChatPicker.qml",
                 // Card E1.3 processes panel:
                 "qml/ProcessesPanel.qml",
                 // Card E1.2 sessions:

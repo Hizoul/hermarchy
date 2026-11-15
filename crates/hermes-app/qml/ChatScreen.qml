@@ -52,6 +52,8 @@ Item {
     // Chatsmoke skips it — fixture mode has no profile store and the smoke
     // must stay configuration-dir-free.
     Component.onCompleted: {
+        // Q23: a picker request published before this screen existed stays shut.
+        root.lastPickerRequest = chat.pickerRequest
         if (!chat.chatsmoke)
             chat.activate("")
         root.draftKey = chat.storedId
@@ -97,6 +99,21 @@ Item {
 
     // The bridge's bound session changed (open, new, first send): save the
     // composer text under the old key and load the new session's draft.
+    // Q23: open a picker. The reasoning picker needs a model that takes a
+    // reasoning level and no write in flight; the model picker refreshes the
+    // catalog it shows.
+    function openPicker(which) {
+        if (which === "reasoning" && !(chat.reasoningSupported && !chat.reasoningPending))
+            return
+        if (which === "model")
+            chat.refreshModelCatalog()
+        picker.show(which)
+    }
+
+    // Q23: the last picker request the bridge published ("kind#n"); a new
+    // value opens the picker once. Seeded at start so an old request stays shut.
+    property string lastPickerRequest: ""
+
     function syncDraft() {
         if (chat.storedId === root.draftKey)
             return
@@ -290,6 +307,21 @@ Item {
         // while a turn streams), plain Enter is a newline. Only the keys the
         // composer cannot leave to the registry are forwarded here (see
         // Keys.onPressed); everything else bubbles to the shell key sink. ──
+        // Q23: the model / reasoning picker, above the composer (opened by the
+        // pills, Alt+M / Alt+R, or /model and /reasoning typed alone).
+        ChatPicker {
+            id: picker
+            chat: root.bridge
+            shell: shell
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spaceSm
+            Layout.rightMargin: Theme.spaceSm
+            onClosed: (refocus) => {
+                if (refocus)
+                    composer.input.forceActiveFocus()
+            }
+        }
+
         // Card Q11: the slash-command popup sits right above the composer.
         SlashPopup {
             id: slashPopup
@@ -308,19 +340,38 @@ Item {
             onSubmitRequested: root.submit()
         }
 
-        // ── composer toolbar: the session's model (mobile currentSessionModel).
-        // Follows live session.usage and the /model reset echo.
-        Label {
-            id: composerModel
-            objectName: "composerModel"
-            visible: chat.sessionModel.length > 0
+        // ── composer pills (Q23; mobile ComposerToolbar's model + reasoning
+        // pill). The model side shows the session's model (live session.usage
+        // and the /model echo) and opens the model picker; the reasoning side
+        // shows the level, says "No reasoning" for a model without it (and is
+        // disabled then), and opens the reasoning picker. Both are Tab stops.
+        RowLayout {
             Layout.fillWidth: true
             Layout.leftMargin: Theme.spaceSm
             Layout.rightMargin: Theme.spaceSm
-            text: qsTr("Model: %1").arg(chat.sessionModel)
-            color: Theme.colorTextDim
-            font.pixelSize: Theme.fontSmall
-            elide: Text.ElideRight
+            spacing: Theme.spaceSm
+
+            HButton {
+                id: modelPill
+                objectName: "composerModel"
+                activeFocusOnTab: true
+                Layout.maximumWidth: parent.width * 0.6
+                text: chat.sessionModel.length > 0 ? qsTr("Model: %1").arg(chat.sessionModel)
+                                                    : qsTr("Model")
+                onClicked: root.openPicker("model")
+            }
+            HButton {
+                id: reasoningPill
+                objectName: "composerReasoning"
+                activeFocusOnTab: true
+                enabled: chat.reasoningSupported && !chat.reasoningPending && chat.canSubmit
+                text: chat.reasoningSupported ? qsTr("Reasoning: %1").arg(chat.reasoningLabel)
+                                              : chat.reasoningLabel
+                onClicked: root.openPicker("reasoning")
+            }
+            Item {
+                Layout.fillWidth: true
+            }
         }
 
         RowLayout {
@@ -405,6 +456,9 @@ Item {
             // Card Q11: the slash popup's keys first (open popup only).
             if (slashPopup.command(command))
                 return
+            // Q23: the open picker's keys first (open picker only).
+            if (picker.command(command))
+                return
             switch (command) {
             case "chat.send":
                 if (composer.input.activeFocus)
@@ -448,6 +502,12 @@ Item {
             case "chat.toggle_processes":
                 root.processesOpen = !root.processesOpen
                 break
+            case "chat.model_picker":
+                root.openPicker("model")
+                break
+            case "chat.reasoning_picker":
+                root.openPicker("reasoning")
+                break
             default:
                 // Q10 prompt commands run on the inline blocks first; any
                 // other chat command is the transcript's. A command neither
@@ -466,6 +526,24 @@ Item {
         function onChatChanged() {
             root.syncDraft()
             root.reportPrompts()
+            // Q23: a typed /model or /reasoning opens its picker; an open
+            // picker re-reads its rows (the catalog or the level set arrived).
+            if (chat.pickerRequest !== root.lastPickerRequest) {
+                root.lastPickerRequest = chat.pickerRequest
+                const which = chat.pickerRequest.split("#")[0]
+                if (which === "model" || which === "reasoning")
+                    root.openPicker(which)
+            }
+            if (picker.open)
+                picker.reload()
+        }
+    }
+
+    // Q23: the registry's picker keys are live only while a picker is open.
+    Connections {
+        target: picker
+        function onOpenChanged() {
+            shell.setPickerOpen(picker.open)
         }
     }
 
@@ -477,7 +555,10 @@ Item {
             shell.setSlashOpen(slashPopup.open)
         }
     }
-    Component.onDestruction: shell.setSlashOpen(false)
+    Component.onDestruction: {
+        shell.setSlashOpen(false)
+        shell.setPickerOpen(false)
+    }
 
     // Card Q11 (screenshot / demo staging): put `text` in the composer with
     // focus, which opens the slash popup for a command prefix.
@@ -490,6 +571,12 @@ Item {
     function focusTranscript() {
         transcript.flick.forceActiveFocus()
     }
+    // Q23 capture staging (Screenshot.qml `--picker`): open a picker by kind.
+    readonly property bool pickerOpen: picker.open
+    function openPickerForCapture(which) {
+        openPicker(which)
+    }
+
     function stageComposer(text) {
         composer.text = text
         composer.cursorPosition = composer.length
