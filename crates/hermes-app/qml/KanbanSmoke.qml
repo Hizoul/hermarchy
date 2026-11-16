@@ -90,6 +90,12 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // t_de2f93d2: the Inbox card the smoke opens (row index + task id).
+    property int inboxIndex: 0
+    property string inboxId: ""
+    property int inboxTries: 0
+    // t_de2f93d2: count of driver steps that threw (the first one fails the run).
+    property int thrown: 0
     // t_4379e8a5: live-log probes (poll counts, revisions, a wall-clock stamp).
     property int pollsAtOpen: -1
     property int revAtOpen: 0
@@ -112,7 +118,18 @@ ApplicationWindow {
         repeat: true
         onTriggered: {
             kanban.pumpKanban()
-            root.advance()
+            try {
+                root.advance()
+            } catch (e) {
+                // t_de2f93d2: a step that throws (e.g. a non-invokable bridge
+                // call) must fail the run now, not stall into the watchdog.
+                if (root.thrown === 0) {
+                    root.failures++
+                    root.report.push("FAIL driver threw at step " + root.step + ": " + e)
+                    root.finish()
+                }
+                root.thrown++
+            }
         }
     }
 
@@ -1032,6 +1049,99 @@ ApplicationWindow {
             check(kanban.logPolls === root.pollsClosed,
                   "polling stops on exit: no poll 6 s after Esc",
                   root.pollsClosed + "->" + kanban.logPolls)
+            root.step = 69
+            return
+        }
+        case 69: {
+            // ── t_de2f93d2: the Inbox card opens its detail (read-only) ──
+            pageLoader.item.popDetail()
+            root.step = 70
+            return
+        }
+        case 70: {
+            if (pageLoader.item.drillDepth !== 1 || kanban.detailTaskId.length > 0)
+                return
+            pageLoader.item.showInbox()
+            if (kanban.inboxIds.length === 0 && kanban.inboxError.length === 0 && root.inboxTries++ < 200)
+                return
+            root.report.push("info inbox ids=" + kanban.inboxIds.join(",") + " slugs=" + kanban.inboxBoardSlugs.join(",") + " error=" + kanban.inboxError)
+            if (kanban.inboxIds.length === 0) {
+                root.failures++
+                root.report.push("FAIL the Inbox lists open cards from the fixture boards")
+                root.finish()
+                return
+            }
+            root.inboxIndex = 0
+            root.inboxId = kanban.inboxIds[0]
+            root.step = 71
+            return
+        }
+        case 71: {
+            pageLoader.item.openInboxCard(root.inboxIndex)
+            root.step = 72
+            return
+        }
+        case 72: {
+            if (pageLoader.item.drillDepth !== 2 || kanban.detailBusy)
+                return
+            check(kanban.detailTaskId === root.inboxId,
+                  "the Inbox card opens its own detail",
+                  kanban.detailTaskId + " vs " + root.inboxId)
+            check(kanban.detailTitle.length > 0 && kanban.detailError.length === 0,
+                  "the Inbox detail renders its title (no error)",
+                  "title=" + kanban.detailTitle + " error=" + kanban.detailError)
+            check(kanban.detailReadonly === true,
+                  "the Inbox detail is read-only", String(kanban.detailReadonly))
+            root.step = 73
+            return
+        }
+        case 73: {
+            // Esc returns to the Inbox with the cursor on the same row.
+            shell.handleKey(Qt.Key_Escape, 0, "")
+            root.step = 74
+            return
+        }
+        case 74: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(pageLoader.item.inboxShown
+                  && pageLoader.item.inboxCursor === root.inboxIndex,
+                  "Esc returns to the Inbox on the same row",
+                  "shown=" + pageLoader.item.inboxShown + " cursor=" + pageLoader.item.inboxCursor)
+            if (kanban.inboxIds.length < 2) {
+                root.finish()
+                return
+            }
+            // Enter on the cursor row opens THAT row (the keyboard path).
+            pageLoader.item.command("kanban.move_down")
+            root.step = 75
+            return
+        }
+        case 75: {
+            if (pageLoader.item.inboxCursor !== root.inboxIndex + 1)
+                return
+            pageLoader.item.command("kanban.open")
+            root.step = 76
+            return
+        }
+        case 76: {
+            if (pageLoader.item.drillDepth !== 2 || kanban.detailBusy)
+                return
+            check(kanban.detailTaskId === kanban.inboxIds[root.inboxIndex + 1]
+                  && kanban.detailTitle.length > 0 && kanban.detailReadonly === true,
+                  "Enter opens the Inbox cursor row (read-only, title loaded)",
+                  kanban.detailTaskId + " title=" + kanban.detailTitle)
+            shell.handleKey(Qt.Key_Escape, 0, "")
+            root.step = 77
+            return
+        }
+        case 77: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(pageLoader.item.inboxShown
+                  && pageLoader.item.inboxCursor === root.inboxIndex + 1,
+                  "Esc after Enter returns to the Inbox on that same row",
+                  "cursor=" + pageLoader.item.inboxCursor)
             root.finish()
             return
         }
