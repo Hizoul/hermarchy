@@ -161,3 +161,31 @@ Run these on the Omarchy host with the real dashboard.
 - [ ] verify a multi-question clarify against the live gateway: a 3-question clarify answered by keyboard replies with one `{answers: {qid: text}}` body, the locked answer included and multi-select picks joined in pick order (docs/protocol-notes.md, Approvals + clarify). The offscreen smoke asserts the same wire body from the fixture.
 - [ ] Alt+1..9 in a batch clarify (the bot-screen driver cannot send Alt); the registry tests cover the mapping only.
 - [ ] Space typed in the composer while a prompt is pending still inserts a space (t_517f88be bug 7). The shell sink now reports a declined Space as unhandled, which ChatSmoke asserts; the composer side needs a real key event, so it is open for the owner or an orchestrator run. Composer side fixed in t_3db2cca7 (ChatComposer forwards a Space while a prompt waits; offscreen ChatSmoke sends real key events and checks both paths). The live key check stays open.
+
+### Kanban tab and Inbox settings (t_beb2a1fe)
+
+Two independent settings, both in `window.json` (the app's existing desktop
+settings file, `chrome.rs`; no new file format):
+
+- `kanbanInboxBoards`: the Inbox pick. `null` (the default) reads every board.
+  Before this card the pick was in memory only; it is persisted now.
+- `kanbanHiddenTabs`: the slugs hidden from the board tab row. A hidden board
+  stays in the Inbox pick and in the chooser.
+
+Rules (pure, unit-tested in `kanban_tabs.rs` and `kanban_inbox.rs`):
+
+- At least one tab board stays visible. The chooser locks the last one.
+- A hidden board that is selected falls back to the first visible tab. The
+  Inbox view is not changed by this.
+- Unknown slugs (boards removed from the engine) are ignored on read and
+  dropped on the next save.
+- Alt+1..4 map to the visible tabs.
+- The "…" tab shows whenever a board exists. It opens the jump filter, which
+  lists visible boards only. "Choose tab boards…" in the same popup swaps the
+  list for checkboxes over every board.
+- The Inbox "Inbox boards…" panel uses real checkboxes with a hover state.
+
+The shell keeps the Kanban fields when it rewrites `window.json` (`carry_over`).
+Kanbansmoke writes to a scratch file in the temp dir, never the owner's file.
+Smoke steps 75-85 cover hide/show, Alt+1, fallback, both settings across a
+simulated restart (`reloadKanbanPrefs`), and the empty Inbox pick.
