@@ -133,6 +133,20 @@ async fn model_options_sends_both_bool_defaults_and_decodes_providers() {
     server.verify().await;
 }
 
+/// The configured default rides top-level on `model.options` (contract
+/// `ModelOptionsResult.provider` / `.model`); absent keys decode as None.
+#[test]
+fn model_options_decodes_the_configured_default() {
+    let with = serde_json::from_value::<ModelOptionsResponse>(json!({
+        "providers": [], "provider": "nous", "model": "glm-x"
+    }))
+    .unwrap();
+    assert_eq!(with.provider.as_deref(), Some("nous"));
+    assert_eq!(with.model.as_deref(), Some("glm-x"));
+    let without = serde_json::from_value::<ModelOptionsResponse>(json!({"providers": []})).unwrap();
+    assert_eq!(without.model, None);
+}
+
 #[tokio::test]
 async fn auxiliary_and_moa_round_trip() {
     let server = MockServer::start().await;
