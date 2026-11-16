@@ -23,6 +23,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::chrome;
+use crate::kanban_prefs;
 use crate::notify;
 use crate::shortcuts::{self, ActionId, KeyEvent, SCREENS};
 use crate::switcher::{self, SessionItem};
@@ -545,7 +546,12 @@ impl ShellRust {
         let Some(path) = chrome::default_window_path() else {
             return;
         };
-        if let Err(err) = chrome::save_to(&path, &self.snapshot()) {
+        // t_beb2a1fe: the Kanban prefs live in the same file but belong to the
+        // Kanban bridge, which writes them as the owner changes them. Keep
+        // what is on disk so the shell's startup copy never clobbers them.
+        let on_disk = chrome::load_from(&path).unwrap_or_default();
+        let snapshot = kanban_prefs::carry_over(self.snapshot(), &on_disk);
+        if let Err(err) = chrome::save_to(&path, &snapshot) {
             eprintln!("window state not saved to {}: {err}", path.display());
         }
     }

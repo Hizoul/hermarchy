@@ -22,9 +22,11 @@ pub fn visible_tabs(total: usize) -> usize {
     }
 }
 
-/// Whether the "…" overflow tab is shown for `total` boards.
-pub fn has_overflow(total: usize) -> bool {
-    total >= OVERFLOW_AT
+/// Whether the "…" tab is shown for `total` visible boards. It is the
+/// board chooser entry (t_beb2a1fe), so it is there whenever a board is: the
+/// owner can reach the hidden boards and the chooser at any board count.
+pub fn has_chooser(total: usize) -> bool {
+    total > 0
 }
 
 /// Board index an Alt+`n` key selects (`n` is 1-based, 1..=4). `None` when
@@ -67,10 +69,17 @@ mod tests {
     }
 
     #[test]
-    fn five_or_more_boards_show_four_tabs_and_the_overflow() {
+    fn five_or_more_boards_show_four_tabs() {
         for total in [5, 6, 9, 40] {
             assert_eq!(visible_tabs(total), TAB_LIMIT, "{total} boards");
-            assert!(has_overflow(total), "{total} boards");
+        }
+    }
+
+    #[test]
+    fn the_chooser_tab_is_there_at_every_board_count() {
+        assert!(!has_chooser(0), "no boards: no row to choose from");
+        for total in [1, 2, 4, 5, 40] {
+            assert!(has_chooser(total), "{total} boards");
         }
     }
 

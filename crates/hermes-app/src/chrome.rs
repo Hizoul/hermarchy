@@ -51,6 +51,11 @@ pub struct SavedWindow {
     /// Card #1657: the Kanban alerts switch (completion + needs-input
     /// notices). App-local like the chat switch.
     pub kanban_alerts: bool,
+    /// t_beb2a1fe: the Inbox board picks (`None` = every board). Written by
+    /// the Kanban bridge through [`crate::kanban_prefs`], never by the shell.
+    pub kanban_inbox_boards: Option<Vec<String>>,
+    /// t_beb2a1fe: the board slugs hidden from the Kanban tab row.
+    pub kanban_hidden_tabs: Vec<String>,
 }
 
 impl Default for SavedWindow {
@@ -66,6 +71,8 @@ impl Default for SavedWindow {
             screen: String::new(),
             desktop_notifications: true,
             kanban_alerts: true,
+            kanban_inbox_boards: None,
+            kanban_hidden_tabs: Vec::new(),
         }
     }
 }
@@ -198,6 +205,27 @@ pub fn parse(text: &str) -> SavedWindow {
         .get("kanbanAlerts")
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(true);
+    out.kanban_inbox_boards = value
+        .get("kanbanInboxBoards")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
+    out.kanban_hidden_tabs = value
+        .get("kanbanHiddenTabs")
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
     out
 }
 
@@ -215,6 +243,8 @@ pub fn to_json(state: &SavedWindow) -> String {
         "screen": state.screen,
         "desktopNotifications": state.desktop_notifications,
         "kanbanAlerts": state.kanban_alerts,
+        "kanbanInboxBoards": state.kanban_inbox_boards,
+        "kanbanHiddenTabs": state.kanban_hidden_tabs,
     })
     .to_string()
 }
@@ -369,8 +399,19 @@ mod tests {
             screen: "kanban".into(),
             desktop_notifications: false,
             kanban_alerts: false,
+            kanban_inbox_boards: Some(vec!["ops".into(), "home".into()]),
+            kanban_hidden_tabs: vec!["desktop".into()],
         };
         assert_eq!(parse(&to_json(&state)), state);
+        let all_boards = SavedWindow {
+            kanban_inbox_boards: None,
+            ..state.clone()
+        };
+        assert_eq!(
+            parse(&to_json(&all_boards)),
+            all_boards,
+            "null = every board"
+        );
         let no_pos = SavedWindow {
             x: None,
             y: None,

@@ -33,6 +33,8 @@ mod kanban_events;
 mod kanban_inbox;
 mod kanban_log;
 mod kanban_nav;
+mod kanban_prefs;
+mod kanban_tabs;
 mod keys;
 mod keys_bridge;
 mod live_work;
