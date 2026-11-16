@@ -1917,8 +1917,8 @@ fn fixture_model_and_reasoning_pickers_drive_the_rule() {
     wait_snapshot(&rx, |_| true, 5_000);
 
     // The catalog rows come from the fixture's model.options answer.
-    assert_eq!(engine.model_rows("").len(), 3);
-    assert_eq!(engine.model_rows("plain")[0]["model"], "plain-y");
+    assert_eq!(engine.model_rows("", "").len(), 3);
+    assert_eq!(engine.model_rows("plain", "")[0]["model"], "plain-y");
 
     // A bare /model asks the screen for the picker.
     engine.send("/model", false);
@@ -1963,5 +1963,186 @@ fn fixture_model_and_reasoning_pickers_drive_the_rule() {
     assert!(
         !ops.iter().any(|op| op.contains("none")),
         "a refused level is never written: {ops:?}"
+    );
+}
+
+/// Poll the fixture ops log until `done` holds (the engine task writes it
+/// asynchronously); false on timeout.
+fn wait_fixture_ops(done: impl Fn(&[String]) -> bool) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if done(&fixture_ops_snapshot()) {
+            return true;
+        }
+        if std::time::Instant::now() > deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// QoL model picker, empty chat: a pick is kept pending and shows in the header
+/// at once; nothing is written until the first send, and that write lands
+/// (`config.set`) before the prompt is submitted.
+#[test]
+fn fixture_empty_chat_pick_is_applied_before_the_first_send() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |_| true, 5_000);
+    engine.new_session();
+    wait_snapshot(&rx, |s| !s.active, 5_000);
+
+    engine.set_session_model("nous", "plain-y");
+    let picked = wait_snapshot(&rx, |s| s.model_label == "nous/plain-y", 5_000);
+    assert!(!picked.model_is_default, "a pick is not the default");
+    assert!(
+        fixture_ops_snapshot()
+            .iter()
+            .all(|op| !op.starts_with("config.set")),
+        "nothing is written before the first send"
+    );
+
+    engine.send("hello", false);
+    // Match this test's prompt: other fixture tests submit into the same log.
+    let is_hello = |op: &String| op.starts_with("prompt.submit") && op.contains("hello");
+    assert!(
+        wait_fixture_ops(|ops| ops.iter().any(is_hello)),
+        "the prompt was submitted"
+    );
+    let ops = fixture_ops_snapshot();
+    let set_at = ops
+        .iter()
+        .position(|op| {
+            op.starts_with("config.set") && op.contains("plain-y --provider nous --session")
+        })
+        .expect("the pick was written");
+    let submit_at = ops
+        .iter()
+        .position(is_hello)
+        .expect("the prompt was submitted");
+    assert!(set_at < submit_at, "the write precedes the submit: {ops:?}");
+}
+
+/// QoL model picker, default preselection: an empty chat with no pick shows
+/// the configured default (the `model.options` top-level pair), labelled as
+/// the default and flagged in the picker rows, never the placeholder.
+#[test]
+fn fixture_empty_chat_without_a_pick_shows_the_configured_default() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |_| true, 5_000);
+    engine.new_session();
+    let empty = wait_snapshot(&rx, |s| s.model_label == "nous/glm-x", 5_000);
+    assert!(
+        empty.model_is_default,
+        "the header labels it as the default"
+    );
+    assert!(empty.session_model.is_none(), "no session model is claimed");
+    let rows = engine.model_rows("", &empty.model_label);
+    assert!(
+        rows.iter()
+            .any(|row| row["model"] == "glm-x" && row["current"] == true),
+        "the picker highlights the default row"
+    );
+}
+
+/// QoL model picker: a failed pending write shows an error, the prompt is not
+/// sent on the default model, and the pick stays pending.
+#[test]
+fn fixture_failed_pending_write_surfaces_an_error_and_sends_nothing() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |_| true, 5_000);
+    engine.new_session();
+    wait_snapshot(&rx, |s| !s.active, 5_000);
+    engine.set_session_model("nous", "plain-y");
+    wait_snapshot(&rx, |s| s.model_label == "nous/plain-y", 5_000);
+
+    super::fixtures::FIXTURE_CONFIG_SET_FAIL.store(true, Ordering::SeqCst);
+    engine.send("hello", false);
+    let failed = wait_snapshot(
+        &rx,
+        |s| {
+            s.rows
+                .iter()
+                .any(|r| r.text.contains("Could not set the model nous/plain-y"))
+        },
+        5_000,
+    );
+    assert!(
+        !failed.rows.iter().any(|r| r.raw == "hello"),
+        "the unsent prompt's row is removed"
+    );
+    assert_eq!(failed.model_label, "nous/plain-y", "the pick stays pending");
+    let ops = fixture_ops_snapshot();
+    assert!(
+        ops.iter().any(|op| op.starts_with("config.set")),
+        "the write was attempted: {ops:?}"
+    );
+    assert!(
+        !ops.iter()
+            .any(|op| op.starts_with("prompt.submit") && op.contains("hello")),
+        "nothing was submitted: {ops:?}"
+    );
+}
+
+/// QoL model picker copy: one wording for the empty-chat set, and `/model reset`
+/// in an empty chat clears the pending pick and falls back to the default.
+#[test]
+fn fixture_empty_chat_model_copy_is_one_message() {
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |_| true, 5_000);
+    engine.new_session();
+    wait_snapshot(&rx, |s| !s.active, 5_000);
+
+    engine.send("/model plain-y", false);
+    let set = wait_snapshot(
+        &rx,
+        |s| s.rows.iter().any(|r| r.text.contains("No chat yet")),
+        5_000,
+    );
+    assert!(
+        !set.rows.iter().any(|r| r.text.contains("Use `/new`")),
+        "the old /new hint is gone"
+    );
+    assert_eq!(set.model_label, "plain-y");
+
+    engine.send("/model reset", false);
+    let reset = wait_snapshot(
+        &rx,
+        |s| s.model_label == "nous/glm-x" && s.model_is_default,
+        5_000,
+    );
+    assert!(
+        reset.rows.iter().any(|r| r
+            .text
+            .contains("Session model reset to the configured default.")),
+        "the reset says so"
+    );
+    assert!(
+        !reset
+            .rows
+            .iter()
+            .any(|r| r.text.contains("Send a message first")),
+        "the old reset hint is gone"
+    );
+    assert!(
+        fixture_ops_snapshot()
+            .iter()
+            .all(|op| !op.starts_with("config.set")),
+        "an empty chat writes nothing"
     );
 }

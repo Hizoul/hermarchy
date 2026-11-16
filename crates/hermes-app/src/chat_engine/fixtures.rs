@@ -69,6 +69,11 @@ pub(super) fn fixture_usage() -> SessionUsageResult {
 /// deliberately transport-free). Production never appends.
 pub static FIXTURE_OPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Test seam: the next fixture `config.set` (the pending-model apply) fails
+/// once, as a gateway rejection would. Consumed by the apply, so it is one-shot.
+pub static FIXTURE_CONFIG_SET_FAIL: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 /// Append one fixture wire call (fixture ops only).
 pub(super) fn record_fixture_call(method: &str, params: &Value) {
     let encoded = serde_json::to_string(params).unwrap_or_else(|_| "<unserializable>".into());
@@ -492,6 +497,9 @@ impl EngineTask {
         if let Ok(mut guard) = self.models.lock()
             && let Ok(parsed) = serde_json::from_value::<hermes_proto::rest::ModelOptionsResponse>(
                 json!({
+                    // The profile's configured default (contract ModelOptionsResult).
+                    "provider": "nous",
+                    "model": "glm-x",
                     "providers": [{
                         "slug": "nous",
                         "name": "Nous",
@@ -505,7 +513,7 @@ impl EngineTask {
                 }),
             )
         {
-            *guard = parsed.providers;
+            *guard = parsed;
         }
         // In-memory only by default (the shipped --chatsmoke: no sockets, no
         // stores); the fixture_persist seam — engine tests — keeps the OPEN

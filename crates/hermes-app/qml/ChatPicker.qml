@@ -50,6 +50,16 @@ Rectangle {
         search.text = ""
         index = 0
         reload()
+        // The model picker opens on the row the header names (the pending pick,
+        // else the configured default); the reasoning picker opens on the first row.
+        if (which === "model") {
+            for (let i = 0; i < items.length; ++i) {
+                if (items[i].current === true) {
+                    index = i
+                    break
+                }
+            }
+        }
         if (which === "model")
             search.forceActiveFocus()
         else

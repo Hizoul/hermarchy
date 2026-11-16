@@ -13,6 +13,7 @@ impl EngineTask {
         }
         self.dirty = false;
         let turning = self.turn_open();
+        let (model_label, model_is_default) = self.header_model();
         let snapshot = ChatSnapshot {
             rows: self.snapshot_rows(),
             active: !self.state.stored_id.is_empty(),
@@ -37,6 +38,8 @@ impl EngineTask {
             ),
             export: self.pending_export.take(),
             session_model: self.state.session_model.clone(),
+            model_label,
+            model_is_default,
             rows_gen: self.rows_gen,
             loading: self.loading,
             reasoning: self.reasoning_view(),

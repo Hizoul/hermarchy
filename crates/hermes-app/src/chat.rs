@@ -494,6 +494,11 @@ pub struct ChatSnapshot {
     /// composer toolbar shows it. None until live usage or a `/model reset`
     /// echo names a model.
     pub session_model: Option<String>,
+    /// The model the header and picker show: the session's label, else the
+    /// pending pick (an empty chat), else the configured default
+    /// (`model_is_default`). Empty when none is known (the placeholder).
+    pub model_label: String,
+    pub model_is_default: bool,
     /// The switch generation the transcript rows belong to (see
     /// `ChatEngine::switch_gen`). The bridge shows rows only when this is the
     /// newest switch and `loading` is false.
@@ -714,6 +719,14 @@ pub fn model_label_unchanged(current: &str, reported: &str) -> bool {
         .is_some_and(|(_, bare)| reported.eq_ignore_ascii_case(bare))
 }
 
+/// A model pick waiting for its session: the `config.set` value (the
+/// `model_set_value` line) and the label the header shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingModel {
+    pub spec: String,
+    pub label: String,
+}
+
 /// Reducer-owned state: session binding + transcript mirror + turn state.
 #[derive(Debug, Default)]
 pub struct EngineState {
@@ -750,6 +763,10 @@ pub struct EngineState {
     /// model that live `session.usage` reports, and the echo of a
     /// `/model reset`. None until one of them reports a model.
     pub session_model: Option<String>,
+    /// QoL: a model picked in an empty chat, applied (`config.set`) when the
+    /// first send binds the session. Cleared on /new, on a session switch and
+    /// on a successful apply.
+    pub pending_model: Option<PendingModel>,
     /// Q23: the session's reasoning level as the gateway reports it, and the
     /// write in flight (`config.set` key `reasoning`).
     pub reasoning_level: Option<String>,
