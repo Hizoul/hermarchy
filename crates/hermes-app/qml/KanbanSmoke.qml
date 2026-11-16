@@ -1137,6 +1137,7 @@ ApplicationWindow {
                   "the hidden tab survives a restart")
             check(kanban.inboxSettingsPicked.join(",") === "true,false",
                   "the Inbox pick survives a restart")
+            root.stampMs = Date.now()
             kanban.setTabBoardShown("ops-board", true)
             kanban.setInboxBoard("ops-board", true)
             root.step = 82
@@ -1145,6 +1146,9 @@ ApplicationWindow {
         case 82: {
             if (kanban.inboxSettingsPicked.join(",") !== "true,true"
                 || kanban.boardTabIds.length !== 2)
+                return
+            // The Inbox rows refresh after the pick flips (engine op), so wait for them.
+            if (kanban.inboxIds.length !== root.inboxBase && Date.now() - root.stampMs < 4000)
                 return
             check(kanban.inboxIds.length === root.inboxBase,
                   "picking every Inbox board again restores the default list")
@@ -1169,8 +1173,11 @@ ApplicationWindow {
             // No board picked: the Inbox shows its existing "nothing open" state.
             if (kanban.inboxSettingsPicked.join(",") !== "false,false")
                 return
+            if (kanban.inboxIds.length !== 0 && Date.now() - root.stampMs < 4000)
+                return
             check(kanban.inboxIds.length === 0,
                   "no Inbox board picked: the Inbox reads nothing")
+            root.stampMs = Date.now()
             kanban.setInboxBoard("rusty-desktop", true)
             kanban.setInboxBoard("ops-board", true)
             root.step = 85
@@ -1178,6 +1185,8 @@ ApplicationWindow {
         }
         case 85: {
             if (kanban.inboxSettingsPicked.join(",") !== "true,true")
+                return
+            if (kanban.inboxIds.length !== root.inboxBase && Date.now() - root.stampMs < 4000)
                 return
             check(kanban.inboxIds.length === root.inboxBase,
                   "the Inbox reads again once boards are picked")
