@@ -32,6 +32,10 @@
 //    done) with Complete demanding the summary dialog and Block/Archive
 //    the confirm, the empty/illegal local moves never reach the wire,
 //    the worker-log tail loads, and pop returns to the intact board.
+// 11. t_beb2a1fe tab row and Inbox settings (steps 75+): hiding a tab removes
+//    it and leaves the Inbox alone; the last visible tab is locked; a hidden
+//    selection falls back to the first tab; both settings survive a reload
+//    (the restart leg); no Inbox board picked shows the empty state.
 // 10. t_4379e8a5 maximized live log (steps 57-68, on t_o2): O maximizes
 //    (follow on, first poll), the ANSI-stripped text lands, the timer polls
 //    while following, scrolling up pauses auto-scroll (Jump to latest
@@ -90,6 +94,8 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // t_de2f93d2: the Inbox row the cursor opened (Esc must return to it).
+    property int inboxAt: -1
     // t_4379e8a5: live-log probes (poll counts, revisions, a wall-clock stamp).
     property int pollsAtOpen: -1
     property int revAtOpen: 0
@@ -104,6 +110,8 @@ ApplicationWindow {
     property int baselineReloads: 0
     property int stableTicks: 0
     property int answerNudges: 0
+    // t_beb2a1fe: the Inbox card count with every board read (the baseline).
+    property int inboxBase: -1
 
     Timer {
         id: driver
@@ -1032,6 +1040,129 @@ ApplicationWindow {
             check(kanban.logPolls === root.pollsClosed,
                   "polling stops on exit: no poll 6 s after Esc",
                   root.pollsClosed + "->" + kanban.logPolls)
+            root.step = 75
+            return
+        }
+        // ── t_beb2a1fe: tab row visibility and the Inbox pick are independent,
+        // both persisted in window.json (the reload is the restart). ──
+        case 75: {
+            check(kanban.boardChooser === true
+                  && kanban.tabChooserIds.join(",") === "rusty-desktop,ops-board"
+                  && kanban.tabChooserShown.join(",") === "true,true",
+                  "the tab chooser lists every board, all shown by default")
+            check(kanban.inboxSettingsPicked.join(",") === "true,true",
+                  "the Inbox reads every board by default")
+            root.inboxBase = kanban.inboxIds.length
+            kanban.selectBoard("rusty-desktop")
+            kanban.setTabBoardShown("ops-board", false)
+            root.step = 76
+            return
+        }
+        case 76: {
+            if (kanban.boardTabIds.length !== 1)
+                return
+            check(kanban.boardTabIds.join(",") === "rusty-desktop"
+                  && kanban.boardTabLabels.length === 1,
+                  "hiding a tab board removes its tab")
+            check(kanban.tabChooserShown.join(",") === "true,false",
+                  "the chooser keeps the hidden board, unticked")
+            check(kanban.inboxSettingsPicked.join(",") === "true,true"
+                  && kanban.inboxIds.length === root.inboxBase,
+                  "hiding a tab leaves the Inbox reading every board")
+            kanban.setTabBoardShown("rusty-desktop", false)
+            kanban.selectBoardTab(1)
+            root.step = 77
+            return
+        }
+        case 77: {
+            if (kanban.selectedBoardId !== "rusty-desktop")
+                return
+            check(kanban.boardTabIds.join(",") === "rusty-desktop"
+                  && kanban.tabChooserShown.join(",") === "true,false",
+                  "the last visible tab cannot be hidden; Alt+1 selects it")
+            kanban.selectBoard("ops-board")
+            root.step = 78
+            return
+        }
+        case 78: {
+            // A hidden board is off the tab row: the first visible tab wins.
+            if (kanban.selectedBoardId !== "ops-board")
+                return
+            root.step = 79
+            return
+        }
+        case 79: {
+            if (kanban.selectedBoardId !== "rusty-desktop")
+                return
+            check(true, "a hidden selected board falls back to the first visible tab")
+            kanban.setInboxBoard("ops-board", false)
+            root.step = 80
+            return
+        }
+        case 80: {
+            // The Inbox pick is separate from the hidden tab.
+            if (kanban.inboxSettingsPicked.join(",") !== "true,false")
+                return
+            check(kanban.boardTabIds.join(",") === "rusty-desktop"
+                  && kanban.tabChooserShown.join(",") === "true,false",
+                  "unticking an Inbox board leaves the tab row alone")
+            root.stampMs = Date.now()
+            kanban.reloadKanbanPrefs()
+            root.step = 81
+            return
+        }
+        case 81: {
+            if (Date.now() - root.stampMs < 400)
+                return
+            check(kanban.boardTabIds.join(",") === "rusty-desktop"
+                  && kanban.tabChooserShown.join(",") === "true,false",
+                  "the hidden tab survives a restart")
+            check(kanban.inboxSettingsPicked.join(",") === "true,false",
+                  "the Inbox pick survives a restart")
+            kanban.setTabBoardShown("ops-board", true)
+            kanban.setInboxBoard("ops-board", true)
+            root.step = 82
+            return
+        }
+        case 82: {
+            if (kanban.inboxSettingsPicked.join(",") !== "true,true"
+                || kanban.boardTabIds.length !== 2)
+                return
+            check(kanban.inboxIds.length === root.inboxBase,
+                  "picking every Inbox board again restores the default list")
+            root.stampMs = Date.now()
+            kanban.reloadKanbanPrefs()
+            root.step = 83
+            return
+        }
+        case 83: {
+            if (Date.now() - root.stampMs < 400)
+                return
+            check(kanban.boardTabIds.length === 2
+                  && kanban.tabChooserShown.join(",") === "true,true"
+                  && kanban.inboxSettingsPicked.join(",") === "true,true",
+                  "after a restart with every board shown and picked, both settings are the default")
+            kanban.setInboxBoard("rusty-desktop", false)
+            kanban.setInboxBoard("ops-board", false)
+            root.step = 84
+            return
+        }
+        case 84: {
+            // No board picked: the Inbox shows its existing "nothing open" state.
+            if (kanban.inboxSettingsPicked.join(",") !== "false,false")
+                return
+            check(kanban.inboxIds.length === 0,
+                  "no Inbox board picked: the Inbox reads nothing")
+            kanban.setInboxBoard("rusty-desktop", true)
+            kanban.setInboxBoard("ops-board", true)
+            root.step = 85
+            return
+        }
+        case 85: {
+            if (kanban.inboxSettingsPicked.join(",") !== "true,true")
+                return
+            check(kanban.inboxIds.length === root.inboxBase,
+                  "the Inbox reads again once boards are picked")
             root.finish()
             return
         }

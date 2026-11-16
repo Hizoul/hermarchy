@@ -171,6 +171,12 @@ Window {
     // t_5bc81ab7: `--inbox` (kanban only) shows the Inbox tab before the capture.
     readonly property bool inboxWanted: Qt.application.arguments.indexOf("--inbox") >= 0
     property bool inboxStaged: false
+    // t_beb2a1fe: `--inbox-boards` opens the Inbox boards checklist and
+    // `--tab-chooser` opens the tab chooser (kanban only).
+    readonly property bool inboxBoardsWanted: Qt.application.arguments.indexOf("--inbox-boards") >= 0
+    readonly property bool tabChooserWanted: Qt.application.arguments.indexOf("--tab-chooser") >= 0
+    property bool inboxBoardsStaged: false
+    property bool tabChooserStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
@@ -630,6 +636,20 @@ Window {
                     && !root.inboxStaged && pageLoader.item !== null) {
                 root.inboxStaged = true
                 pageLoader.item.command("kanban.inbox_show")
+                root.readySince = -1
+                return
+            }
+            if (root.targetScreen === "kanban" && root.inboxBoardsWanted
+                    && !root.inboxBoardsStaged && pageLoader.item !== null) {
+                root.inboxBoardsStaged = true
+                pageLoader.item.command("kanban.inbox_boards")
+                root.readySince = -1
+                return
+            }
+            if (root.targetScreen === "kanban" && root.tabChooserWanted
+                    && !root.tabChooserStaged && pageLoader.item !== null) {
+                root.tabChooserStaged = true
+                pageLoader.item.command("kanban.tab_chooser")
                 root.readySince = -1
                 return
             }

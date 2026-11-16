@@ -56,6 +56,9 @@ Item {
     // Inbox (Esc pops back to it), never switching the board. ──
     property bool inboxShown: false
     property bool inboxSettingsOpen: false
+    // t_beb2a1fe: the "…" popup shows the tab chooser (checkboxes) instead of
+    // the jump list while this is set.
+    property bool tabChooserOpen: false
     property int inboxCursor: 0
 
     function showInbox() {
@@ -177,6 +180,17 @@ Item {
             root.showInbox()
             return
         }
+        // t_beb2a1fe: the screenshot's --inbox-boards and --tab-chooser.
+        if (name === "kanban.inbox_boards") {
+            root.showInbox()
+            root.inboxSettingsOpen = true
+            return
+        }
+        if (name === "kanban.tab_chooser") {
+            root.openFilter()
+            root.tabChooserOpen = true
+            return
+        }
         // t_4379e8a5: the log keys first; while the log is maximized the other
         // kanban keys wait (Esc is the log's, listed before the detail's).
         if (name === "kanban.log_open") {
@@ -271,8 +285,10 @@ Item {
         case "kanban.board_tab_4": kanban.selectBoardTab(4); break
         case "kanban.board_filter": root.openFilter(); break
         case "kanban.board_filter_commit":
-            kanban.boardFilterCommit()
-            root.syncFilter()
+            if (!root.tabChooserOpen) {
+                kanban.boardFilterCommit()
+                root.syncFilter()
+            }
             break
         case "kanban.board_filter_cancel": root.closeFilter(); break
         default: break
@@ -284,12 +300,27 @@ Item {
         if (!kanban.boardFilterOpen) {
             kanban.openBoardFilter()
             boardFilterInput.clear()
+            root.tabChooserOpen = false
         }
         root.syncFilter()
-        boardFilterInput.forceActiveFocus()
+        if (root.tabChooserOpen)
+            tabChooserBack.forceActiveFocus()
+        else
+            boardFilterInput.forceActiveFocus()
+    }
+
+    // How many boards the tab row shows now (the chooser keeps one).
+    function shownTabCount() {
+        var n = 0
+        for (var i = 0; i < kanban.tabChooserShown.length; i++) {
+            if (kanban.tabChooserShown[i] === "true")
+                n++
+        }
+        return n
     }
 
     function closeFilter() {
+        root.tabChooserOpen = false
         kanban.closeBoardFilter()
         root.syncFilter()
         root.boardRefocus()
@@ -545,8 +576,10 @@ Item {
         }
 
         // ── boards switcher (mobile tab row, displayName per tab) ──
-        // t_83fc458a: fewer than five boards show every tab; from five on,
-        // the first four plus a "…" tab that opens the filter (Alt+F).
+        // t_83fc458a: fewer than five visible boards show every tab; from five
+        // on, the first four plus a "…" tab. t_beb2a1fe: the "…" tab is always
+        // there when a board exists; it opens the jump filter (Alt+F) and the
+        // tab chooser that shows or hides tabs.
         Row {
             id: boardTabs
             visible: kanban.boardTabLabels.length > 0
@@ -598,7 +631,7 @@ Item {
 
             TabAction {
                 id: boardOverflowTab
-                visible: kanban.boardOverflow
+                visible: kanban.boardChooser
                 activeFocusOnTab: false
 
                 contentItem: Text {
@@ -615,8 +648,10 @@ Item {
         }
 
         // ── t_83fc458a board filter: opened by Alt+F or the "…" tab. Typing
-        // narrows the list; Enter opens the top match; Esc closes. Printable
-        // keys go to the field; Enter, Esc and Alt combos go to the registry. ──
+        // narrows the jump list; Enter opens the top match; Esc closes. Printable
+        // keys go to the field; Enter, Esc and Alt combos go to the registry.
+        // t_beb2a1fe: "Choose tab boards…" swaps the list for checkboxes over
+        // every board (hidden ones included), so a hidden tab can come back. ──
         Rectangle {
             id: boardFilterPanel
             visible: kanban.boardFilterOpen
@@ -637,6 +672,7 @@ Item {
                 HTextField {
                     id: boardFilterInput
                     Layout.fillWidth: true
+                    visible: !root.tabChooserOpen
                     activeFocusOnTab: true
                     placeholderText: qsTr("Filter boards")
                     onTextChanged: kanban.setBoardFilterQuery(text)
@@ -651,8 +687,9 @@ Item {
                     }
                 }
 
+                // The jump list: visible tab boards only.
                 Repeater {
-                    model: kanban.boardFilterLabels.length
+                    model: root.tabChooserOpen ? 0 : kanban.boardFilterLabels.length
 
                     delegate: TabAction {
                         id: filterRow
@@ -678,11 +715,57 @@ Item {
                 }
 
                 Label {
-                    visible: kanban.boardFilterLabels.length === 0
+                    visible: !root.tabChooserOpen && kanban.boardFilterLabels.length === 0
                     Layout.fillWidth: true
                     text: qsTr("No boards match.")
                     color: Theme.colorTextDim
                     font.pixelSize: Theme.fontSmall
+                }
+
+                // ── t_beb2a1fe tab chooser: one checkbox per board. Ticked =
+                // shown on the tab row. The last shown board stays locked. The
+                // Inbox has its own list (Inbox boards…). ──
+                Label {
+                    visible: root.tabChooserOpen
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Tab boards: tick the boards to show on the tab row. Hiding a tab does not change the Inbox.")
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                }
+
+                Repeater {
+                    model: root.tabChooserOpen ? kanban.tabChooserLabels.length : 0
+
+                    delegate: HCheckBox {
+                        id: tabChoice
+                        required property int index
+                        readonly property bool shown: kanban.tabChooserShown[tabChoice.index] === "true"
+
+                        Layout.fillWidth: true
+                        text: kanban.tabChooserLabels[tabChoice.index]
+                        checked: shown
+                        enabled: !(shown && root.shownTabCount() <= 1)
+                        onToggled: {
+                            kanban.setTabBoardShown(kanban.tabChooserIds[tabChoice.index], checked)
+                            checked = Qt.binding(() => tabChoice.shown)
+                        }
+                        background: Rectangle {
+                            color: tabChoice.hovered ? Theme.colorSurfaceHover : Theme.colorSurface
+                        }
+                    }
+                }
+
+                HToolButton {
+                    id: tabChooserBack
+                    Layout.alignment: Qt.AlignRight
+                    text: root.tabChooserOpen ? qsTr("Back to jump list") : qsTr("Choose tab boards…")
+                    activeFocusOnTab: true
+                    onClicked: {
+                        root.tabChooserOpen = !root.tabChooserOpen
+                        if (!root.tabChooserOpen)
+                            boardFilterInput.forceActiveFocus()
+                    }
                 }
             }
         }
@@ -713,14 +796,15 @@ Item {
                 elide: Text.ElideRight
             }
             HToolButton {
-                text: root.inboxSettingsOpen ? qsTr("Close boards") : qsTr("Boards…")
+                text: root.inboxSettingsOpen ? qsTr("Close inbox boards") : qsTr("Inbox boards…")
                 activeFocusOnTab: true
                 onClicked: root.inboxSettingsOpen = !root.inboxSettingsOpen
             }
         }
 
-        // The settings list: untick a board to hide its work from the Inbox.
-        // Nothing unticked-or-all ticked reads every board (the default).
+        // The Inbox settings list (t_beb2a1fe): untick a board to hide its work
+        // from the Inbox. It does not touch the tab row. All ticked reads every
+        // board (the default); none ticked shows the "Nothing open" state.
         Rectangle {
             id: inboxSettingsPanel
             visible: root.inboxShown && root.inboxSettingsOpen
@@ -741,7 +825,9 @@ Item {
                 spacing: 0
 
                 Label {
-                    text: qsTr("Boards read by the Inbox")
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    text: qsTr("Inbox boards: the Inbox reads the ticked boards. Tab visibility is a separate setting.")
                     color: Theme.colorTextDim
                     font.pixelSize: Theme.fontSmall
                 }
@@ -749,19 +835,20 @@ Item {
                 Repeater {
                     model: kanban.inboxSettingsSlugs.length
 
-                    delegate: Label {
+                    delegate: HCheckBox {
                         id: settingRow
                         required property int index
                         readonly property bool picked: kanban.inboxSettingsPicked[settingRow.index] === "true"
 
                         Layout.fillWidth: true
-                        text: (settingRow.picked ? "[x] " : "[ ] ") + kanban.inboxSettingsLabels[settingRow.index]
-                        color: settingRow.picked ? Theme.colorText : Theme.colorTextDim
-                        font.pixelSize: Theme.fontSmall
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: kanban.setInboxBoard(kanban.inboxSettingsSlugs[settingRow.index], !settingRow.picked)
+                        text: kanban.inboxSettingsLabels[settingRow.index]
+                        checked: picked
+                        onToggled: {
+                            kanban.setInboxBoard(kanban.inboxSettingsSlugs[settingRow.index], checked)
+                            checked = Qt.binding(() => settingRow.picked)
+                        }
+                        background: Rectangle {
+                            color: settingRow.hovered ? Theme.colorSurfaceHover : Theme.colorSurface
                         }
                     }
                 }
