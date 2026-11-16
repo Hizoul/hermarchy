@@ -652,12 +652,23 @@ pub mod qobject {
         fn select_board(self: Pin<&mut Self>, slug: &QString);
 
         /// t_5bc81ab7: re-read the Inbox (the tab opens and Refresh).
+        /// t_de2f93d2: must be a qinvokable; a plain Rust method is not
+        /// callable from QML ("is not a function"), which left the Inbox
+        /// tab unrefreshed and the Inbox card detail blank.
+        #[qinvokable]
+        #[cxx_name = "refreshInbox"]
         fn refresh_inbox(self: Pin<&mut Self>);
 
         /// t_5bc81ab7: pick or unpick a board in the Inbox settings list.
+        #[qinvokable]
+        #[cxx_name = "setInboxBoard"]
         fn set_inbox_board(self: Pin<&mut Self>, slug: &QString, on: bool);
 
         /// t_5bc81ab7: open a task from the Inbox inline (its own board).
+        /// t_de2f93d2: the detail page's Component.onCompleted calls this;
+        /// without qinvokable the call throws and the detail never loads.
+        #[qinvokable]
+        #[cxx_name = "openInboxTask"]
         fn open_inbox_task(self: Pin<&mut Self>, task_id: &QString, board: &QString);
 
         /// t_83fc458a: Alt+1..4 (1-based) select a visible board tab; a key
