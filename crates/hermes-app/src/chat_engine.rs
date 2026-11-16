@@ -574,6 +574,8 @@ impl EngineTask {
 }
 
 #[cfg(test)]
+mod load_bench;
+#[cfg(test)]
 mod tests;
 
 /// Read-only worker view (card t_d9c20e3c): the selected saved profile's WS

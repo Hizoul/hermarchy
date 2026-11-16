@@ -95,6 +95,39 @@ Unverified host checks (run on the Omarchy host, NOT passed in the container):
 - Not verified (needs a session bus and an owner-approved click, gated card): the click on the live notification, whether the compositor honours `requestActivate` (focus-stealing prevention may refuse it; the urgency hint is still set), and the kanban open path on the live window. Each notice's `wait_for_action` thread lasts until the notification closes, so a notice nobody dismisses keeps one parked thread; the rate limit caps this.
 - Not done: the kanban open path selects the board from the notice, so it relies on the board still being present on the server. If the board was removed, `selectBoard` shows its existing "no longer available" error.
 
+### Chat load measurement (t_c86771c2, owner option C1, 2026-11-15)
+
+Measure first; the render path was not changed. Bench: `crates/hermes-app/src/chat_engine/load_bench.rs` (ignored test `session_switch_load_bench`). Run with `container/run.sh cargo test -p hermes-app load_bench -- --ignored --nocapture`.
+
+Fixtures: deterministic (xorshift), 40% user, 45% assistant markdown (headings, lists, fenced code, tables, lines of 400 to 2000 words with no newline), 15% tool rows (JSON content), and three assistant messages of at least 120 KB at 1/4, 1/2 and 3/4 of the history. The bench is a debug (`cargo test`) build, so absolute numbers are inflated; the ratios between phases are the signal.
+
+| Phase (ms unless noted) | 500 msgs | 5,000 msgs | 20,000 msgs |
+|---|---|---|---|
+| Wire payload (`session.resume`, MB) | 1.98 | 17.75 | 66.37 |
+| Decode of the resume result (transfer proxy, `serde_json`) | 19.7 | 185.0 | 661.6 |
+| Canonical projection (`build_canonical_rows`) | 1.9 | 20.8 | 148.8 |
+| Store upsert (`upsert_messages`, fresh store) | 121.6 | 1,037.0 | 3,414.1 |
+| Store reconcile DELETE pass (merge minus upsert) | 209 | 17,095 | 235,338 |
+| Canonical merge, cold (total) | 330.7 | 18,132.4 | 238,751.8 |
+| Store read + `RowView` projection (markdown render), cold | 275.1 | 2,309.7 | 7,672.9 |
+| Flush field projection (per-field vectors, `chat_bridge` shape) | 11.3 | 96.1 | 324.0 |
+| Canonical merge, warm revisit (total) | 413.6 | 14,129.2 | 238,444.9 |
+| Store read + projection, warm revisit | 309.6 | 1,919.7 | 7,642.2 |
+| ChatTranscript Repeater row build (QML) | not measured | not measured | not measured |
+
+Reps: 500 and 5,000 are the median of 3; 20,000 is a single run (the merge takes about four minutes). A second full run (556 s total) agreed with the table within about 10%: merge cold 227 / 15,215 / 231,661 ms, load projection 230 / 2,011 / 7,506 ms.
+
+What the table says:
+- The store reconcile DELETE dominates. It runs one `DELETE ... WHERE session_id = ? AND id != ? AND (rest_id = ? OR (role = ? AND tool_call_id = ?) OR (role = ? AND rest_id IS NULL AND content = ?))` per row. The schema index covers `(session_id, sort_group, sort_order, id)` only, so each DELETE scans the session. Cost grows about quadratically: 10x rows gives about 80x time, and 20k takes about 4 minutes.
+- Markdown projection (store read plus `RowView`) is the second cost, linear: about 7.7 s at 20k.
+- Decode and flush are small (under 1 s at 20k).
+- The Repeater row build is the one phase this card did not measure. It needs an offscreen Qt timing harness. The `session.resume` network round-trip is also not measured (no live gateway); the decode is the proxy.
+
+Recommendation (for the owner, not implemented here):
+1. Fix the reconcile query first (a `rest_id` / `tool_call_id` index, or one set-based DELETE). This is a store change, not a render change, and it removes almost all of the 20k cost. Track it as a follow-up card.
+2. Windowed history next: load the newest N rows (for example 200) on switch and page older rows on scroll-up. This bounds projection, flush and the Repeater row count together. It is the only option that also cuts the 7.7 s projection.
+3. ListView only if the QML row build is still slow at the windowed size. It helps instantiation cost, not the Rust phases. The Repeater row build must be measured before deciding this.
+
 ## Needs owner / orchestrator run
 
 Interactive checks that need a real keyboard and mouse. The computer_use driver drops Alt, and key/click actions need owner approval, so workers did not run them.
