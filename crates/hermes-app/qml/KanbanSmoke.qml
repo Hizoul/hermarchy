@@ -116,6 +116,9 @@ ApplicationWindow {
     property int answerNudges: 0
     // t_beb2a1fe: the Inbox card count with every board read (the baseline).
     property int inboxBase: -1
+    // t_de2f93d2: bounded wait for the Inbox list to settle after a pick.
+    property int settleTries: 0
+    property real inboxSettleAt: -1
     property bool detailPopped: false
 
     Timer {
@@ -1066,6 +1069,16 @@ ApplicationWindow {
                     pageLoader.item.popDetail()
                 return
             }
+            // The archive above changed the fixture board, but the Inbox list
+            // only refreshes on demand (showInbox does it): refresh and settle
+            // before the base count is read, so the base is the real list.
+            if (root.inboxSettleAt < 0) {
+                root.inboxSettleAt = Date.now()
+                kanban.refreshInbox()
+                return
+            }
+            if (Date.now() - root.inboxSettleAt < 400)
+                return
             if (pageLoader.item.drillDepth !== 1 || kanban.detailTaskId.length > 0)
                 return
             check(kanban.boardChooser === true
@@ -1150,8 +1163,13 @@ ApplicationWindow {
             if (kanban.inboxSettingsPicked.join(",") !== "true,true"
                 || kanban.boardTabIds.length !== 2)
                 return
+            // The Inbox refresh lands after the pick flag: wait for the list
+            // to settle (bounded) before asserting its count.
+            if (kanban.inboxIds.length !== root.inboxBase && root.settleTries++ < 200)
+                return
             check(kanban.inboxIds.length === root.inboxBase,
-                  "picking every Inbox board again restores the default list")
+                  "picking every Inbox board again restores the default list",
+                  "ids=" + kanban.inboxIds.length + " base=" + root.inboxBase)
             root.stampMs = Date.now()
             kanban.reloadKanbanPrefs()
             root.step = 83
@@ -1183,8 +1201,11 @@ ApplicationWindow {
         case 85: {
             if (kanban.inboxSettingsPicked.join(",") !== "true,true")
                 return
+            if (kanban.inboxIds.length !== root.inboxBase && root.settleTries++ < 200)
+                return
             check(kanban.inboxIds.length === root.inboxBase,
-                  "the Inbox reads again once boards are picked")
+                  "the Inbox reads again once boards are picked",
+                  "ids=" + kanban.inboxIds.length + " base=" + root.inboxBase)
             root.step = 86
             return
         }
