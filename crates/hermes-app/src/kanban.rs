@@ -4731,4 +4731,51 @@ mod tests {
             recovered.selected_board_id
         );
     }
+    /// t_de2f93d2: the LIVE Inbox open (not the fixture short-circuit)
+    /// fetches the card's detail from ITS OWN board and fills the detail
+    /// view. Drives `op_open_inbox` against a mock gateway.
+    #[test]
+    fn inbox_open_fetches_the_card_from_its_own_board() {
+        let rt = Runtime::new().expect("runtime");
+        let server = rt.block_on(wiremock::MockServer::start());
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/api/plugins/kanban/tasks/t_1"))
+                .and(wiremock::matchers::query_param("board", "ops-board"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "task": {
+                        "id": "t_1", "title": "Inbox card", "status": "running",
+                        "assignee": "ops", "priority": 0, "body": "the body"
+                    },
+                    "comments": [], "events": [], "runs": [], "links": {}
+                })))
+                .mount(&server),
+        );
+        let (inbox_tx, inbox_rx) = tio_mpsc::unbounded_channel();
+        let (fixture_tx, fixture_rx) = tio_mpsc::channel(16);
+        let (snapshot_tx, _snapshot_rx) = mpsc::channel();
+        let mut task = engine_task(
+            KanbanEngineConfig::default(),
+            inbox_tx,
+            inbox_rx,
+            fixture_tx,
+            fixture_rx,
+            snapshot_tx,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let endpoint = ServerEndpoint::parse(&server.uri()).expect("endpoint");
+        task.rest = Some(
+            RestClient::builder(endpoint)
+                .auth_mode(AuthMode::Token {
+                    token: "t".to_owned(),
+                })
+                .build()
+                .expect("rest client"),
+        );
+        rt.block_on(task.op_open_inbox("t_1".to_owned(), "ops-board".to_owned()));
+        let detail = task.detail.as_ref().expect("detail is open");
+        assert!(detail.error.is_empty(), "no error: {}", detail.error);
+        assert_eq!(detail.title, "Inbox card");
+        assert!(task.detail_board.is_some(), "the open stays read-only");
+    }
 }
