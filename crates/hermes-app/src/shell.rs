@@ -278,8 +278,8 @@ pub mod qobject {
         #[cxx_name = "setWindowActive"]
         fn set_window_active(self: Pin<&mut Self>, active: bool);
 
-        /// Q8b: the pump Timer drains the window-urgency requests queued by
-        /// the notifier and flags the window (GUI thread only).
+        /// Q8b/Q8c: the pump Timer drains the notification clicks and raises
+        /// the window for them (GUI thread only).
         #[qinvokable]
         #[cxx_name = "pumpAlerts"]
         fn pump_alerts(self: Pin<&mut Self>);
@@ -1079,10 +1079,10 @@ impl qobject::Shell {
         notify::gate().set_window_active(active);
     }
 
-    /// Q8b: GUI-thread pump for the window urgency hint (see window_alert.rs).
-    /// Q8c: also routes notification clicks (see notify::take_activations).
+    /// Q8c: GUI-thread pump for notification clicks (see notify::take_activations).
+    /// A click raises the window and routes the notice. Notices never raise
+    /// the window on their own (card t_199ca5b3).
     pub fn pump_alerts(mut self: Pin<&mut Self>) {
-        crate::window_alert::pump();
         let targets = crate::notify::take_activations();
         if targets.is_empty() {
             return;

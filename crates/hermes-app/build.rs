@@ -132,10 +132,10 @@ fn main() {
         "src/skills_bridge.rs",
         "src/plugins_bridge.rs",
         "src/mcp_bridge.rs",
-        // Card Q8b: window urgency hint (QWindow::alert shim).
+        // Card Q8c: raise shim for notification clicks (QWindow::raise).
         "src/window_alert.rs",
     ]);
-    // Card Q8b: the C++ shim behind the window urgency hint. cc_builder is
+    // Card Q8c: the C++ shim behind the notification click raise. cc_builder is
     // unsafe (it hands out the cc::Build); the closure only adds the shim.
     unsafe {
         builder

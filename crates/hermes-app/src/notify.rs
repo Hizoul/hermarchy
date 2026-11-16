@@ -147,8 +147,7 @@ pub fn action_target(action: &str, target: &Target) -> Option<Target> {
     (action == DEFAULT_ACTION).then(|| target.clone())
 }
 
-/// One mpsc pair from the notifier threads to the GUI-thread pump. Same
-/// shape as `window_alert::Channel`.
+/// One mpsc pair from the notifier threads to the GUI-thread pump.
 #[derive(Debug)]
 pub struct Activations {
     tx: Mutex<Sender<Target>>,
@@ -404,9 +403,8 @@ pub fn gate() -> &'static Gate {
 /// pump; the wait never touches the GUI thread.
 pub fn notify(notice: &Notice) {
     if let Some(message) = gate().check(notice, Instant::now()) {
-        // Card Q8b: the notice fired while the window is inactive, so flag
-        // the window too (drained on the GUI thread by the shell pump).
-        crate::window_alert::request();
+        // No window flag here: a notice must never change focus or the
+        // active workspace (card t_199ca5b3). Only a click raises the window.
         let target = notice.target();
         std::thread::spawn(move || match show(&message) {
             Ok(handle) => handle.wait_for_action(|action| {

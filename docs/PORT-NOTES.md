@@ -96,15 +96,16 @@ the mobile app on purpose. Card ids come from the kanban board and from
 - Omarchy theme adapter: reads the live Omarchy theme from
   `$XDG_STATE_HOME/omarchy/current/theme/` and re-applies it on change. Other
   hosts keep the default palette with the same flat shape.
-- Desktop notifications use the freedesktop notification service. The urgency
-  hint and the click-to-raise action are desktop-only.
+- Desktop notifications use the freedesktop notification service. They never
+  change focus (no urgency hint: owner decision, t_199ca5b3). The click-to-raise
+  action is desktop-only.
 - Window state (size, zoom, rail, last screen) is saved between runs.
 
 ## Known gaps and leftovers
 
 - Live checks not run in the sandbox (offscreen smokes only): window title,
   taskbar icon under Wayland (`StartupWMClass=hermarchy`; setDesktopFileName may
-  be needed), notification click, urgency hint, emoji rendering (the sandbox
+  be needed), notification click, emoji rendering (the sandbox
   font has no emoji coverage), and the raw-JSON toggle and result expand on a
   real desktop.
 - `docs/PLAN.md` and `docs/QOL-PLAN.md` still name the old board slugs and

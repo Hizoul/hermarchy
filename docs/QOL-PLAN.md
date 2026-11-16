@@ -31,9 +31,9 @@ Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
 | Q5 | chat: transcript view (selectable text, bubbles, copy, links, scrolling, collapsible tools) | done (code + smoke); live drag-select and wheel check open | Q12: code blocks get a surface-alt fill and 1 px border |
 | Q6 | chat: composer + chat shortcuts + session switcher | done (code + smoke); live key check open | |
 | Q7 | shell: desktop feel (window state, zoom, rail, connection indicator, more global shortcuts) | done (code + smoke); live check open | the bot-screen re-check was skipped in an earlier run |
-| Q8 | notifications when a turn finishes in the background | partial | notifications fire; urgency hint shipped in Q8b; click-to-raise open, see below |
+| Q8 | notifications when a turn finishes in the background | partial | notifications fire, no focus change (Q8b hint withdrawn, t_199ca5b3); click-to-raise open, see below |
 | Q9 | approvals + clarify: trace + engine | done | |
-| Q10 | approvals + clarify: inline UI | partial | inline UI done; urgency hint shipped in Q8b; interactive Alt-key checks open |
+| Q10 | approvals + clarify: inline UI | partial | inline UI done; urgency hint withdrawn (t_199ca5b3); interactive Alt-key checks open |
 | Q10b | clarify: multi-question + multi-select (owner: "one of my most used features") | done | live gateway verification open (checklist) |
 | Q11 | slash commands | done | popup verified offscreen; live gateway shapes not verified |
 | Q12 | integration pass: full smoke + screenshots + docs | done (this pass) | smoke, clippy, pkgbuild, screenshots green; see Q12 notes |
@@ -73,17 +73,17 @@ Unverified host checks (run on the Omarchy host, NOT passed in the container):
 - Palette: the list is now a scrollable ListView that keeps the selected row in view. It fits 1280x800 with rows and labels intact. It has no visible scrollbar (wheel and keyboard scroll it). Shortcut group headers were not added.
 - Chat code blocks: each `<pre>` is wrapped in a one-cell table with `Theme.colorSurfaceAlt` fill and a `Theme.colorBorder` border.
 
-### Q8b notes (urgency hint shipped, click-to-raise open)
+### Q8b notes (urgency hint WITHDRAWN, t_199ca5b3)
 
-- Urgency hint: when a notice passes the gate (window inactive, setting on, rate limit allows), `notify::notify` also queues a request on an mpsc channel (`window_alert.rs`). The shell pump Timer in main.qml calls `shell.pumpAlerts()`, which drains the channel on the GUI thread and calls `hermes_window_alert()`. That C++ shim (`window_alert.cpp`, compiled through `cxx-qt-build`'s `cc_builder`) calls `QWindow::alert(0)` on every visible, inactive top-level window. The alert lasts until the window gets focus.
-- Covers every notice that fires: TurnDone, TurnError, KanbanBlocked, ApprovalNeeded, ClarifyNeeded. The card listed four kinds and did not mention TurnError; the shared gate path was used so TurnError is included too.
-- Gate: `container/run.sh smoke` green (492 unit tests, including the two new `window_alert` tests), `container/run.sh clippy` green.
-- Not verified: the live flag on the bot screen. The sandbox display is X `:20`, and checking the flag there means running the app and triggering a background event. The bot screen's `xprop _NET_WM_STATE` would show `_NET_WM_STATE_DEMANDS_ATTENTION` if it works. Still open for an interactive run.
-- Click-to-raise: shipped in Q8c (see the Q8c notes below). The live click is still open.
+- Owner decision (chat 2026-11-15): the urgency hint is withdrawn. Notifications still appear, but they must never change focus or the active workspace. The window carries no urgency flag.
+- Cause (verified in an external harness on Omarchy/Hyprland): the hint called `QWindow::alert(0)`. With Hyprland `misc:focus_on_activate=true`, the compositor then focused the window and switched to its workspace. A notify without the alert did not steal focus; raise() + requestActivate() works with `focus_on_activate=true`.
+- Removed: the `window_alert` mpsc channel, `window_alert::request()/pump()`, the `hermes_window_alert` C++ shim, and the `notify()` call that queued the alert. `Shell::pumpAlerts` now only drains notification clicks.
+- Kept: `hermes_request_activate()` on the click path (Q8c). `misc:focus_on_activate` is NOT changed: `false` would block click-to-raise.
+- Acceptance: see the t_199ca5b3 handoff in the Q8b live-check section below.
 
 ### Q8/Q10 leftovers (status after Q8b)
 
-- Window urgency hint: done in Q8b (see the Q8b notes above).
+- Window urgency hint: withdrawn by owner decision (t_199ca5b3); see the Q8b notes above.
 - Click-to-raise from the notification: shipped in Q8c (see the Q8c notes).
 
 ### Q8c notes (click-to-raise, code shipped, live click open)
@@ -139,7 +139,7 @@ Interactive checks that need a real keyboard and mouse. The computer_use driver 
 - [ ] Palette `?` at 800 px: scroll with wheel, Up/Down keep the selection in view (offscreen capture verified; live keys not run).
 - [ ] Alt+Y / Alt+N / Alt+1..9 in an inline approval or batch clarify; Space in the composer while a prompt is pending.
 - [ ] Slash popup on the live window (Q11) and the composer's Tab/Enter completion.
-- [ ] Window urgency hint on the live window (Q8b; smoke-tested only) and click-to-raise from the notification (Q8c; code shipped, live click not run).
+- [x] No focus change from notifications (Q8b hint withdrawn in t_199ca5b3; live check: see that card). Click-to-raise from the notification (Q8c; code shipped, live click not run).
 
 ## Owner manual test checklist (Omarchy)
 
@@ -155,7 +155,7 @@ Run these on the Omarchy host with the real dashboard.
 ## Manual test checklist (open points)
 
 - [ ] verify clarify reply against a live gateway: desktop sends a single-question server-request clarify as `{"answer": "<text>"}` (mobile shape); the contract's `ClarifyResult` documents `{"answers": {...}}`. Confirm the gateway accepts `{answer}` before relying on it (docs/protocol-notes.md, Approvals + clarify, and Q10 section).
-- [ ] Q8 leftovers still open: click-to-raise from the notification. The urgency hint shipped in Q8b and is still unchecked on the live window.
+- [ ] Q8 leftovers still open: click-to-raise from the notification. The urgency hint was withdrawn (t_199ca5b3).
 - [ ] Interactive check of the inline prompt keys (Alt+Y, Alt+N, Alt+1..4, Tab) in the real window with a live approval (computer_use, AGENTS.md 6b): not run in Q10; the offscreen smoke covers the registry match and the QML command path only.
 - [ ] verify a multi-question clarify against the live gateway: a 3-question clarify answered by keyboard replies with one `{answers: {qid: text}}` body, the locked answer included and multi-select picks joined in pick order (docs/protocol-notes.md, Approvals + clarify). The offscreen smoke asserts the same wire body from the fixture.
 - [ ] Alt+1..9 in a batch clarify (the bot-screen driver cannot send Alt); the registry tests cover the mapping only.
