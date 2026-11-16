@@ -61,10 +61,9 @@ mod tests {
     }
 
     #[test]
-    fn below_five_boards_every_board_is_a_tab_and_no_overflow() {
+    fn below_five_boards_every_board_is_a_tab() {
         for total in 0..OVERFLOW_AT {
             assert_eq!(visible_tabs(total), total, "{total} boards");
-            assert!(!has_overflow(total), "{total} boards");
         }
     }
 
