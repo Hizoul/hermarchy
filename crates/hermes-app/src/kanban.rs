@@ -977,6 +977,8 @@ pub enum KanbanOp {
     RefreshInbox,
     /// t_5bc81ab7: the Inbox settings list — pick or unpick one board.
     SetInboxBoard { slug: String, on: bool },
+    /// t_beb2a1fe: replace the whole Inbox pick (the persisted value on start).
+    SetInboxLimit { limit: Option<Vec<String>> },
     /// t_5bc81ab7: open a task from the Inbox, read against its own board.
     OpenInbox { task_id: String, board: String },
     /// Pop the drill-in page (state drop; the board snapshot is untouched).
@@ -1384,6 +1386,11 @@ impl KanbanEngine {
         let _ = self.ops.send(Inbox::Op(KanbanOp::RefreshInbox));
     }
 
+    /// t_beb2a1fe: the Inbox pick as the owner saved it (`None` = every board).
+    pub fn set_inbox_limit(&self, limit: Option<Vec<String>>) {
+        let _ = self.ops.send(Inbox::Op(KanbanOp::SetInboxLimit { limit }));
+    }
+
     pub fn set_inbox_board(&self, slug: &str, on: bool) {
         let _ = self.ops.send(Inbox::Op(KanbanOp::SetInboxBoard {
             slug: slug.to_owned(),
@@ -1698,6 +1705,10 @@ impl EngineTask {
             KanbanOp::Open { task_id } => self.op_open(task_id).await,
             KanbanOp::RefreshInbox => self.op_refresh_inbox().await,
             KanbanOp::SetInboxBoard { slug, on } => self.op_set_inbox_board(slug, on).await,
+            KanbanOp::SetInboxLimit { limit } => {
+                self.inbox_limit = limit;
+                self.op_refresh_inbox().await;
+            }
             KanbanOp::OpenInbox { task_id, board } => self.op_open_inbox(task_id, board).await,
             KanbanOp::CloseDetail => self.op_close_detail(),
             KanbanOp::SubmitComment { text } => self.op_submit_comment(text).await,

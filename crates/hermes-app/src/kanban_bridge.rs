@@ -20,7 +20,10 @@ use std::sync::{Arc, Mutex};
 
 use crate::kanban::{KanbanEngine, KanbanEngineConfig, KanbanSnapshot};
 use crate::kanban_boards;
+use crate::kanban_inbox;
 use crate::kanban_nav::{self as nav, NavCol, Sel};
+use crate::kanban_prefs;
+use crate::kanban_tabs;
 
 /// Kanbansmoke verdict statics — consumed by main.rs after the event loop
 /// exits (CRONSMOKE_* pattern). No secrets ever ride here.
@@ -90,7 +93,14 @@ pub mod qobject {
             READ,
             NOTIFY = kanban_changed
         )]
-        #[qproperty(bool, board_overflow, cxx_name = "boardOverflow", READ, NOTIFY = kanban_changed)]
+        // t_beb2a1fe: the "…" tab (board chooser + filter) shows whenever
+        // there is a board to choose; it is not tied to the board count.
+        #[qproperty(bool, board_chooser, cxx_name = "boardChooser", READ, NOTIFY = kanban_changed)]
+        // t_beb2a1fe: every board for the tab chooser (hidden ones too), with
+        // the parallel "shown on the tab row" flag ("true"/"false").
+        #[qproperty(QStringList, tab_chooser_ids, cxx_name = "tabChooserIds", READ, NOTIFY = kanban_changed)]
+        #[qproperty(QStringList, tab_chooser_labels, cxx_name = "tabChooserLabels", READ, NOTIFY = kanban_changed)]
+        #[qproperty(QStringList, tab_chooser_shown, cxx_name = "tabChooserShown", READ, NOTIFY = kanban_changed)]
         #[qproperty(bool, board_filter_open, cxx_name = "boardFilterOpen", READ, NOTIFY = kanban_changed)]
         #[qproperty(
             QStringList,
@@ -652,12 +662,27 @@ pub mod qobject {
         fn select_board(self: Pin<&mut Self>, slug: &QString);
 
         /// t_5bc81ab7: re-read the Inbox (the tab opens and Refresh).
+        #[cxx_name = "refreshInbox"]
         fn refresh_inbox(self: Pin<&mut Self>);
 
         /// t_5bc81ab7: pick or unpick a board in the Inbox settings list.
+        #[cxx_name = "setInboxBoard"]
         fn set_inbox_board(self: Pin<&mut Self>, slug: &QString, on: bool);
 
+        /// t_beb2a1fe: show (`shown = true`) or hide one board on the tab
+        /// row. Refused for the last visible board (the chooser locks it).
+        #[qinvokable]
+        #[cxx_name = "setTabBoardShown"]
+        fn set_tab_board_shown(self: Pin<&mut Self>, slug: &QString, shown: bool);
+
+        /// t_beb2a1fe: re-read both saved settings from disk and apply them,
+        /// as a fresh launch does (the kanbansmoke restart leg).
+        #[qinvokable]
+        #[cxx_name = "reloadKanbanPrefs"]
+        fn reload_kanban_prefs(self: Pin<&mut Self>);
+
         /// t_5bc81ab7: open a task from the Inbox inline (its own board).
+        #[cxx_name = "openInboxTask"]
         fn open_inbox_task(self: Pin<&mut Self>, task_id: &QString, board: &QString);
 
         /// t_83fc458a: Alt+1..4 (1-based) select a visible board tab; a key
@@ -834,7 +859,10 @@ pub struct KanbanRust {
     board_tab_ids: QStringList,
     board_tab_labels: QStringList,
     board_tab_selected: QStringList,
-    board_overflow: bool,
+    board_chooser: bool,
+    tab_chooser_ids: QStringList,
+    tab_chooser_labels: QStringList,
+    tab_chooser_shown: QStringList,
     board_filter_open: bool,
     board_filter_query: String,
     board_filter_ids: QStringList,
@@ -915,6 +943,14 @@ pub struct KanbanRust {
     detail_comment_wire: QString,
     kanbansmoke: bool,
     /// Owned kanban engine (tokio sidecar + mpsc snapshot endpoint).
+    /// t_beb2a1fe: the board slugs hidden from the tab row (the owner's
+    /// setting; never changes the Inbox).
+    hidden_tabs: Vec<String>,
+    /// t_beb2a1fe: the Inbox pick mirror (`None` = every board), saved with
+    /// the tab setting. The engine applies the same rule on its side.
+    inbox_limit: Option<Vec<String>>,
+    /// Where the settings are saved (`None` in selftest: nothing is written).
+    prefs_path: Option<std::path::PathBuf>,
     engine: KanbanEngine,
     /// Snapshot channel drained by `pump_kanban` on the GUI thread.
     engine_rx: Arc<Mutex<std::sync::mpsc::Receiver<KanbanSnapshot>>>,
@@ -930,6 +966,20 @@ impl KanbanRust {
     fn with_engine_config(cfg: KanbanEngineConfig) -> Self {
         let engine = KanbanEngine::with_config(cfg);
         let engine_rx = engine.receiver();
+        // t_beb2a1fe: the saved Inbox pick and tab setting, read before the
+        // first snapshot. Selftest never reads or writes the owner's file.
+        let selftest = std::env::args().any(|arg| arg == "--selftest");
+        let smoke = std::env::args().any(|arg| arg == "--kanbansmoke");
+        let prefs_path = if selftest {
+            None
+        } else {
+            kanban_prefs::default_path(smoke)
+        };
+        let prefs = prefs_path
+            .as_deref()
+            .map(kanban_prefs::load)
+            .unwrap_or_default();
+        engine.set_inbox_limit(prefs.inbox_boards.clone());
         Self {
             board_ids: QStringList::default(),
             board_labels: QStringList::default(),
@@ -952,7 +1002,13 @@ impl KanbanRust {
             board_tab_ids: QStringList::default(),
             board_tab_labels: QStringList::default(),
             board_tab_selected: QStringList::default(),
-            board_overflow: false,
+            board_chooser: false,
+            tab_chooser_ids: QStringList::default(),
+            tab_chooser_labels: QStringList::default(),
+            tab_chooser_shown: QStringList::default(),
+            hidden_tabs: prefs.hidden_tabs.clone(),
+            inbox_limit: prefs.inbox_boards.clone(),
+            prefs_path,
             board_filter_open: false,
             board_filter_query: String::new(),
             board_filter_ids: QStringList::default(),
@@ -1067,6 +1123,7 @@ impl qobject::Kanban {
                 .map(|((id, label), sel)| (id.clone(), label.clone(), sel == "true"))
                 .collect();
             publish_boards(rust);
+            select_visible_fallback(rust);
             publish_inbox(rust, &snapshot);
             rust.col_names = qsl_snap(snapshot.board.columns.iter().map(|c| c.name.clone()));
             rust.col_headers = qsl_snap(snapshot.board.columns.iter().map(|c| c.header.clone()));
@@ -1210,10 +1267,71 @@ impl qobject::Kanban {
     }
 
     pub fn set_inbox_board(mut self: Pin<&mut Self>, slug: &QString, on: bool) {
+        let slug = slug.to_string();
+        let limit = {
+            let pinned = self.as_ref();
+            let rust = pinned.rust();
+            let known = known_slugs(rust);
+            let mut picked: Vec<String> = match &rust.inbox_limit {
+                None => known.clone(),
+                Some(limit) => limit.clone(),
+            };
+            picked.retain(|picked_slug| *picked_slug != slug);
+            if on {
+                picked.push(slug.clone());
+            }
+            kanban_inbox::normalised_limit(&known, picked)
+        };
+        self.as_ref().rust().engine.set_inbox_board(&slug, on);
+        self.as_mut().rust_set(|rust| {
+            rust.inbox_limit = limit;
+            save_prefs(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn set_tab_board_shown(mut self: Pin<&mut Self>, slug: &QString, shown: bool) {
+        let next = {
+            let pinned = self.as_ref();
+            let rust = pinned.rust();
+            kanban_tabs::set_shown(
+                &known_slugs(rust),
+                &rust.hidden_tabs,
+                &slug.to_string(),
+                shown,
+            )
+        };
+        if let Some(hidden) = next {
+            self.as_mut().rust_set(|rust| {
+                rust.hidden_tabs = hidden;
+                publish_boards(rust);
+                select_visible_fallback(rust);
+                save_prefs(rust);
+            });
+        }
+        self.as_mut().kanban_changed();
+    }
+
+    pub fn reload_kanban_prefs(mut self: Pin<&mut Self>) {
+        let prefs = {
+            let pinned = self.as_ref();
+            pinned
+                .rust()
+                .prefs_path
+                .as_deref()
+                .map(kanban_prefs::load)
+                .unwrap_or_default()
+        };
         self.as_ref()
             .rust()
             .engine
-            .set_inbox_board(&slug.to_string(), on);
+            .set_inbox_limit(prefs.inbox_boards.clone());
+        self.as_mut().rust_set(|rust| {
+            rust.inbox_limit = prefs.inbox_boards;
+            rust.hidden_tabs = prefs.hidden_tabs;
+            publish_boards(rust);
+            select_visible_fallback(rust);
+        });
         self.as_mut().kanban_changed();
     }
 
@@ -1235,9 +1353,10 @@ impl qobject::Kanban {
         let slug = {
             let pinned = self.as_ref();
             let rust = pinned.rust();
-            kanban_boards::tab_index_for_key(rust.board_rows.len(), n)
-                .and_then(|index| rust.board_rows.get(index))
-                .map(|row| row.0.clone())
+            let visible = visible_board_indices(rust);
+            kanban_boards::tab_index_for_key(visible.len(), n)
+                .and_then(|index| visible.get(index))
+                .map(|&board| rust.board_rows[board].0.clone())
         };
         if let Some(slug) = slug {
             self.as_ref().rust().engine.select_board(&slug);
@@ -1274,10 +1393,10 @@ impl qobject::Kanban {
         let top = {
             let pinned = self.as_ref();
             let rust = pinned.rust();
-            let labels = board_labels_of(rust);
-            kanban_boards::filter_indices(&labels, &rust.board_filter_query)
+            let visible = visible_board_indices(rust);
+            kanban_boards::filter_indices(&visible_labels(rust), &rust.board_filter_query)
                 .first()
-                .map(|&index| rust.board_rows[index].0.clone())
+                .map(|&hit| rust.board_rows[visible[hit]].0.clone())
         };
         if let Some(slug) = top {
             self.as_ref().rust().engine.select_board(&slug);
@@ -1437,25 +1556,76 @@ fn qsl_snap(items: impl IntoIterator<Item = String>) -> QStringList {
 }
 
 /// t_83fc458a: the board labels in engine order (the filter's haystack).
-fn board_labels_of(rust: &KanbanRust) -> Vec<String> {
-    rust.board_rows.iter().map(|row| row.1.clone()).collect()
+/// t_beb2a1fe: the labels of the boards on the tab row (hidden tabs excluded).
+fn visible_labels(rust: &KanbanRust) -> Vec<String> {
+    visible_board_indices(rust)
+        .into_iter()
+        .map(|index| rust.board_rows[index].1.clone())
+        .collect()
 }
 
-/// t_83fc458a: derive the visible tabs, the overflow flag and the filter's
-/// matching list from the board rows and the filter query.
+/// t_beb2a1fe: the engine-order slugs of every board (the known set).
+fn known_slugs(rust: &KanbanRust) -> Vec<String> {
+    rust.board_rows.iter().map(|row| row.0.clone()).collect()
+}
+
+/// t_beb2a1fe: the board indices whose tab is shown, in engine order.
+fn visible_board_indices(rust: &KanbanRust) -> Vec<usize> {
+    kanban_tabs::visible_indices(&known_slugs(rust), &rust.hidden_tabs)
+}
+
+/// t_beb2a1fe: the selected board is off the tab row: select the first
+/// visible tab board. The Inbox view is not changed by this.
+fn select_visible_fallback(rust: &KanbanRust) {
+    let known = known_slugs(rust);
+    let selected = rust
+        .board_rows
+        .iter()
+        .find(|row| row.2)
+        .map_or(String::new(), |row| row.0.clone());
+    if let Some(slug) = kanban_tabs::fallback_slug(&known, &rust.hidden_tabs, &selected) {
+        rust.engine.select_board(slug);
+    }
+}
+
+/// t_beb2a1fe: write both settings (never the secrets; slugs only).
+fn save_prefs(rust: &KanbanRust) {
+    let Some(path) = rust.prefs_path.as_ref() else {
+        return;
+    };
+    let prefs = kanban_prefs::KanbanPrefs {
+        inbox_boards: rust.inbox_limit.clone(),
+        hidden_tabs: rust.hidden_tabs.clone(),
+    };
+    if let Err(err) = kanban_prefs::save(path, &prefs) {
+        eprintln!("kanban settings not saved to {}: {err}", path.display());
+    }
+}
+
+/// t_83fc458a / t_beb2a1fe: derive the tab row (visible boards, first
+/// `visible_tabs` of them), the "…" chooser flag, the chooser list (every
+/// board) and the filter's matching list (visible boards only).
 fn publish_boards(rust: &mut KanbanRust) {
     let total = rust.board_rows.len();
-    let shown = kanban_boards::visible_tabs(total);
-    rust.board_tab_ids = qsl_snap(rust.board_rows.iter().take(shown).map(|row| row.0.clone()));
-    rust.board_tab_labels = qsl_snap(rust.board_rows.iter().take(shown).map(|row| row.1.clone()));
-    rust.board_tab_selected = qsl_snap(
+    let visible = visible_board_indices(rust);
+    let shown = kanban_boards::visible_tabs(visible.len());
+    let tabs: Vec<usize> = visible.iter().copied().take(shown).collect();
+    rust.board_tab_ids = qsl_snap(tabs.iter().map(|&i| rust.board_rows[i].0.clone()));
+    rust.board_tab_labels = qsl_snap(tabs.iter().map(|&i| rust.board_rows[i].1.clone()));
+    rust.board_tab_selected = qsl_snap(tabs.iter().map(|&i| rust.board_rows[i].2.to_string()));
+    rust.board_chooser = kanban_boards::has_chooser(total);
+    rust.tab_chooser_ids = qsl_snap(rust.board_rows.iter().map(|row| row.0.clone()));
+    rust.tab_chooser_labels = qsl_snap(rust.board_rows.iter().map(|row| row.1.clone()));
+    rust.tab_chooser_shown = qsl_snap(
         rust.board_rows
             .iter()
-            .take(shown)
-            .map(|row| row.2.to_string()),
+            .map(|row| (!rust.hidden_tabs.contains(&row.0)).to_string()),
     );
-    rust.board_overflow = kanban_boards::has_overflow(total);
-    let hits = kanban_boards::filter_indices(&board_labels_of(rust), &rust.board_filter_query);
+    let labels = visible_labels(rust);
+    let hits: Vec<usize> = kanban_boards::filter_indices(&labels, &rust.board_filter_query)
+        .into_iter()
+        .map(|hit| visible[hit])
+        .collect();
     rust.board_filter_ids = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].0.clone()));
     rust.board_filter_labels = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].1.clone()));
     rust.board_filter_selected = qsl_snap(hits.iter().map(|&i| rust.board_rows[i].2.to_string()));
