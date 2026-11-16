@@ -79,7 +79,8 @@ Unverified host checks (run on the Omarchy host, NOT passed in the container):
 - Cause (verified in an external harness on Omarchy/Hyprland): the hint called `QWindow::alert(0)`. With Hyprland `misc:focus_on_activate=true`, the compositor then focused the window and switched to its workspace. A notify without the alert did not steal focus; raise() + requestActivate() works with `focus_on_activate=true`.
 - Removed: the `window_alert` mpsc channel, `window_alert::request()/pump()`, the `hermes_window_alert` C++ shim, and the `notify()` call that queued the alert. `Shell::pumpAlerts` now only drains notification clicks.
 - Kept: `hermes_request_activate()` on the click path (Q8c). `misc:focus_on_activate` is NOT changed: `false` would block click-to-raise.
-- Acceptance: see the t_199ca5b3 handoff in the Q8b live-check section below.
+- Gate: `container/run.sh smoke` EXIT=0 (685 unit tests; fmt and clippy `-D warnings` clean). `container/run.sh release` EXIT=0; `target/release-dist/hermarchy` and the sandbox bundle binary have the same sha256 (ed84594a...).
+- Not verified here (needs Omarchy/Hyprland and a notification daemon, not in the sandbox): the 20 s no-focus-change check on another workspace, and the live click that raises the window. The sandbox bot screen is Xfce (xfwm4, one desktop), has no notification daemon, and its session bus is closed to root. The Hyprland cause came from an external harness.
 
 ### Q8/Q10 leftovers (status after Q8b)
 
