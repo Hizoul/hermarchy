@@ -50,7 +50,9 @@ ApplicationWindow {
     id: root
     width: 960
     height: 640
-    visible: false
+    // Shown (offscreen) so Qt layouts polish: the Inbox rows need real
+    // geometry for the pointer-handler check (t_de2f93d2).
+    visible: true
     color: Theme.colorBackground
 
     // The shell bridge the page binds (gotoScreen); inert here — the smoke
@@ -118,6 +120,7 @@ ApplicationWindow {
     property int inboxBase: -1
     // t_de2f93d2: bounded wait for the Inbox list to settle after a pick.
     property int settleTries: 0
+    property int clickTries: 0
     property real inboxSettleAt: -1
     property bool detailPopped: false
 
@@ -1235,7 +1238,15 @@ ApplicationWindow {
             return
         }
         case 88: {
-            pageLoader.item.openInboxCard(root.inboxIndex)
+            // The row's pointer handler (not the openInboxCard shortcut).
+            if (!pageLoader.item.clickInboxRow(root.inboxIndex)) {
+                if (root.clickTries++ < 200)
+                    return
+                root.failures++
+                root.report.push("FAIL the Inbox row delegate is built for a click: " + pageLoader.item.inboxDebug())
+                root.finish()
+                return
+            }
             root.step = 89
             return
         }

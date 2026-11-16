@@ -89,6 +89,22 @@ Item {
         root.openTaskDetail(kanban.inboxIds[index], kanban.inboxBoardSlugs[index])
     }
 
+    // Smoke seam (t_de2f93d2): run the row's pointer handler for an index.
+    // false while the delegate is not built yet (the caller retries).
+    function inboxDebug() {
+        return "count=" + inboxList.count + " h=" + inboxList.height + " w=" + inboxList.width
+            + " vis=" + inboxList.visible + " shown=" + root.inboxShown
+            + " kids=" + inboxList.contentItem.children.length
+    }
+
+    function clickInboxRow(index) {
+        var row = inboxList.itemAtIndex(index)
+        if (row === null)
+            return false
+        row.pick()
+        return true
+    }
+
     // t_d9c20e3c: the read-only worker view. "W" opens the open detail's
     // worker session, or, from the board, opens the highlighted card and
     // starts the view once its detail (and its run) has loaded.
@@ -932,7 +948,12 @@ Item {
                     }
                 }
 
+                // The row's pointer handler; `pick()` lets the smoke run the
+                // same handler the pointer does (t_de2f93d2).
+                function pick() { rowPointer.clicked(null) }
+
                 MouseArea {
+                    id: rowPointer
                     anchors.fill: parent
                     onClicked: {
                         root.inboxCursor = inboxRow.index
