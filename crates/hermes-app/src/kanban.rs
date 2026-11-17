@@ -1125,6 +1125,13 @@ pub struct InboxRow {
     pub board_slug: String,
     pub board_label: String,
     pub card: KanbanCardView,
+    /// t_e7def01a: the section header drawn above this row ("" = none:
+    /// the row is not the first of its section).
+    pub section_header: String,
+    /// Line 3 link counts ("1 parent · 2 children", "" = none).
+    pub links: String,
+    /// Line 3 age ("created 2 d ago · started 3 h ago", "" = none).
+    pub times: String,
 }
 
 #[derive(Default)]
@@ -2093,8 +2100,12 @@ impl EngineTask {
     async fn op_refresh_inbox(&mut self) {
         let slugs: Vec<String> = self.boards.iter().map(|b| b.id.clone()).collect();
         let indices = kanban_inbox::inbox_board_indices(&slugs, self.inbox_limit.as_deref());
-        let mut rows = Vec::new();
+        // (wire status, row): the status drives the section, the row is kept.
+        let mut rows: Vec<(String, InboxRow)> = Vec::new();
         let mut failed = Vec::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
         for index in indices {
             let board = self.boards[index].clone();
             let body = if self.fixture {
@@ -2113,11 +2124,23 @@ impl EngineTask {
                     for column in &body.columns {
                         for task in &column.tasks {
                             if kanban_inbox::status_in_inbox(&task.status) {
-                                rows.push(InboxRow {
+                                let (parents, children) = task
+                                    .link_counts
+                                    .as_ref()
+                                    .map_or((0, 0), |links| (links.parents, links.children));
+                                let row = InboxRow {
                                     board_slug: board.id.clone(),
                                     board_label: board.display_name(),
                                     card: card_view(task),
-                                });
+                                    section_header: String::new(),
+                                    links: kanban_inbox::links_text(parents, children),
+                                    times: kanban_inbox::times_text(
+                                        now,
+                                        task.created_at,
+                                        task.started_at,
+                                    ),
+                                };
+                                rows.push((task.status.clone(), row));
                             }
                         }
                     }
@@ -2125,8 +2148,18 @@ impl EngineTask {
                 Err(_) => failed.push(board.display_name()),
             }
         }
-        kanban_inbox::order_rows(&mut rows, |row: &InboxRow| row.card.status.as_str());
-        self.inbox_rows = rows;
+        // Flatten the sections in display order; the first row of each
+        // section carries its header title.
+        let mut ordered = Vec::with_capacity(rows.len());
+        for (section, items) in kanban_inbox::group_rows(rows, |row| row.0.as_str()) {
+            for (position, (_, mut row)) in items.into_iter().enumerate() {
+                if position == 0 {
+                    row.section_header = section.title.clone();
+                }
+                ordered.push(row);
+            }
+        }
+        self.inbox_rows = ordered;
         self.inbox_error = if failed.is_empty() {
             String::new()
         } else {

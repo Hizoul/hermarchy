@@ -182,6 +182,36 @@ pub mod qobject {
             READ,
             NOTIFY = kanban_changed
         )]
+        // t_e7def01a: section headers ("" = no header), status tone slots,
+        // and the line-3 link and age text, one entry per row.
+        #[qproperty(
+            QStringList,
+            inbox_section_headers,
+            cxx_name = "inboxSectionHeaders",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_status_slots,
+            cxx_name = "inboxStatusSlots",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_links,
+            cxx_name = "inboxLinks",
+            READ,
+            NOTIFY = kanban_changed
+        )]
+        #[qproperty(
+            QStringList,
+            inbox_times,
+            cxx_name = "inboxTimes",
+            READ,
+            NOTIFY = kanban_changed
+        )]
         #[qproperty(
             QStringList,
             inbox_settings_slugs,
@@ -854,6 +884,10 @@ pub struct KanbanRust {
     inbox_statuses: QStringList,
     inbox_assignees: QStringList,
     inbox_priorities: QStringList,
+    inbox_section_headers: QStringList,
+    inbox_status_slots: QStringList,
+    inbox_links: QStringList,
+    inbox_times: QStringList,
     inbox_settings_slugs: QStringList,
     inbox_settings_labels: QStringList,
     inbox_settings_picked: QStringList,
@@ -997,6 +1031,10 @@ impl KanbanRust {
             inbox_statuses: QStringList::default(),
             inbox_assignees: QStringList::default(),
             inbox_priorities: QStringList::default(),
+            inbox_section_headers: QStringList::default(),
+            inbox_status_slots: QStringList::default(),
+            inbox_links: QStringList::default(),
+            inbox_times: QStringList::default(),
             inbox_settings_slugs: QStringList::default(),
             inbox_settings_labels: QStringList::default(),
             inbox_settings_picked: QStringList::default(),
@@ -1650,6 +1688,10 @@ fn publish_inbox(rust: &mut KanbanRust, snapshot: &KanbanSnapshot) {
     rust.inbox_statuses = qsl_snap(rows.iter().map(|r| r.card.status.clone()));
     rust.inbox_assignees = qsl_snap(rows.iter().map(|r| r.card.assignee.clone()));
     rust.inbox_priorities = qsl_snap(rows.iter().map(|r| r.card.priority.clone()));
+    rust.inbox_section_headers = qsl_snap(rows.iter().map(|r| r.section_header.clone()));
+    rust.inbox_status_slots = qsl_snap(rows.iter().map(|r| r.card.status_slot.to_owned()));
+    rust.inbox_links = qsl_snap(rows.iter().map(|r| r.links.clone()));
+    rust.inbox_times = qsl_snap(rows.iter().map(|r| r.times.clone()));
     let settings = &snapshot.inbox_settings;
     rust.inbox_settings_slugs = qsl_snap(settings.iter().map(|s| s.0.clone()));
     rust.inbox_settings_labels = qsl_snap(settings.iter().map(|s| s.1.clone()));
