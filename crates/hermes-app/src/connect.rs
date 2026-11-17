@@ -792,16 +792,10 @@ async fn connect_saved_flow(
         ServerEndpoint::parse(&profile.base_url).map_err(|e| UiError::plain(e.to_string()))?;
     match profile.auth_mode {
         ProfileAuthMode::Token => {
-            let token = secrets
-                .token
-                .clone()
-                .filter(|t| !t.trim().is_empty())
-                .ok_or_else(UiError::stale)?;
-            let client = RestClient::builder(endpoint)
-                .auth_mode(AuthMode::Token { token })
-                .build()
-                .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
-            verify_session(&client).await?;
+            let (token, minted) = acquire_token(&endpoint, secrets.token.as_deref()).await?;
+            if minted && secrets.token.as_deref() != Some(token.as_str()) {
+                persist_token(&store, &profile, token)?;
+            }
         }
         ProfileAuthMode::Ticket => {
             let cookie = secrets
@@ -986,36 +980,73 @@ async fn refresh_saved_flow(
 
     let endpoint =
         ServerEndpoint::parse(&profile.base_url).map_err(|e| UiError::plain(e.to_string()))?;
-    let extractor = RestClient::builder(endpoint.clone())
-        .build()
-        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
-    let fresh = extractor.refresh_spa_token().await.map_err(|e| {
-        let mut err = rest_error_to_ui(&e, ErrorCtx::Reconnect);
-        err.message = format!("Token refresh failed: {}", err.message);
-        err
-    })?;
-
-    let client = RestClient::builder(endpoint)
-        .auth_mode(AuthMode::Token {
-            token: fresh.clone(),
-        })
-        .build()
-        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
-    let _: Value = client
-        .get_json("api/sessions")
-        .await
-        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
-
-    let secrets = store
-        .secrets_for(&profile.id)
-        .merged_with(ProfileAuthMode::Token, Some(fresh));
-    store
-        .upsert(profile.clone(), Some(secrets))
-        .map_err(|e| UiError::plain(e.to_string()))?;
+    let stored = store.secrets_for(&profile.id).token;
+    let (fresh, _) = acquire_token(&endpoint, stored.as_deref()).await?;
+    persist_token(&store, &profile, fresh)?;
     store
         .set_selected(Some(&profile.id))
         .map_err(|e| UiError::plain(e.to_string()))?;
     Ok((store, profile, None))
+}
+
+/// Token-mode credential acquisition shared by `connect_saved_flow` and
+/// `refresh_saved_flow`. Same order as the chat WS path
+/// (`chat_engine/transport.rs` `WireAuth::acquire`): SPA re-mint first, the
+/// stored token as fallback. Each candidate is validated against
+/// `api/sessions` here, because a saved connect must not enter the connected
+/// state on a dead token. Returns the working token and whether it came from
+/// a fresh SPA re-mint (the caller persists that one). Tokens are never logged.
+async fn acquire_token(
+    endpoint: &ServerEndpoint,
+    stored: Option<&str>,
+) -> Result<(String, bool), UiError> {
+    let mint = RestClient::builder(endpoint.clone())
+        .build()
+        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
+    let minted = mint
+        .refresh_spa_token()
+        .await
+        .ok()
+        .filter(|t| !t.trim().is_empty());
+    if let Some(fresh) = minted {
+        let valid = verify_token(endpoint, &fresh).await.is_ok();
+        if valid {
+            return Ok((fresh, true));
+        }
+    }
+    let stored = stored
+        .filter(|t| !t.trim().is_empty())
+        .ok_or_else(UiError::stale)?;
+    match verify_token(endpoint, stored).await {
+        Ok(()) => Ok((stored.to_owned(), false)),
+        Err(error) if error.auth_stale => Err(UiError::stale()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Connected-state check of one token against `api/sessions`.
+async fn verify_token(endpoint: &ServerEndpoint, token: &str) -> Result<(), UiError> {
+    let client = RestClient::builder(endpoint.clone())
+        .auth_mode(AuthMode::Token {
+            token: token.to_owned(),
+        })
+        .build()
+        .map_err(|e| rest_error_to_ui(&e, ErrorCtx::Reconnect))?;
+    verify_session(&client).await
+}
+
+/// Save a re-minted token into the profile's secrets (other secrets kept).
+fn persist_token(
+    store: &ProfileStore,
+    profile: &ConnectionProfile,
+    token: String,
+) -> Result<(), UiError> {
+    let secrets = store
+        .secrets_for(&profile.id)
+        .merged_with(ProfileAuthMode::Token, Some(token));
+    store
+        .upsert(profile.clone(), Some(secrets))
+        .map_err(|e| UiError::plain(e.to_string()))
 }
 
 /// Publish the outcome: refreshed profile list + the op result carrying the
@@ -1668,6 +1699,159 @@ mod credential_tests {
             }
             let raw = std::fs::read_to_string(dir.join("profiles.toml")).unwrap_or_default();
             assert!(!raw.contains("tok\nen"));
+        });
+    }
+
+    /// Seed a token-mode profile with a stored token (no password, no cookie).
+    fn seed_token_profile(dir: &std::path::Path, id: &str, port: u16, token: &str) {
+        let store = ProfileStore::open(dir).expect("open profiles");
+        store
+            .upsert(
+                ConnectionProfile {
+                    id: id.to_owned(),
+                    name: "seeded".to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    base_url: format!("http://127.0.0.1:{port}/"),
+                    auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
+                },
+                Some(ProfileSecrets::from_auth(
+                    ProfileAuthMode::Token,
+                    Some(token.to_owned()),
+                    None,
+                )),
+            )
+            .expect("seed profile");
+        store.set_selected(Some(id)).expect("select seeded profile");
+    }
+
+    /// The dashboard root: embeds `spa` as the session token, or no token at
+    /// all when `spa` is `None` (the SPA re-mint then fails).
+    async fn mount_spa(server: &MockServer, spa: Option<&str>) {
+        let body = match spa {
+            Some(token) => format!("<html>__HERMES_SESSION_TOKEN__ = \"{token}\"</html>"),
+            None => "<html>no token here</html>".to_owned(),
+        };
+        Mock::given(method("GET"))
+            .and(path("/"))
+            .respond_with(ResponseTemplate::new(200).set_body_string(body))
+            .mount(server)
+            .await;
+    }
+
+    /// `api/sessions` accepts exactly the bearer `token` (200) and rejects
+    /// every other bearer with 401.
+    async fn mount_session_accepting(server: &MockServer, token: &str) {
+        Mock::given(method("GET"))
+            .and(path("/api/sessions"))
+            .and(header("authorization", format!("Bearer {token}").as_str()))
+            .respond_with(ResponseTemplate::new(200).set_body_string("[]"))
+            .mount(server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/sessions"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("{\"detail\":\"stale\"}"))
+            .mount(server)
+            .await;
+    }
+
+    fn stored_token(dir: &std::path::Path, id: &str) -> Option<String> {
+        ProfileStore::open(dir)
+            .expect("reopen profiles")
+            .secrets_for(id)
+            .token
+    }
+
+    #[test]
+    fn token_connect_saved_remints_spa_token_over_stale_stored_token() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_spa(&server, Some("spa-fresh")).await;
+            mount_session_accepting(&server, "spa-fresh").await;
+            let (state, dir) = engine_with("token-remint", FakeVault::default());
+            seed_token_profile(&dir, "p-tok", server.address().port(), "stale-stored");
+            let (_, profile, _) = connect_saved_flow(&state, "p-tok".to_owned())
+                .await
+                .expect("SPA re-mint connects although the stored token is stale");
+            assert_eq!(profile.id, "p-tok");
+            assert_eq!(
+                stored_token(&dir, "p-tok").as_deref(),
+                Some("spa-fresh"),
+                "the re-minted token is persisted"
+            );
+        });
+    }
+
+    #[test]
+    fn token_connect_saved_falls_back_to_valid_stored_token_when_spa_fails() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_spa(&server, None).await;
+            mount_session_accepting(&server, "good-stored").await;
+            let (state, dir) = engine_with("token-fallback", FakeVault::default());
+            seed_token_profile(&dir, "p-tok", server.address().port(), "good-stored");
+            connect_saved_flow(&state, "p-tok".to_owned())
+                .await
+                .expect("valid stored token connects when the SPA re-mint fails");
+            assert_eq!(
+                stored_token(&dir, "p-tok").as_deref(),
+                Some("good-stored"),
+                "nothing new to persist on the fallback path"
+            );
+        });
+    }
+
+    #[test]
+    fn token_connect_saved_is_auth_stale_when_both_candidates_fail() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_spa(&server, None).await;
+            mount_session_accepting(&server, "never-issued").await;
+            let (state, dir) = engine_with("token-both-fail", FakeVault::default());
+            seed_token_profile(&dir, "p-tok", server.address().port(), "stale-stored");
+            let error = connect_saved_flow(&state, "p-tok".to_owned())
+                .await
+                .expect_err("no candidate is valid");
+            assert!(error.auth_stale);
+            assert_eq!(error.message, AUTH_STALE_MESSAGE);
+            assert_eq!(
+                stored_token(&dir, "p-tok").as_deref(),
+                Some("stale-stored"),
+                "a failed connect keeps the stored token"
+            );
+        });
+    }
+
+    #[test]
+    fn token_refresh_saved_remints_and_persists_spa_token() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_spa(&server, Some("spa-fresh")).await;
+            mount_session_accepting(&server, "spa-fresh").await;
+            let (state, dir) = engine_with("token-refresh", FakeVault::default());
+            seed_token_profile(&dir, "p-tok", server.address().port(), "stale-stored");
+            refresh_saved_flow(&state, "p-tok".to_owned())
+                .await
+                .expect("refresh re-mints the SPA token");
+            assert_eq!(stored_token(&dir, "p-tok").as_deref(), Some("spa-fresh"));
+        });
+    }
+
+    #[test]
+    fn token_refresh_saved_is_auth_stale_when_both_candidates_fail() {
+        runtime().block_on(async {
+            let server = MockServer::start().await;
+            mount_spa(&server, None).await;
+            mount_session_accepting(&server, "never-issued").await;
+            let (state, dir) = engine_with("token-refresh-fail", FakeVault::default());
+            seed_token_profile(&dir, "p-tok", server.address().port(), "stale-stored");
+            let error = refresh_saved_flow(&state, "p-tok".to_owned())
+                .await
+                .expect_err("no candidate is valid");
+            assert!(error.auth_stale);
+            assert_eq!(error.message, AUTH_STALE_MESSAGE);
         });
     }
 }
