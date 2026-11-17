@@ -963,13 +963,6 @@ Item {
                                 font.family: Theme.fontMonoFamily
                                 font.pixelSize: Theme.fontSmall
                             }
-                            Label {
-                                Layout.maximumWidth: metaLine.width / 4
-                                text: kanban.inboxBoardLabels[inboxRow.index]
-                                color: Theme.colorTextDim
-                                font.pixelSize: Theme.fontSmall
-                                elide: Text.ElideRight
-                            }
                             Rectangle {
                                 id: statusPill
                                 implicitWidth: pillText.implicitWidth + 2 * Theme.spaceXs
@@ -992,6 +985,12 @@ Item {
                             }
                             Label {
                                 Layout.fillWidth: true
+                                text: kanban.inboxBoardLabels[inboxRow.index]
+                                color: Theme.colorTextDim
+                                font.pixelSize: Theme.fontSmall
+                                elide: Text.ElideRight
+                            }
+                            Label {
                                 visible: text.length > 0
                                 text: kanban.inboxAssignees[inboxRow.index]
                                 color: Theme.colorTextDim
