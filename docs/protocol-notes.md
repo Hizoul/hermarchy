@@ -6091,3 +6091,8 @@ modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
 - Reasoning read: `config.get` `{key: "reasoning", session_id}` → `{value, display}`; read on session bind and for the `/reasoning` status line (`reasoning: <value> · display <display>`).
 - Gating (mobile `setReasoningLevel`): one reasoning write at a time (the pill is disabled while one is in flight); the capability checks are skipped for a global write.
 - Not verified live: no gateway is reachable from the sandbox. The shapes above are the mobile contract; the picker's `config.set` answers and the `model.options` WS payload were not observed against a real gateway. Open: the wire-clamped level (`reasoning_effort_wire` in mobile `session.info`) is not shown; expensive-model confirmation (`confirm_expensive_model`) is not offered (a refused switch shows the gateway's error as a notice).
+
+## Token connect and refresh: SPA re-mint first (QoL, card t_e2392829)
+
+- **Acquire order.** Token-mode `connect_saved` and `refresh_saved` use the chat WS order (`chat_engine/transport.rs` `WireAuth::acquire`): `GET /` SPA re-mint first, then the stored token. Each candidate is checked with `GET api/sessions` as a bearer before it is accepted. A re-minted token the dashboard rejects falls through to the stored one. Both failing is the stale-token prompt (`AUTH_STALE`). Mobile source: `mobile/app/src/main/java/com/m57/hermescontrol/data/remote/DashboardSessionTokenRefresher.kt` (`refreshIfStale`).
+- **Persist.** A token that differs from the stored one is saved, keeping the profile's other secrets. Token values are never logged. Gated (ticket) connects are unchanged.
