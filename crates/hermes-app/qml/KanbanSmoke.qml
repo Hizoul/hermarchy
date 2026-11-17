@@ -1091,6 +1091,34 @@ ApplicationWindow {
             check(kanban.inboxSettingsPicked.join(",") === "true,true",
                   "the Inbox reads every board by default")
             root.inboxBase = kanban.inboxIds.length
+            // t_e7def01a: the Inbox section headers. Expected = the sections
+            // present in the rows, known ones in the fixed order (In Progress,
+            // Ready, Todo, Triage, Blocked, Review, Scheduled), then the
+            // unknown statuses by first sight. Headers show only for them.
+            var sectionKeys = ["running", "ready", "todo", "triage", "blocked", "review", "scheduled"]
+            var sectionTitles = ["In Progress", "Ready", "Todo", "Triage", "Blocked", "Review", "Scheduled"]
+            var presentKeys = []
+            for (var rowIndex = 0; rowIndex < kanban.inboxStatuses.length; rowIndex++) {
+                var rowKey = kanban.inboxStatuses[rowIndex].toLowerCase()
+                if (presentKeys.indexOf(rowKey) < 0)
+                    presentKeys.push(rowKey)
+            }
+            var expectedHeaders = []
+            for (var sectionIndex = 0; sectionIndex < sectionKeys.length; sectionIndex++) {
+                if (presentKeys.indexOf(sectionKeys[sectionIndex]) >= 0)
+                    expectedHeaders.push(sectionTitles[sectionIndex])
+            }
+            for (var otherIndex = 0; otherIndex < presentKeys.length; otherIndex++) {
+                if (sectionKeys.indexOf(presentKeys[otherIndex]) < 0)
+                    expectedHeaders.push(presentKeys[otherIndex])
+            }
+            var shownHeaders = kanban.inboxSectionHeaders.filter(function (title) { return title.length > 0 })
+            check(shownHeaders.join("|") === expectedHeaders.join("|"),
+                  "inbox headers: only non-empty sections, in the fixed order",
+                  "want " + expectedHeaders.join("|") + " got " + shownHeaders.join("|"))
+            check(kanban.inboxSectionHeaders.length === kanban.inboxIds.length,
+                  "inbox: one header slot per row",
+                  kanban.inboxSectionHeaders.length + " vs " + kanban.inboxIds.length)
             kanban.selectBoard("rusty-desktop")
             kanban.setTabBoardShown("ops-board", false)
             root.step = 76
