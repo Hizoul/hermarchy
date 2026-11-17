@@ -882,7 +882,8 @@ Item {
             font.pixelSize: Theme.fontSmall
         }
 
-        // The Inbox list: one row per open card, running work first.
+        // The Inbox list: one block per open card, grouped by status section
+        // (t_e7def01a). The section header rides the first card of its section.
         ListView {
             id: inboxList
             visible: root.inboxShown
@@ -897,67 +898,135 @@ Item {
 
             KanbanWheelScroll { flick: inboxList }
 
-            delegate: Rectangle {
+            delegate: ColumnLayout {
                 id: inboxRow
                 required property int index
 
                 width: inboxList.width
-                implicitHeight: rowLine.implicitHeight + 2 * Theme.spaceXs
-                color: Theme.colorSurface
-                border.width: 1
-                border.color: inboxRow.index === root.inboxCursor ? Theme.colorAccent : Theme.colorBorder
+                spacing: 0
 
-                RowLayout {
-                    id: rowLine
-                    anchors.left: parent.left
-                    anchors.right: parent.right
-                    anchors.verticalCenter: parent.verticalCenter
-                    anchors.margins: Theme.spaceSm
-                    spacing: Theme.spaceSm
-
-                    Label {
-                        Layout.preferredWidth: rowLine.width / 5
-                        text: kanban.inboxBoardLabels[inboxRow.index]
-                        color: Theme.colorTextDim
-                        font.pixelSize: Theme.fontSmall
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        text: kanban.inboxShortIds[inboxRow.index]
-                        color: Theme.colorTextDim
-                        font.pixelSize: Theme.fontSmall
-                    }
-                    Label {
-                        Layout.fillWidth: true
-                        text: kanban.inboxTitles[inboxRow.index]
-                        color: Theme.colorText
-                        font.pixelSize: Theme.fontSmall
-                        elide: Text.ElideRight
-                    }
-                    Label {
-                        text: kanban.inboxStatuses[inboxRow.index]
-                        color: Theme.colorText
-                        font.pixelSize: Theme.fontSmall
-                    }
-                    Label {
-                        visible: text.length > 0
-                        text: kanban.inboxAssignees[inboxRow.index]
-                        color: Theme.colorTextDim
-                        font.pixelSize: Theme.fontSmall
-                        elide: Text.ElideRight
-                    }
+                Label {
+                    id: sectionLabel
+                    visible: text.length > 0
+                    Layout.fillWidth: true
+                    Layout.topMargin: Theme.spaceXs
+                    Layout.bottomMargin: Theme.spaceXs
+                    text: kanban.inboxSectionHeaders[inboxRow.index]
+                    color: Theme.colorTextDim
+                    font.pixelSize: Theme.fontSmall
+                    font.bold: true
+                    elide: Text.ElideRight
                 }
 
                 // The row's pointer handler; `pick()` lets the smoke run the
                 // same handler the pointer does (t_de2f93d2).
                 function pick() { rowPointer.clicked(null) }
 
-                MouseArea {
-                    id: rowPointer
-                    anchors.fill: parent
-                    onClicked: {
-                        root.inboxCursor = inboxRow.index
-                        root.openInboxCard(inboxRow.index)
+                // One flat card: square corners, 1 px outer border, no inner
+                // dividers. Four lines: title; id, board, status, assignee,
+                // priority; links and age; (no comment snippet: the list
+                // endpoint does not carry one).
+                Rectangle {
+                    id: inboxCard
+                    Layout.fillWidth: true
+                    implicitHeight: cardLines.implicitHeight + 2 * Theme.spaceSm
+                    color: Theme.colorSurface
+                    border.width: 1
+                    border.color: inboxRow.index === root.inboxCursor ? Theme.colorAccent : Theme.colorBorder
+
+                    ColumnLayout {
+                        id: cardLines
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.top: parent.top
+                        anchors.margins: Theme.spaceSm
+                        spacing: Theme.spaceXs
+
+                        // Line 1: the title.
+                        Label {
+                            Layout.fillWidth: true
+                            text: kanban.inboxTitles[inboxRow.index]
+                            color: Theme.colorText
+                            font.pixelSize: Theme.fontDefault
+                            elide: Text.ElideRight
+                        }
+
+                        // Line 2: id, board, status pill, assignee, priority.
+                        RowLayout {
+                            id: metaLine
+                            Layout.fillWidth: true
+                            spacing: Theme.spaceSm
+
+                            Label {
+                                text: kanban.inboxShortIds[inboxRow.index]
+                                color: Theme.colorTextDim
+                                font.family: Theme.fontMonoFamily
+                                font.pixelSize: Theme.fontSmall
+                            }
+                            Label {
+                                Layout.maximumWidth: metaLine.width / 4
+                                text: kanban.inboxBoardLabels[inboxRow.index]
+                                color: Theme.colorTextDim
+                                font.pixelSize: Theme.fontSmall
+                                elide: Text.ElideRight
+                            }
+                            Rectangle {
+                                id: statusPill
+                                implicitWidth: pillText.implicitWidth + 2 * Theme.spaceXs
+                                implicitHeight: pillText.implicitHeight + Theme.spaceXs
+                                color: Theme.colorSurfaceAlt
+                                border.width: 1
+                                border.color: pillTone
+                                readonly property color pillTone: kanban.inboxStatusSlots[inboxRow.index] === "success" ? Theme.colorSuccess
+                                    : kanban.inboxStatusSlots[inboxRow.index] === "info" ? Theme.colorInfo
+                                    : kanban.inboxStatusSlots[inboxRow.index] === "error" ? Theme.colorError
+                                    : kanban.inboxStatusSlots[inboxRow.index] === "warning" ? Theme.colorWarning
+                                    : Theme.colorNeutral
+                                Label {
+                                    id: pillText
+                                    anchors.centerIn: parent
+                                    text: kanban.inboxStatuses[inboxRow.index]
+                                    color: Theme.colorText
+                                    font.pixelSize: Theme.fontSmall
+                                }
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: text.length > 0
+                                text: kanban.inboxAssignees[inboxRow.index]
+                                color: Theme.colorTextDim
+                                font.pixelSize: Theme.fontSmall
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                visible: text.length > 0
+                                text: kanban.inboxPriorities[inboxRow.index].length > 0
+                                    ? "p" + kanban.inboxPriorities[inboxRow.index] : ""
+                                color: Theme.colorWarning
+                                font.pixelSize: Theme.fontSmall
+                            }
+                        }
+
+                        // Line 3: parent / child counts and the age.
+                        Label {
+                            Layout.fillWidth: true
+                            visible: text.length > 0
+                            text: [kanban.inboxLinks[inboxRow.index], kanban.inboxTimes[inboxRow.index]]
+                                .filter(function (part) { return part.length > 0 })
+                                .join("  ·  ")
+                            color: Theme.colorTextDim
+                            font.pixelSize: Theme.fontSmall
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    MouseArea {
+                        id: rowPointer
+                        anchors.fill: parent
+                        onClicked: {
+                            root.inboxCursor = inboxRow.index
+                            root.openInboxCard(inboxRow.index)
+                        }
                     }
                 }
             }
