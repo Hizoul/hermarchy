@@ -189,3 +189,37 @@ The shell keeps the Kanban fields when it rewrites `window.json` (`carry_over`).
 Kanbansmoke writes to a scratch file in the temp dir, never the owner's file.
 Smoke steps 75-85 cover hide/show, Alt+1, fallback, both settings across a
 simulated restart (`reloadKanbanPrefs`), and the empty Inbox pick.
+
+## Clarify prompt drops: trace (card t_2abad333, 2026-11-17)
+
+Status: code trace only. Not reproduced live. The sandbox has no live gateway, and the offscreen `--chatsmoke` fixtures (`fx-clarify-1`, `fixture_event`) bypass the websocket path, so reconnect and multi-session flows cannot be exercised there. No code changed.
+
+Where a clarify request can be lost, delayed or left pending (paths under `crates/hermes-app/src/` unless noted):
+
+1. **Reconnect does not re-deliver open clarify requests (most likely cause).** On `Connected`, `handle_status` calls `trigger_replay` (`chat_engine/events.rs:278-294`). That only calls `session.events.since` from the stream watermark (`events.rs:302-311`) and returns at once when the session has no watermark. It never calls `session.resume` and never reads `open_requests`. `open_requests` arrive only on a `session.resume` reply (`hermes-proto/src/ws/client.rs:1061-1085`), which runs on a session switch, `restore_last`, or a resync (`chat_engine/session.rs:283-355`, `events.rs` `schedule_resync`). Effect: a clarify the gateway opened while the socket was down is not shown until the user switches session away and back, or a resync fires. The gateway keeps the turn waiting. A `clarify.request` event in the replayed ring would recover the card (`chat.rs:298-322`), but then the answer uses the legacy path. Unverified whether the gateway puts it in the ring.
+
+2. **Answers during a reconnect leave a dead card.** `spawn_server_reply` (`chat_engine/prompts.rs:267-300`) fails with "not connected to the gateway" or a write error. `on_prompt_settled` (`chat_engine/answers.rs:243-257`) then keeps the card with a "Could not send the answer" notice. Nothing re-sends the request on reconnect (point 1), so retries go to an id the new socket may not know.
+
+3. **A session switch clears the open prompt list.** `EngineState::reset_for_session` (`chat.rs:1013-1020`) replaces the whole state, so `prompts` and `closed_prompts` are wiped. Recovery depends on the switch-back `session.resume` (`session.rs:355` replays approvals only; clarify comes through the ws dispatch in point 1). Side effect: closed ids are forgotten on every switch, so a request the gateway still lists as open can reappear.
+
+4. **Session filter asymmetry.** Envelope events go through `accepts` (`chat.rs:796`, `events.rs:92-94`). A `clarify.request`, `clarify.expire` or `clarify.settled` event for a session other than the bound runtime is dropped silently. Live `clarify` server requests are not filtered (`events.rs:80`, `on_server_request` `events.rs:21`), so a request for session A can show in session B's chat. Its reply goes by server request id, so it still lands. Mobile filters replayed clarify `open_requests` by session id (`docs/protocol-notes.md` ~L5329, `ChatViewModel.kt` `restoreResumeClarifyRequest`); the desktop does not. Depending on which delivery path the gateway uses, the card appears in the wrong chat or is missing from the right one.
+
+5. **Turn end clears every prompt.** `MessageDone` (`chat.rs:1159-1161`) and `reduce_complete` (`chat.rs:1411-1420`) clear `state.prompts` without closing the ids. This is intended and tested (`chat_prompts.rs:908` `turn_end_clears_open_prompts`), and mobile does the same (`ChatWsEventReducer.kt` ~L1186, `clarifyRequest = null`). The risk: a `message.complete`/`message.done` for the session that arrives while a clarify is still open on the gateway (replay ordering, a background turn in the same session, an interrupt sentinel) hides the card while the gateway still waits. It returns only via the switch-back in point 3. Gateway ordering not verified.
+
+6. **Delegate reuse in QML.** `ChatPromptList.qml:24` uses `model: list.chat.promptIds.length` (a count model). `ChatPromptBlock.qml:29` binds `promptId` to `chat.promptIds[index]`. When an earlier prompt is removed, delegates are reused by index, so block-local state (`armedChoice`, focus, typed text in the free-text field) can carry over to the next prompt. This is a wrong-prompt display risk, not a drop. Not reproduced; needs the interactive check from the Q10 checklist.
+
+Not a cause: events that arrive during a `session.resume` are queued behind the engine loop (`task_loop.rs:40-70`, `handle_op` awaited inline) and processed after the resume binds the runtime. They are delayed by up to `SUBMIT_TIMEOUT` (30 s), not dropped.
+
+Recovery when the request is re-sent: a new request id shows (`chat_prompts.rs:436-460` `upsert_prompt`). A replay of an id closed in this session is suppressed (`closed_prompts`), but the closed list is reset on every switch (point 3).
+
+Steps to reproduce point 1 on a live gateway (not run):
+1. Open a chat and send a prompt that makes the agent call `clarify`.
+2. While the card is open, drop the socket (stop the dashboard, or block the network) for more than the reconnect window.
+3. Restore the gateway and wait for `Connected`.
+4. Expected: the card is shown again. Predicted by the code trace: it is not, until the user switches session away and back.
+Capture with `HERMES_CLARIFY_TRACE=1` and the gateway log around step 2.
+
+Proposed follow-up card (not implemented here):
+- Re-attach on reconnect: on `Connected`, when the stored session is bound, call `session.resume` (or a targeted open-request read) so `open_requests` re-deliver. Keep prompts across the reconnect. Filter replayed and live clarify requests by `session_id == runtime_id`, as mobile does. Add a chat_engine test that feeds a reconnect with an open `clarify` through the fixture seam.
+- Turn-end clear: keep prompts whose gateway state is still open after `MessageDone` until `clarify.settled`/`clarify.expire`, once the gateway ordering is confirmed live.
+- QML: key `ChatPromptList` delegates by prompt id (ListModel or keyed Repeater) so block-local state cannot carry across prompts.
