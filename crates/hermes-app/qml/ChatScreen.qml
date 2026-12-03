@@ -197,8 +197,15 @@ Item {
             // Another window owns the chat: a retry cannot succeed, so the
             // error offers a new conversation instead.
             showRetry: !chat.errorOffersNewChat
-            actionText: chat.errorOffersNewChat ? qsTr("New conversation") : ""
-            onAction: chat.newSession()
+            actionText: chat.errorAuthStale && app.tokenRefreshAllowed
+                ? qsTr("Refresh session token")
+                : (chat.errorOffersNewChat ? qsTr("New conversation") : "")
+            // Token mode only (app.tokenRefreshAllowed, engine-decided): the
+            // refresh re-mints via refresh_saved; success re-attaches the chat
+            // (main.qml onConnectFinished), failure keeps the AUTH_STALE text.
+            onAction: (chat.errorAuthStale && app.tokenRefreshAllowed)
+                ? app.refreshSaved(app.connectedConnection)
+                : chat.newSession()
         }
 
         Label {
