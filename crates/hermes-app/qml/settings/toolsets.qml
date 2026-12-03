@@ -117,6 +117,7 @@ Item {
 
         // ── the rows ──
         ListView {
+            SmoothWheelHandler { flickable: rowList }
             id: rowList
             Layout.fillWidth: true
             Layout.fillHeight: true

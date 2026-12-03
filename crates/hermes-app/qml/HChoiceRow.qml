@@ -21,6 +21,7 @@ import QtQuick
 import click.mmb2.hermarchy 1.0
 
 HScrollView {
+    SmoothWheelHandler { flickable: row.contentItem }
     id: row
 
     // The option labels, in order.

@@ -27,6 +27,7 @@ fn main() {
                 "qml/HSwitch.qml",
                 "qml/HScrollBar.qml",
                 "qml/HScrollView.qml",
+                "qml/SmoothWheelHandler.qml",
                 "qml/HChoiceRow.qml",
                 "qml/HGroupBox.qml",
                 "qml/HPopup.qml",

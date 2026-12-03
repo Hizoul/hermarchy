@@ -239,6 +239,7 @@ Item {
                     clip: true
 
                     Flickable {
+                        SmoothWheelHandler { flickable: tailFlick }
                         id: tailFlick
                         anchors.fill: parent
                         anchors.margins: Theme.spaceSm

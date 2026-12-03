@@ -206,6 +206,7 @@ Item {
 
         // ── the key list ──
         ListView {
+            SmoothWheelHandler { flickable: keyList }
             id: keyList
             visible: envKeys.rowKeys.length > 0
             Layout.fillWidth: true

@@ -248,6 +248,7 @@ Item {
         // ── the jobs list (wire order kept as-is — the gateway returns the
         // store's own order — mobile LazyColumn key = job.id parity) ──
         Flickable {
+            SmoothWheelHandler { flickable: listFlickable }
             id: listFlickable
             visible: cron.rowIds.length > 0
                      && cron.error.length === 0
@@ -526,6 +527,7 @@ Item {
 
                 // ── the form (scrolls like mobile's verticalScroll column) ──
                 HScrollView {
+                    SmoothWheelHandler { flickable: editorScroll.contentItem }
                     id: editorScroll
                     Layout.fillWidth: true
                     Layout.fillHeight: true

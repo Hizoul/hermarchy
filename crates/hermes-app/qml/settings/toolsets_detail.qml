@@ -114,6 +114,8 @@ Item {
 
         // ── provider cards ──
         HScrollView {
+            id: smoothScroll1
+            SmoothWheelHandler { flickable: smoothScroll1.contentItem }
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: toolsets.providerRows.length > 0

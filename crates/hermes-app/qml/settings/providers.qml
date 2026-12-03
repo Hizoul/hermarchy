@@ -58,6 +58,8 @@ Item {
     }
 
     HScrollView {
+        id: smoothScroll1
+        SmoothWheelHandler { flickable: smoothScroll1.contentItem }
         anchors.fill: parent
         contentWidth: availableWidth
 

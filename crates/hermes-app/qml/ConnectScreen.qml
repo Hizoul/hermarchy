@@ -23,6 +23,7 @@ Item {
     property bool providerComboVisible: root.probeBasicMode && app.providersDisplay.length > 1
 
     HScrollView {
+        SmoothWheelHandler { flickable: formScroll.contentItem }
         id: formScroll
         anchors.fill: parent
         visible: !app.connected

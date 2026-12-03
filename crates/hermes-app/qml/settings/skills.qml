@@ -214,6 +214,8 @@ Item {
             }
 
             HScrollView {
+                id: smoothScroll4
+                SmoothWheelHandler { flickable: smoothScroll4.contentItem }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -398,6 +400,8 @@ Item {
 
             // ── landing: sources + featured (before any search) ──
             HScrollView {
+                id: smoothScroll3
+                SmoothWheelHandler { flickable: smoothScroll3.contentItem }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -525,6 +529,8 @@ Item {
 
             // ── results ──
             HScrollView {
+                id: smoothScroll2
+                SmoothWheelHandler { flickable: smoothScroll2.contentItem }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true
@@ -856,6 +862,8 @@ Item {
             }
 
             HScrollView {
+                id: smoothScroll1
+                SmoothWheelHandler { flickable: smoothScroll1.contentItem }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 clip: true

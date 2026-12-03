@@ -118,6 +118,7 @@ Item {
         }
 
         HScrollView {
+            SmoothWheelHandler { flickable: scroll.contentItem }
             id: scroll
             visible: !modelSettings.loading
             Layout.fillWidth: true
@@ -646,6 +647,7 @@ Item {
                         }
 
                         ListView {
+                            SmoothWheelHandler { flickable: catalogList }
                             id: catalogList
                             Layout.fillWidth: true
                             Layout.preferredHeight: Math.min(contentHeight, 320)

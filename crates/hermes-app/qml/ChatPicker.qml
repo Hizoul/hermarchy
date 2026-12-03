@@ -201,6 +201,7 @@ Rectangle {
         }
 
         ListView {
+            SmoothWheelHandler { flickable: list }
             id: list
             width: column.width
             height: Math.min(contentHeight, 10 * rowHeight)

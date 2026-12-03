@@ -161,6 +161,7 @@ Rectangle {
             border.color: Theme.colorBorder
 
             Flickable {
+                SmoothWheelHandler { flickable: flick }
                 id: flick
                 anchors.fill: parent
                 anchors.margins: Theme.spaceSm
