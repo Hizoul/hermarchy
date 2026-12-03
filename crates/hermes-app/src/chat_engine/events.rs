@@ -2,6 +2,22 @@
 
 use super::*;
 
+/// Session filter for clarify server requests (mobile
+/// `restoreResumeClarifyRequest`). A request whose `session_id` names another
+/// session is dropped. A blank id passes, as for envelopes (`EngineState::accepts`).
+/// A replayed request is only compared once the resume has bound a runtime id;
+/// before that bind there is nothing to compare against (the replay arrives
+/// with the resume result), so it passes. Live requests are always compared.
+pub(super) fn clarify_session_admits(runtime_id: &str, params: &Value, replayed: bool) -> bool {
+    if replayed && runtime_id.is_empty() {
+        return true;
+    }
+    match params.get("session_id").and_then(Value::as_str) {
+        Some(sid) if !sid.is_empty() => sid == runtime_id,
+        _ => true,
+    }
+}
+
 impl EngineTask {
     /// Send a same-id JSON-RPC result to a gateway server request. Fixture
     /// mode records the body on the fixture wire log and succeeds.
@@ -23,10 +39,16 @@ impl EngineTask {
         request_id: String,
         method: String,
         params: &Value,
+        replayed: bool,
     ) {
         let prompt = match method.as_str() {
             "approval" => approval_prompt(Some(request_id.clone()), params),
             "clarify" => {
+                if !clarify_session_admits(&self.state.runtime_id, params, replayed) {
+                    // Another (or stale) session's prompt: no card, no state change.
+                    eprintln!("[clarify-trace] dropped clarify {request_id}: session mismatch");
+                    return;
+                }
                 let prompt = clarify_prompt_from_request(request_id.clone(), params);
                 if let Some(PromptKind::Clarify(clarify)) = prompt.as_ref().map(|p| &p.kind)
                     && clarify
@@ -78,9 +100,12 @@ impl EngineTask {
         match incoming {
             WsIncoming::Event { envelope, .. } => self.on_envelope(envelope).await,
             WsIncoming::ServerRequest {
-                id, method, params, ..
+                id,
+                method,
+                params,
+                replayed,
             } => {
-                self.on_server_request(id.as_str().to_owned(), method, &params)
+                self.on_server_request(id.as_str().to_owned(), method, &params, replayed)
                     .await;
             }
             WsIncoming::RpcError { error, .. } => {
@@ -411,5 +436,47 @@ impl EngineTask {
     pub(super) fn fail_error(&mut self, message: impl Into<String>) {
         self.state.error = message.into();
         self.mark_dirty();
+    }
+}
+
+#[cfg(test)]
+mod clarify_session_tests {
+    use super::clarify_session_admits;
+    use serde_json::json;
+
+    #[test]
+    fn live_clarify_must_match_the_bound_runtime() {
+        let mismatch = json!({"session_id": "other", "questions": []});
+        let matching = json!({"session_id": "rt-1", "questions": []});
+        assert!(!clarify_session_admits("rt-1", &mismatch, false));
+        assert!(clarify_session_admits("rt-1", &matching, false));
+        // Live before any bind: a named session has nothing to match.
+        assert!(!clarify_session_admits("", &matching, false));
+    }
+
+    #[test]
+    fn replayed_clarify_is_filtered_only_after_the_bind() {
+        let mismatch = json!({"session_id": "stale"});
+        assert!(clarify_session_admits("", &mismatch, true));
+        assert!(!clarify_session_admits("rt-1", &mismatch, true));
+        assert!(clarify_session_admits(
+            "rt-1",
+            &json!({"session_id": "rt-1"}),
+            true
+        ));
+    }
+
+    #[test]
+    fn blank_session_id_passes() {
+        assert!(clarify_session_admits(
+            "rt-1",
+            &json!({"questions": []}),
+            false
+        ));
+        assert!(clarify_session_admits(
+            "rt-1",
+            &json!({"session_id": ""}),
+            true
+        ));
     }
 }
