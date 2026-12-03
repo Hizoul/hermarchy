@@ -959,7 +959,10 @@ ApplicationWindow {
                   "Q23: a model without reasoning offers no level")
             pickerSmoke.command("chat.picker_cancel")
             check(!pickerSmoke.open, "Q23: Esc closes the reasoning picker")
+            // The picker opens on the header's model (the current row), so
+            // point at index 0 (nous/glm-x) before choosing it.
             pickerSmoke.show("model")
+            pickerSmoke.index = 0
             pickerSmoke.command("chat.picker_commit")  // index 0: nous/glm-x
             check(!pickerSmoke.open, "Q23: the model picker closes on a choice")
             root.step = 137

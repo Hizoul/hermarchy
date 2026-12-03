@@ -1,6 +1,7 @@
 //! Composer send path: op_send, prompt delivery with parked prompts, steer while streaming and interrupt (second pass, no behaviour change).
 
 use super::*;
+use hermes_proto::methods::PROMPT_SUBMIT;
 
 impl EngineTask {
     pub(super) async fn op_send(&mut self, text: String, steer: bool) {
@@ -36,6 +37,13 @@ impl EngineTask {
         self.mark_dirty();
         if self.fixture {
             if !steer {
+                // The fixture's wire order: the pending model's config.set
+                // lands before the prompt is submitted (same as the real path).
+                if !self.apply_pending_model("").await {
+                    self.remove_live_row(&row_id).await;
+                    return;
+                }
+                record_fixture_call(PROMPT_SUBMIT.name, &json!({ "text": text }));
                 // "hold the turn" (chat screenshot --thinking): the canned tool
                 // never completes, so the indicator's running state stays on screen.
                 if text.contains(FIXTURE_PIPELINE_MARKER) {
@@ -66,16 +74,23 @@ impl EngineTask {
             }
             // Fresh chat: park the prompt while create runs.
             self.parked.push((row_id, text));
-            match self.create_session().await {
+            let bound = match self.create_session().await {
                 Some((runtime, stored)) => {
                     self.bind_session(&stored, &runtime);
+                    Some(runtime)
                 }
-                None => {
-                    for (parked_row, _) in std::mem::take(&mut self.parked) {
-                        self.remove_live_row(&parked_row).await;
-                    }
-                    return;
+                None => None,
+            };
+            // QoL: a model picked in the empty chat lands before the first submit.
+            let applied = match &bound {
+                Some(runtime) => self.apply_pending_model(runtime).await,
+                None => false,
+            };
+            if !applied {
+                for (parked_row, _) in std::mem::take(&mut self.parked) {
+                    self.remove_live_row(&parked_row).await;
                 }
+                return;
             }
             for (row_id, text) in std::mem::take(&mut self.parked) {
                 let outcome = self.submit_prompt(&text, row_id.clone()).await;
@@ -91,6 +106,13 @@ impl EngineTask {
                 self.remove_live_row(&row_id).await;
                 return;
             }
+        }
+        // A pick that did not land yet (its write failed) is retried here,
+        // before this prompt goes out on the wrong model.
+        let runtime = self.state.runtime_id.clone();
+        if !self.apply_pending_model(&runtime).await {
+            self.remove_live_row(&row_id).await;
+            return;
         }
         let outcome = self.submit_prompt(&text, row_id.clone()).await;
         self.settle_submit(&row_id, outcome).await;

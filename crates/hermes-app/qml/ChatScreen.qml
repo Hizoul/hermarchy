@@ -356,8 +356,10 @@ Item {
                 objectName: "composerModel"
                 activeFocusOnTab: true
                 Layout.maximumWidth: parent.width * 0.6
-                text: chat.sessionModel.length > 0 ? qsTr("Model: %1").arg(chat.sessionModel)
-                                                    : qsTr("Model")
+                text: chat.modelLabel.length > 0
+                      ? (chat.modelIsDefault ? qsTr("Model: %1 (default)").arg(chat.modelLabel)
+                                             : qsTr("Model: %1").arg(chat.modelLabel))
+                      : qsTr("Model")
                 onClicked: root.openPicker("model")
             }
             HButton {

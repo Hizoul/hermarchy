@@ -132,6 +132,14 @@ pub struct ModelInfoResponse {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct ModelOptionsResponse {
     pub providers: Vec<ModelProvider>,
+    /// The profile's CONFIGURED default (contract `ModelOptionsResult.provider`
+    /// / `.model`, both optional on the wire; `docs/protocol-notes.md`). Empty
+    /// or absent when the gateway has no default. Not the REST
+    /// `api/model/auxiliary` `main` pair — that one is a different endpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 /// One provider row (mobile `ModelProvider`, field-for-field): `slug` +

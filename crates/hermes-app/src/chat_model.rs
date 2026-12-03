@@ -9,7 +9,7 @@
 //! `ui/kanban/KanbanModelOverride.kt` (`supportedKanbanReasoningEfforts`, the
 //! same supported / can-disable rule). The level names and labels are mobile's.
 
-use hermes_proto::rest::{ModelCapabilities, ModelProvider};
+use hermes_proto::rest::{ModelCapabilities, ModelOptionsResponse, ModelProvider};
 use serde_json::{Value, json};
 
 use crate::model::capability_cues;
@@ -152,10 +152,40 @@ pub fn model_set_value(provider: &str, model: &str) -> String {
     format!("{model} --provider {provider} --session")
 }
 
+/// The configured default as a session label (`provider/model`, the same
+/// form as a switch), from `model.options`' top-level `provider` / `model`
+/// (contract `ModelOptionsResult`). None when the gateway names no model.
+pub fn default_label(catalog: &ModelOptionsResponse) -> Option<String> {
+    let model = catalog
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty())?;
+    match catalog
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        Some(provider) => Some(session_label(provider, model)),
+        None => Some(model.to_owned()),
+    }
+}
+
+/// Does the header label name this catalog model? The label is `provider/model`
+/// (a bare model name also matches, as the usage report may send one).
+fn label_names_model(label: Option<&str>, slug: &str, model: &str) -> bool {
+    let Some(label) = label.map(str::trim).filter(|l| !l.is_empty()) else {
+        return false;
+    };
+    label == session_label(slug, model) || label == model
+}
+
 /// Catalog rows for the picker (mobile `ModelPickerDialog` filter: the query
 /// matches the provider name, the slug or the model; blank matches all).
-/// Each row: `provider`, `provider_name`, `model`, `cues`.
-pub fn model_rows(providers: &[ModelProvider], query: &str) -> Vec<Value> {
+/// Each row: `provider`, `provider_name`, `model`, `cues`, and `current`
+/// (true for the model the header shows, so the picker can highlight it).
+pub fn model_rows(providers: &[ModelProvider], query: &str, current: Option<&str>) -> Vec<Value> {
     let needle = query.trim().to_lowercase();
     let mut rows = Vec::new();
     for provider in providers {
@@ -173,6 +203,7 @@ pub fn model_rows(providers: &[ModelProvider], query: &str) -> Vec<Value> {
                 "provider_name": provider.name,
                 "model": model,
                 "cues": capability_cues(caps),
+                "current": label_names_model(current, &provider.slug, model),
             }));
         }
     }
@@ -350,20 +381,68 @@ mod tests {
         );
     }
 
+    /// The configured default is `provider/model` from the top-level fields; a
+    /// bare model when no provider is named; None when no model is named. The
+    /// picker row the header names is the one flagged `current`.
+    #[test]
+    fn default_label_and_current_row_follow_the_header_label() {
+        let catalog = |provider: Option<&str>, model: Option<&str>| ModelOptionsResponse {
+            providers: Vec::new(),
+            provider: provider.map(str::to_owned),
+            model: model.map(str::to_owned),
+        };
+        assert_eq!(
+            default_label(&catalog(Some("nous"), Some("glm-x"))).as_deref(),
+            Some("nous/glm-x")
+        );
+        assert_eq!(
+            default_label(&catalog(None, Some("glm-x"))).as_deref(),
+            Some("glm-x")
+        );
+        assert_eq!(default_label(&catalog(Some("nous"), Some("  "))), None);
+        assert_eq!(default_label(&catalog(Some("nous"), None)), None);
+
+        let providers = [
+            provider("openai", &[("gpt-x", None)]),
+            provider("nous", &[("glm-x", None), ("glm-y", None)]),
+        ];
+        let current = |label: Option<&str>| -> Vec<String> {
+            model_rows(&providers, "", label)
+                .iter()
+                .filter(|row| row["current"] == true)
+                .map(|row| {
+                    format!(
+                        "{}/{}",
+                        row["provider"].as_str().unwrap_or_default(),
+                        row["model"].as_str().unwrap_or_default()
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(current(Some("nous/glm-x")), ["nous/glm-x"]);
+        assert_eq!(
+            current(Some("glm-y")),
+            ["nous/glm-y"],
+            "bare label names the model"
+        );
+        assert!(current(None).is_empty());
+        assert!(current(Some("nous/glm-z")).is_empty());
+    }
+
     #[test]
     fn model_rows_filter_like_the_mobile_picker() {
         let providers = [
             provider("openai", &[("gpt-x", None), ("gpt-mini", None)]),
             provider("nous", &[("glm-x", None)]),
         ];
-        let all = model_rows(&providers, "");
+        let all = model_rows(&providers, "", None);
         assert_eq!(all.len(), 3);
         assert_eq!(all[0]["provider"], "openai");
         assert_eq!(all[0]["provider_name"], "openai name");
-        assert_eq!(model_rows(&providers, "MINI").len(), 1);
+        assert_eq!(model_rows(&providers, "MINI", None).len(), 1);
         // The provider slug and name match too.
-        assert_eq!(model_rows(&providers, "nous").len(), 1);
-        assert!(model_rows(&providers, "zzz").is_empty());
+        assert_eq!(model_rows(&providers, "nous", None).len(), 1);
+        assert!(model_rows(&providers, "zzz", None).is_empty());
     }
 
     #[test]

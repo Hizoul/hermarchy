@@ -6,8 +6,14 @@
 //! `setReasoningLevel`) and `ChatViewModel.kt` (`handleReasoningSlashCommand`).
 
 use super::*;
+use crate::chat::PendingModel;
 use hermes_proto::methods::MODEL_OPTIONS;
 use hermes_proto::rest::ModelOptionsResponse;
+
+/// The empty-chat notice for a model pick (one wording for every empty-chat
+/// model write; it replaces the old "Use `/new`" and "Send a message first").
+pub(super) const NO_CHAT_MODEL_NOTICE: &str =
+    "No chat yet: the model applies to your first message.";
 
 impl EngineTask {
     /// Publish a picker-open request (the screen opens the picker once per
@@ -18,14 +24,36 @@ impl EngineTask {
         self.mark_dirty();
     }
 
+    /// The header's model: the session's label, else the pending pick (an
+    /// empty chat), else the configured default. `is_default` marks the last
+    /// case. ("", false) when the gateway names no default either.
+    pub(super) fn header_model(&self) -> (String, bool) {
+        if let Some(label) = &self.state.session_model {
+            return (label.clone(), false);
+        }
+        if let Some(pending) = &self.state.pending_model {
+            return (pending.label.clone(), false);
+        }
+        let default = self
+            .models
+            .lock()
+            .ok()
+            .and_then(|guard| chat_model::default_label(&guard));
+        match default {
+            Some(label) => (label, true),
+            None => (String::new(), false),
+        }
+    }
+
     /// The reasoning pill and picker state for the snapshot: the session's
-    /// reported level, the write in flight, and the rule the session model's
+    /// reported level, the write in flight, and the rule the header's model
     /// capabilities give (full scale when the catalog does not list it).
     pub(super) fn reasoning_view(&self) -> chat_model::ReasoningView {
+        let (label, _) = self.header_model();
         let rule = match self.models.lock() {
             Ok(guard) => chat_model::reasoning_rule(chat_model::find_caps(
-                &guard,
-                self.state.session_model.as_deref(),
+                &guard.providers,
+                Some(label.as_str()),
             )),
             Err(_) => chat_model::reasoning_rule(None),
         };
@@ -45,6 +73,23 @@ impl EngineTask {
         label: Option<String>,
         notify: bool,
     ) {
+        // QoL: an empty chat has no session to write to. The pick is kept
+        // pending and the first send applies it before the prompt goes out.
+        if self.active_runtime().is_none() {
+            let label = label.unwrap_or_else(|| {
+                spec.split(" --")
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned()
+            });
+            self.state.pending_model = Some(PendingModel { spec, label });
+            if notify {
+                self.slash_notice(NO_CHAT_MODEL_NOTICE.into());
+            }
+            self.mark_dirty();
+            return;
+        }
         if self.fixture {
             record_fixture_call(CONFIG_SET.name, &json!({ "key": "model", "value": spec }));
             if let Some(label) = label {
@@ -57,7 +102,8 @@ impl EngineTask {
             return;
         }
         let Some(runtime) = self.active_runtime() else {
-            self.slash_notice("No active session. Use `/new` to create one.".into());
+            // Unreachable: the empty-chat branch above returned. Same copy anyway.
+            self.slash_notice(NO_CHAT_MODEL_NOTICE.into());
             return;
         };
         let Some(ws) = self.ws().cloned() else {
@@ -85,6 +131,65 @@ impl EngineTask {
                 result,
             }));
         });
+    }
+
+    /// Apply the pending pick to the bound session (`config.set` key `model`,
+    /// the same call as a switch) before a prompt is submitted. True when
+    /// nothing is pending or the write landed. On failure a notice says the
+    /// message was not sent, and the pick stays pending for the next send.
+    pub(super) async fn apply_pending_model(&mut self, runtime: &str) -> bool {
+        let Some(pending) = self.state.pending_model.clone() else {
+            return true;
+        };
+        let result = if self.fixture {
+            record_fixture_call(
+                CONFIG_SET.name,
+                &json!({ "key": "model", "value": pending.spec }),
+            );
+            if FIXTURE_CONFIG_SET_FAIL.swap(false, Ordering::SeqCst) {
+                Err("the fixture rejected the write".to_owned())
+            } else {
+                Ok(())
+            }
+        } else {
+            match self.ws().cloned() {
+                None => Err("not connected".to_owned()),
+                Some(ws) => {
+                    let params = serde_json::to_value(ConfigSetParams {
+                        key: "model".into(),
+                        value: pending.spec.clone(),
+                        session_id: Some(runtime.to_owned()),
+                        scope: None,
+                        confirm_expensive_model: None,
+                    })
+                    .unwrap_or(Value::Null);
+                    ws.call_with_options(CONFIG_SET.name, params, SLASH_EXEC_TIMEOUT, true)
+                        .await
+                        .map(|_| ())
+                        .map_err(|e| e.to_string())
+                }
+            }
+        };
+        match result {
+            Ok(()) => {
+                self.state.pending_model = None;
+                self.state.session_model = Some(pending.label);
+                if !self.fixture {
+                    // Live usage names the model too (see on_session_model_set).
+                    self.request_usage();
+                }
+                self.mark_dirty();
+                true
+            }
+            Err(e) => {
+                self.slash_notice(format!(
+                    "Could not set the model {}: {e}. Message not sent.",
+                    pending.label
+                ));
+                self.mark_dirty();
+                false
+            }
+        }
     }
 
     pub(super) fn on_session_model_set(
@@ -370,7 +475,7 @@ impl EngineTask {
                 && let Ok(parsed) = serde_json::from_value::<ModelOptionsResponse>(value)
                 && let Ok(mut guard) = models.lock()
             {
-                *guard = parsed.providers;
+                *guard = parsed;
                 let _ = tx.send(Inbox::Op(ChatOp::ModelsLoaded));
             }
         });

@@ -1,5 +1,6 @@
 //! Composer slash commands: local and gateway routing, /model reset, command catalog fetch and the system notices they post (Q11; second pass, no behaviour change).
 
+use super::picker::NO_CHAT_MODEL_NOTICE;
 use super::*;
 
 impl EngineTask {
@@ -51,6 +52,13 @@ impl EngineTask {
     /// model (older gateways echo the command, never a label).
     pub(super) async fn op_model_reset(&mut self) {
         const NAME: &str = "/model reset";
+        if self.active_runtime().is_none() {
+            // Empty chat: nothing is written; the pending pick (if any) is dropped.
+            self.state.pending_model = None;
+            self.slash_notice("Session model reset to the configured default.".into());
+            self.mark_dirty();
+            return;
+        }
         if self.fixture {
             record_fixture_call(
                 CONFIG_SET.name,
@@ -61,9 +69,8 @@ impl EngineTask {
             return;
         }
         let Some(runtime) = self.active_runtime() else {
-            self.slash_notice(format!(
-                "No active session yet. Send a message first, then run {NAME}."
-            ));
+            // Unreachable: the empty-chat branch above returned.
+            self.slash_notice(NO_CHAT_MODEL_NOTICE.into());
             return;
         };
         let Some(ws) = self.ws().cloned() else {

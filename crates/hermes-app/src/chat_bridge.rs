@@ -201,6 +201,10 @@ pub mod qobject {
         #[qproperty(bool, usage_unavailable, cxx_name = "usageUnavailable", READ, NOTIFY = chat_changed)]
         // The composer toolbar's model label (empty until a model is known).
         #[qproperty(QString, session_model, cxx_name = "sessionModel", READ, NOTIFY = chat_changed)]
+        // QoL: the label the header shows (session, else a pending pick, else the
+        // configured default) and whether it is only the configured default.
+        #[qproperty(QString, model_label, cxx_name = "modelLabel", READ, NOTIFY = chat_changed)]
+        #[qproperty(bool, model_is_default, cxx_name = "modelIsDefault", READ, NOTIFY = chat_changed)]
         // Q23: the reasoning side of the composer pill. `reasoningLevel` is the
         // wire level ("" when unknown); `reasoningLabel` is the pill text;
         // `reasoningSupported` false disables the side ("No reasoning").
@@ -549,6 +553,8 @@ pub struct ChatRust {
     usage_unavailable: bool,
     export_url: QString,
     session_model: QString,
+    model_label: QString,
+    model_is_default: bool,
     reasoning_level: QString,
     reasoning_label: QString,
     reasoning_supported: bool,
@@ -644,6 +650,8 @@ impl Default for ChatRust {
             export_url: QString::default(),
             pending_export: None,
             session_model: QString::default(),
+            model_label: QString::default(),
+            model_is_default: false,
             reasoning_level: QString::default(),
             reasoning_label: QString::from("Default"),
             reasoning_supported: true,
@@ -800,6 +808,8 @@ impl qobject::Chat {
             rust.usage_unavailable = snapshot.usage.unavailable;
             rust.session_model =
                 QString::from(snapshot.session_model.as_deref().unwrap_or_default());
+            rust.model_label = QString::from(snapshot.model_label.as_str());
+            rust.model_is_default = snapshot.model_is_default;
             rust.reasoning_level =
                 QString::from(snapshot.reasoning.level.as_deref().unwrap_or_default());
             rust.reasoning_label = QString::from(snapshot.reasoning.pill_label().as_str());
@@ -932,7 +942,8 @@ impl qobject::Chat {
 
     /// Q23 model picker rows (see `model_picker_rows`).
     pub fn model_picker_rows(&self, query: &QString) -> QString {
-        let rows = self.rust().engine.model_rows(&query.to_string());
+        let current = self.rust().model_label.to_string();
+        let rows = self.rust().engine.model_rows(&query.to_string(), &current);
         QString::from(serde_json::Value::Array(rows).to_string().as_str())
     }
 

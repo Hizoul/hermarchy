@@ -46,7 +46,7 @@ use hermes_proto::params::{
     ProcessStopResult, SessionCorrectionParams, SessionCreateParams, SessionInterruptParams,
     SessionResumeParams, SessionUsageParams, SessionUsageResult,
 };
-use hermes_proto::rest::{AuthMode, ModelProvider, RestClient, RestError, ServerEndpoint};
+use hermes_proto::rest::{AuthMode, ModelOptionsResponse, RestClient, RestError, ServerEndpoint};
 use hermes_proto::ws::{
     CallbackSource, ConnectionStatus, Credential, CredentialError, CredentialSource, RpcCallError,
     WsAuthParam, WsClient, WsConfig, WsIncoming,
@@ -194,7 +194,7 @@ pub struct ChatEngine {
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
     /// Q23: the provider/model catalog (`model.options`), shared with the
     /// bridge for the model picker rows and the reasoning rule.
-    models: Arc<Mutex<Vec<ModelProvider>>>,
+    models: Arc<Mutex<ModelOptionsResponse>>,
     /// The newest session switch (see [`ChatEngine::switch_gen`]).
     switch_gen: Arc<AtomicU64>,
     _rt: Runtime,
@@ -213,7 +213,7 @@ impl ChatEngine {
         let (fixture_tx, fixture_rx) = tio_mpsc::channel(256);
         let rt = Runtime::new().expect("tokio runtime for the chat engine");
         let catalog = Arc::new(Mutex::new(Vec::new()));
-        let models = Arc::new(Mutex::new(Vec::new()));
+        let models = Arc::new(Mutex::new(ModelOptionsResponse::default()));
         let switch_gen = Arc::new(AtomicU64::new(0));
         // Hermetic --selftest: no engine task (T2/T6/T7 parity — no sockets,
         // no config-dir side effects under that smoke).
@@ -256,10 +256,15 @@ impl ChatEngine {
     }
 
     /// Q23: the picker rows for the model picker's query (see
-    /// `chat_model::model_rows`).
-    pub fn model_rows(&self, query: &str) -> Vec<Value> {
-        let providers = self.models.lock().map(|g| g.clone()).unwrap_or_default();
-        chat_model::model_rows(&providers, query)
+    /// `chat_model::model_rows`). `current` is the header's model label, so
+    /// the row it names is flagged for the highlight.
+    pub fn model_rows(&self, query: &str, current: &str) -> Vec<Value> {
+        let providers = self
+            .models
+            .lock()
+            .map(|g| g.providers.clone())
+            .unwrap_or_default();
+        chat_model::model_rows(&providers, query, Some(current))
     }
 
     /// Q23: switch the bound session's model (the picker's choice).
@@ -436,7 +441,7 @@ fn engine_task(
     fixture_rx: tio_mpsc::Receiver<GatewayEvent>,
     snapshot_tx: mpsc::Sender<ChatSnapshot>,
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
-    models: Arc<Mutex<Vec<ModelProvider>>>,
+    models: Arc<Mutex<ModelOptionsResponse>>,
     switch_gen: Arc<AtomicU64>,
 ) -> EngineTask {
     EngineTask {
@@ -549,7 +554,7 @@ struct EngineTask {
     /// Q11: the slash-command catalog shared with the chat bridge.
     catalog: Arc<Mutex<Vec<slash::Entry>>>,
     /// Q23: the model catalog shared with the chat bridge (see `ChatEngine`).
-    models: Arc<Mutex<Vec<ModelProvider>>>,
+    models: Arc<Mutex<ModelOptionsResponse>>,
     /// Q23: how many picker requests this run has published, and the last one
     /// (the snapshot's `picker_request`; a new value per request).
     picker_seq: u64,
