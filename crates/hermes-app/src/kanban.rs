@@ -2372,8 +2372,12 @@ impl EngineTask {
     /// `reloadBoardSilently`): NO spinner; on success the snapshot + the
     /// cursor BOTH refresh; on failure NOTHING changes (rows kept).
     async fn reload_board(&mut self) {
+        // t_861c4a1b: the Inbox is a read of the same boards, so a changed
+        // board (a move, an archive, a worker transition) re-reads it too —
+        // otherwise an archived card stays listed until the next Inbox pick.
         if self.fixture {
             self.fixture_reload();
+            self.op_refresh_inbox().await;
             return;
         }
         let Some(board) = self.selected_board.clone() else {
@@ -2391,6 +2395,7 @@ impl EngineTask {
             self.apply_board_columns(&board, &body);
             self.refresh_seq += 1;
             self.mark_dirty();
+            self.op_refresh_inbox().await;
         }
     }
 
