@@ -432,6 +432,38 @@ impl EngineTask {
         self.mark_dirty();
     }
 
+    /// Reconnect re-attach (card t_95ea6ce8). A bound session's still-open
+    /// server requests (parked clarify and approval prompts) come back only on
+    /// a `session.resume` reply, as `open_requests` re-delivered through the
+    /// ws reader with `replayed: true`. The reply's body is ignored here:
+    /// `resume_flow` would clear the transcript and prompts. Prompts already
+    /// open keep their state, and a re-delivered request with the same
+    /// server id upserts into its existing card, so nothing duplicates.
+    pub(super) async fn reattach_open_requests(&mut self) {
+        let runtime = self.state.runtime_id.clone();
+        let stored = self.state.stored_id.clone();
+        if runtime.is_empty() || stored.is_empty() || self.fixture {
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            return;
+        };
+        let params = serde_json::to_value(SessionResumeParams {
+            session_id: stored,
+            source: Some(DESKTOP_SESSION_SOURCE.to_owned()),
+            // The transcript is not needed here; only `open_requests` is.
+            omit_messages: Some(true),
+            profile: None,
+        })
+        .unwrap_or_else(|_| json!({}));
+        if let Err(err) = ws
+            .call_with_timeout("session.resume", params, SUBMIT_TIMEOUT)
+            .await
+        {
+            eprintln!("[clarify-trace] reconnect re-attach failed: {err:?}");
+        }
+    }
+
     /// Restart parity: resume the most recent registry session on the first
     /// connect after an activate.
     pub(super) async fn restore_last(&mut self) {

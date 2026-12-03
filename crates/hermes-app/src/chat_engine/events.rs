@@ -315,6 +315,9 @@ impl EngineTask {
                 self.pending_restore = false;
                 self.restore_last().await;
             } else {
+                // Parked clarify/approval prompts re-attach through the
+                // resume reply; the event backfill then runs as before.
+                self.reattach_open_requests().await;
                 self.trigger_replay().await;
             }
         }
