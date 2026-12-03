@@ -367,6 +367,17 @@ impl EngineTask {
         killed
     }
 
+    /// `--screenshot chat --auth-stale`: raise the same AUTH_STALE state the
+    /// live status handler raises (fixture mode only, no gateway involved).
+    pub(super) fn emit_fixture_auth_stale(&mut self) {
+        if !self.fixture {
+            return;
+        }
+        self.state.error = crate::connect::AUTH_STALE_MESSAGE.into();
+        self.state.error_auth_stale = true;
+        self.mark_dirty();
+    }
+
     /// Fixture mode (card Q9): one approval (server-request shape) and one
     /// clarify, through the same reducer path as live prompts.
     pub(super) async fn emit_fixture_prompts(&mut self) {

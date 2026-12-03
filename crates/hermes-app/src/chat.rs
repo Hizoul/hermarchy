@@ -631,6 +631,9 @@ pub enum ChatOp {
     /// --chatsmoke / tests: emit one canned approval and one canned clarify
     /// through the reducer (fixture mode only).
     FixturePrompts,
+    /// --screenshot only: put the chat in the auth-expired state (the same
+    /// AUTH_STALE banner a stale token produces), fixture mode only.
+    FixtureAuthStale,
     /// Q23: switch the session model. `spec` is the `config.set` value (the
     /// picker builds `model --provider P --session`; a typed `/model` passes
     /// its own text). `label` is the `provider/model` label to show on success,

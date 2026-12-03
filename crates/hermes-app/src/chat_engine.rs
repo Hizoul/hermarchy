@@ -344,6 +344,11 @@ impl ChatEngine {
         let _ = self.ops.send(Inbox::Op(ChatOp::FixturePrompts));
     }
 
+    /// `--screenshot chat --auth-stale`: the fixture banner state (fixture mode only).
+    pub fn start_fixture_auth_stale(&self) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::FixtureAuthStale));
+    }
+
     /// Drained by the bridge pump on the GUI thread.
     pub fn receiver(&self) -> Arc<Mutex<mpsc::Receiver<ChatSnapshot>>> {
         self.rx.clone()

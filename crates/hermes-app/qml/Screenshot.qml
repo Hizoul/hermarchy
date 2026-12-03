@@ -185,6 +185,10 @@ Window {
     // Card t_3db6ec4f: `--pipeline` (chat only) captures the terminal
     // pipeline fixture turn (`cd x && make 2>&1 | tee log | grep ERR`).
     readonly property bool pipelineWanted: Qt.application.arguments.indexOf("--pipeline") >= 0
+    // `--auth-stale` (chat only): raise the auth-expired banner (token mode
+    // offers the refresh action) before the capture.
+    readonly property bool authStaleWanted: Qt.application.arguments.indexOf("--auth-stale") >= 0
+    property bool authStaleStaged: false
     // Card Q11: `--slash <text>` stages a composer prefix (e.g. "/") and
     // waits for the slash popup to open on it (chat only).
     readonly property string slashWanted: argAfter("--slash", 1)
@@ -349,6 +353,16 @@ Window {
             lastState = "chat turn rows=" + chat.rowIds.length + " turning=" + chat.turning
             if (!(chat.rowIds.length >= 2 && !chat.turning))
                 return false
+            if (authStaleWanted) {
+                if (!authStaleStaged) {
+                    authStaleStaged = true
+                    app.seedTokenRefreshFixture()
+                    chat.startFixtureAuthStale()
+                }
+                lastState = "chat auth-stale=" + chat.errorAuthStale
+                if (!chat.errorAuthStale)
+                    return false
+            }
             // Card Q10: `--prompts approval|clarify` leaves exactly that
             // prompt on screen (the other one is answered first, so its
             // record row shows in the transcript).

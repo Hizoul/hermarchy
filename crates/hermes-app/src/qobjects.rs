@@ -166,6 +166,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "backToForm"]
         fn back_to_form(self: Pin<&mut Self>);
+
+        /// --screenshot only: offer the token refresh as a token-mode connect
+        /// would (the capture has no live connection to derive it from).
+        #[qinvokable]
+        #[cxx_name = "seedTokenRefreshFixture"]
+        fn seed_token_refresh_fixture(self: Pin<&mut Self>);
     }
 }
 
@@ -336,6 +342,10 @@ impl qobject::App {
             .engine
             .remove_profile(&profile_id.to_string());
         self.as_mut().state_changed();
+    }
+
+    pub fn seed_token_refresh_fixture(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_set(|rust| rust.token_refresh_allowed = true);
     }
 
     pub fn reset_probe(mut self: Pin<&mut Self>) {
