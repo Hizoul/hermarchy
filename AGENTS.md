@@ -24,6 +24,14 @@
 >    Close the app window when done. Never use computer_use to change anything outside the app under test.
 > 7. Gate before completing: `container/run.sh smoke` green (fmt + clippy + tests + color-literal guard + smokes).
 >    If a smoke you did not touch was already red before your change, say so in the summary — do not "fix" it silently.
+> 8. **One git worktree per card (owner decision).** Multiple cards share this workspace path; the main checkout
+>    is not yours alone. Before coding, `git worktree add .worktrees/<task-id> -b wt/<task-id> HEAD` and work there.
+>    Never edit the main checkout directly; never `commit`/`reset`/`merge`/`stash`/`checkout --` in it.
+>    If foreign uncommitted hunks are already mixed into your file, stage only your own hunks
+>    (temp index / `git apply --cached` with your patch) — never sweep or discard another card's work.
+> 9. **Owner decisions live in card comments.** Read the full comment thread before coding or blocking.
+>    If the owner already answered your question — on this card, or on the card it was decomposed from —
+>    act on that answer; block only with a genuinely NEW question.
 
 
 Kanban workers assigned from profile `desktop-dev` work here. The board is
