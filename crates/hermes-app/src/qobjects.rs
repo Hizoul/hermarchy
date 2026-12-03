@@ -79,6 +79,9 @@ pub mod qobject {
         #[qproperty(QString, connected_name, cxx_name = "connectedName", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_url, cxx_name = "connectedUrl", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_auth, cxx_name = "connectedAuth", READ, NOTIFY = state_changed)]
+        /// The connected profile offers "Refresh session token" (token mode
+        /// only, engine-decided); the banner actions are gated on this.
+        #[qproperty(bool, token_refresh_allowed, cxx_name = "tokenRefreshAllowed", READ, NOTIFY = state_changed)]
         /// Why a password or token was not saved on the last connect (empty = nothing to say).
         #[qproperty(QString, connect_notice, cxx_name = "connectNotice", READ, NOTIFY = state_changed)]
         type App = super::AppRust;
@@ -195,6 +198,7 @@ pub struct AppRust {
     connected_name: QString,
     connected_url: QString,
     connected_auth: QString,
+    token_refresh_allowed: bool,
     /// Owned connect engine (tokio sidecar + mpsc endpoint).
     engine: ConnectEngine,
     /// Event channel drained by `pump_events` on the GUI thread.
@@ -232,6 +236,7 @@ impl Default for AppRust {
             connected_name: QString::from(""),
             connected_url: QString::from(""),
             connected_auth: QString::from(""),
+            token_refresh_allowed: false,
             engine,
             engine_rx,
         }
@@ -414,6 +419,7 @@ impl qobject::App {
                             rust.connected_name = QString::from("");
                             rust.connected_url = QString::from("");
                             rust.connected_auth = QString::from("");
+                            rust.token_refresh_allowed = false;
                         }
                     });
                 }
@@ -463,6 +469,7 @@ impl qobject::App {
                         rust.connected_name = QString::from(profile.name.clone());
                         rust.connected_url = QString::from(profile.base_url.clone());
                         rust.connected_auth = QString::from(profile.auth_label);
+                        rust.token_refresh_allowed = profile.token_refresh;
                         rust.form_error = QString::from("");
                         rust.form_error_auth = false;
                         rust.failed_connection = QString::from("");
@@ -474,6 +481,7 @@ impl qobject::App {
                     self.as_mut().rust_set(|rust| {
                         rust.connect_notice = QString::from("");
                         rust.connected = false;
+                        rust.token_refresh_allowed = false;
                         rust.form_error = QString::from(message.clone());
                         rust.form_error_auth = stale;
                         rust.failed_connection = target;

@@ -79,6 +79,16 @@ pub struct ProfileView {
     /// Display label: `"token"` or `"basic-auth"` (card wording; the wire
     /// wsAuthParam stays inside hermes-store).
     pub auth_label: &'static str,
+    /// The "Refresh session token" affordance applies (token mode only; the
+    /// engine decides so QML never inspects the auth mode).
+    pub token_refresh: bool,
+}
+
+/// Whether the stale-token "Refresh session token" action is offered for a
+/// profile. Token mode only (QOL-PLAN Q24): ticket profiles re-authenticate
+/// through the sign-in form, and `refresh_saved_flow` rejects them anyway.
+pub fn token_refresh_offered(auth: ProfileAuthMode) -> bool {
+    auth == ProfileAuthMode::Token
 }
 
 /// GUI-facing error carrying the stale-token flag so the re-auth affordance
@@ -464,6 +474,7 @@ fn profile_view(p: &ConnectionProfile) -> ProfileView {
         name: p.name.clone(),
         base_url: p.base_url.clone(),
         auth_label: display_auth(p.auth_mode),
+        token_refresh: token_refresh_offered(p.auth_mode),
     }
 }
 
@@ -1849,5 +1860,37 @@ mod credential_tests {
                 .await
                 .expect("refresh falls back to the valid stored token");
         });
+    }
+}
+
+#[cfg(test)]
+mod refresh_offer_tests {
+    use super::*;
+
+    fn profile(auth_mode: ProfileAuthMode) -> ConnectionProfile {
+        ConnectionProfile {
+            id: "p-refresh".to_owned(),
+            name: "refresh".to_owned(),
+            host: "127.0.0.1".to_owned(),
+            port: 9119,
+            base_url: "http://127.0.0.1:9119/".to_owned(),
+            auth_mode,
+            username: None,
+            reprompt_on_expiry: false,
+        }
+    }
+
+    #[test]
+    fn token_mode_offers_refresh() {
+        assert!(token_refresh_offered(ProfileAuthMode::Token));
+        assert!(profile_view(&profile(ProfileAuthMode::Token)).token_refresh);
+    }
+
+    #[test]
+    fn ticket_mode_never_offers_refresh() {
+        assert!(!token_refresh_offered(ProfileAuthMode::Ticket));
+        let view = profile_view(&profile(ProfileAuthMode::Ticket));
+        assert!(!view.token_refresh);
+        assert_eq!(view.auth_label, "basic-auth");
     }
 }
