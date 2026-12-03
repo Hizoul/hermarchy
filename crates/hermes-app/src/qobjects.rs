@@ -345,7 +345,8 @@ impl qobject::App {
     }
 
     pub fn seed_token_refresh_fixture(mut self: Pin<&mut Self>) {
-        self.as_mut().rust_set(|rust| rust.token_refresh_allowed = true);
+        self.as_mut()
+            .rust_set(|rust| rust.token_refresh_allowed = true);
     }
 
     pub fn reset_probe(mut self: Pin<&mut Self>) {
