@@ -91,6 +91,16 @@ Item {
                             text: app.profileDetails[index]
                             opacity: 0.7
                         }
+                        // Default connection: the marker row clears it again,
+                        // which turns launch auto-connect off.
+                        HToolButton {
+                            text: app.defaultConnection === app.profileIds[index]
+                                ? qsTr("Default") : qsTr("Set as default")
+                            enabled: !app.busy
+                            onClicked: app.setDefaultConnection(
+                                app.defaultConnection === app.profileIds[index]
+                                    ? "" : app.profileIds[index])
+                        }
                         HToolButton {
                             text: qsTr("Remove")
                             enabled: !app.busy

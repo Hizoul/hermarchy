@@ -56,6 +56,8 @@ pub mod qobject {
         #[qproperty(QStringList, profile_names, cxx_name = "profileNames", READ, NOTIFY = state_changed)]
         #[qproperty(QStringList, profile_details, cxx_name = "profileDetails", READ, NOTIFY = state_changed)]
         #[qproperty(QString, selected_connection, cxx_name = "selectedConnection", READ, NOTIFY = state_changed)]
+        /// Default connection (connected automatically on launch); empty = none.
+        #[qproperty(QString, default_connection, cxx_name = "defaultConnection", READ, NOTIFY = state_changed)]
         // ── probe result ──
         #[qproperty(bool, probe_done, cxx_name = "probeDone", READ, NOTIFY = state_changed)]
         #[qproperty(QString, gate, READ, NOTIFY = state_changed)]
@@ -152,6 +154,12 @@ pub mod qobject {
         #[cxx_name = "removeProfile"]
         fn remove_profile(self: Pin<&mut Self>, profile_id: &QString);
 
+        /// Make a saved profile the default connection (auto-connect on
+        /// launch). An empty id clears the default.
+        #[qinvokable]
+        #[cxx_name = "setDefaultConnection"]
+        fn set_default_connection(self: Pin<&mut Self>, profile_id: &QString);
+
         /// Invalidate the probe result (QML calls it when the URL changes —
         /// a changed URL must be re-probed before connecting).
         #[qinvokable]
@@ -178,6 +186,7 @@ pub struct AppRust {
     profile_names: QStringList,
     profile_details: QStringList,
     selected_connection: QString,
+    default_connection: QString,
     probe_done: bool,
     gate: QString,
     auth_mode: QString,
@@ -205,16 +214,24 @@ impl Default for AppRust {
     fn default() -> Self {
         let engine = ConnectEngine::new();
         let engine_rx = engine.receiver();
+        // Launch auto-connect (QoL t_03e178bc): starts at once when a default
+        // connection exists; the busy state shows while it runs.
+        let launching = engine.launch_default();
         Self {
             app_version: QString::from(env!("CARGO_PKG_VERSION")),
-            busy: false,
-            busy_label: QString::from(""),
+            busy: launching,
+            busy_label: QString::from(if launching {
+                "Connecting to the default connection…"
+            } else {
+                ""
+            }),
             profiles_loaded: false,
             store_error: QString::from(""),
             profile_ids: QStringList::default(),
             profile_names: QStringList::default(),
             profile_details: QStringList::default(),
             selected_connection: QString::from(""),
+            default_connection: QString::from(""),
             probe_done: false,
             gate: QString::from(""),
             auth_mode: QString::from(""),
@@ -324,6 +341,16 @@ impl qobject::App {
         self.as_mut().state_changed();
     }
 
+    pub fn set_default_connection(self: Pin<&mut Self>, profile_id: &QString) {
+        let id = profile_id.to_string();
+        let target = if id.is_empty() {
+            None
+        } else {
+            Some(id.as_str())
+        };
+        self.as_ref().rust().engine.set_default(target);
+    }
+
     pub fn remove_profile(mut self: Pin<&mut Self>, profile_id: &QString) {
         self.as_mut().set_busy(true, "Removing…");
         self.as_ref()
@@ -379,6 +406,7 @@ impl qobject::App {
                 .map(|p| format!("{} · {}", p.base_url, p.auth_label)));
             rust.selected_connection =
                 QString::from(payload.selected_id.clone().unwrap_or_default());
+            rust.default_connection = QString::from(payload.default_id.clone().unwrap_or_default());
             rust.profiles_loaded = true;
             rust.store_error = QString::from("");
         });
@@ -392,6 +420,26 @@ impl qobject::App {
                     self.as_mut().apply_profiles(payload);
                 }
                 self.as_mut().profiles_changed();
+            }
+            EventKind::Default => {
+                if event.ok {
+                    if let Some(payload) = &event.profiles {
+                        self.as_mut().apply_profiles(payload);
+                    }
+                    self.as_mut().profiles_changed();
+                } else {
+                    let (message, _) = error_parts(event.error.as_ref());
+                    self.as_mut().rust_set(|rust| {
+                        rust.form_error = QString::from(message);
+                        rust.form_error_auth = false;
+                    });
+                }
+            }
+            EventKind::Launching => {
+                self.as_mut().rust_set(|rust| {
+                    rust.busy = true;
+                    rust.busy_label = QString::from("Connecting to the default connection…");
+                });
             }
             EventKind::Store => {
                 let (message, _) = error_parts(event.error.as_ref());
