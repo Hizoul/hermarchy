@@ -69,6 +69,12 @@ pub(super) fn fixture_usage() -> SessionUsageResult {
 /// deliberately transport-free). Production never appends.
 pub static FIXTURE_OPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
+/// Parked gateway server requests (`server_request_id`, `method`, params)
+/// the fixture gateway holds for the bound session (card t_67bb7850). A
+/// `session.resume` re-delivers them as replayed requests, as the real
+/// gateway does through its `open_requests` reply. Empty by default.
+pub static FIXTURE_OPEN_REQUESTS: Mutex<Vec<(String, String, Value)>> = Mutex::new(Vec::new());
+
 /// Test seam: the next fixture `config.set` (the pending-model apply) fails
 /// once, as a gateway rejection would. Consumed by the apply, so it is one-shot.
 pub static FIXTURE_CONFIG_SET_FAIL: std::sync::atomic::AtomicBool =
@@ -480,6 +486,20 @@ impl EngineTask {
         self.state.rows = rows;
         self.state.bind_runtime(FX_RUNTIME_ID, false);
         true
+    }
+
+    /// Fixture gateway side of `session.resume` (card t_67bb7850): record
+    /// the call, then re-deliver the parked requests as replayed, through the
+    /// same handler the ws reader feeds.
+    pub(super) async fn fixture_resume_open_requests(&mut self, params: &Value) {
+        record_fixture_call("session.resume", params);
+        let open = FIXTURE_OPEN_REQUESTS
+            .lock()
+            .expect("fixture open requests poisoned")
+            .clone();
+        for (id, method, body) in open {
+            self.on_server_request(id, method, &body, true).await;
+        }
     }
 
     pub(super) fn start_fixture(&mut self) {

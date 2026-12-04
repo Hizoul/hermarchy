@@ -1323,6 +1323,64 @@ fn fixture_clarify_settled_closes_the_card_for_good() {
 }
 
 #[test]
+fn fixture_reconnect_reattaches_open_clarify_and_filters_other_sessions() {
+    // Card t_67bb7850: a clarify parked on the gateway for the bound session
+    // comes back after a drop (session.resume re-delivery), and a clarify
+    // for another session is filtered out on the same reconnect.
+    let _guard = FX_LOG_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    fixture_ops_reset();
+    let clarify_params = |session: &str, request: &str, question: &str| {
+        json!({
+            "session_id": session,
+            "request_id": request,
+            "questions": [{"qid": "q0", "question": question}],
+        })
+    };
+    *FIXTURE_OPEN_REQUESTS.lock().expect("open requests") = vec![
+        (
+            "gw-other".to_owned(),
+            "clarify".to_owned(),
+            clarify_params("rt-other-session", "other-req", "Not this session?"),
+        ),
+        (
+            "gw-clarify".to_owned(),
+            "clarify".to_owned(),
+            clarify_params(FX_RUNTIME_ID, "clarify-req", "Which branch?"),
+        ),
+    ];
+
+    let engine = ChatEngine::with_config(EngineConfig::default());
+    let rx = engine.receiver();
+    engine.start_fixture();
+    wait_snapshot(&rx, |s| s.can_submit, 5_000);
+
+    // The drop: the parked requests never reached the client.
+    engine.fixture_status(ConnectionStatus::Reconnecting);
+    // Reconnect with the bound session: the engine resumes and re-attaches.
+    engine.fixture_status(ConnectionStatus::Connected);
+    let after = wait_snapshot(
+        &rx,
+        |s| s.prompts.iter().any(|p| p.id == "gw-clarify"),
+        5_000,
+    );
+    assert!(
+        !after.prompts.iter().any(|p| p.id == "gw-other"),
+        "a clarify for another session is filtered on reconnect"
+    );
+
+    let resume = fixture_ops_snapshot()
+        .into_iter()
+        .find(|op| op.starts_with("session.resume "))
+        .expect("the reconnect issued session.resume");
+    let params: Value =
+        serde_json::from_str(resume.trim_start_matches("session.resume ")).expect("json body");
+    assert_eq!(params["session_id"], json!(FX_STORED_ID));
+    assert_eq!(params["omit_messages"], json!(true));
+
+    *FIXTURE_OPEN_REQUESTS.lock().expect("open requests") = Vec::new();
+}
+
+#[test]
 fn fixture_activate_shows_no_profile_error() {
     // The chat page calls activate("") on load; in fixture mode (--demo)
     // that must not replace the fixture with the "No saved connection

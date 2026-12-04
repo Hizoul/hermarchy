@@ -163,6 +163,11 @@ impl EngineTask {
             ChatOp::ClarifySubmit { prompt_id } => self.op_clarify_submit(prompt_id).await,
             ChatOp::ClarifyDismiss { prompt_id } => self.op_clarify_dismiss(prompt_id).await,
             ChatOp::FixturePrompts => self.emit_fixture_prompts().await,
+            ChatOp::FixtureStatus(status) => {
+                if self.fixture {
+                    self.handle_status(status).await;
+                }
+            }
             ChatOp::SetSessionModel {
                 spec,
                 label,
