@@ -106,6 +106,8 @@ Item {
             }
 
             HScrollView {
+                id: smoothScroll1
+                SmoothWheelHandler { flickable: smoothScroll1.contentItem }
                 visible: !config.yamlLoading
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -202,6 +204,7 @@ Item {
                 visible: !config.loading && config.rowKeys.length > 0
 
                 ListView {
+                    SmoothWheelHandler { flickable: rowList }
                     id: rowList
                     anchors.fill: parent
                     clip: true

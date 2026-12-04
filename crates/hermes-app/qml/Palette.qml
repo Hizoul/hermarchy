@@ -87,6 +87,7 @@ Item {
             }
 
             ListView {
+                SmoothWheelHandler { flickable: list }
                 id: list
                 width: parent.width
                 height: Math.min(palette.rowCount * palette.rowHeight, palette.listMaxHeight)

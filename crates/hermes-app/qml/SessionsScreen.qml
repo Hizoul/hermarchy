@@ -130,6 +130,7 @@ Item {
 
         // ── the list: Repeater over the parallel row arrays ──
         Flickable {
+            SmoothWheelHandler { flickable: listFlickable }
             id: listFlickable
             visible: sessions.rowIds.length > 0 || sessions.loadingMore
             Layout.fillWidth: true

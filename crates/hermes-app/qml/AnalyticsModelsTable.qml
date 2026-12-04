@@ -164,6 +164,7 @@ Item {
 
                 // ── rows: keyboard-navigable; Up / Down / Home / End ──
                 ListView {
+                    SmoothWheelHandler { flickable: list }
                     id: list
                     width: root.tableWidth
                     height: Math.min(count * root.rowHeight, 360)

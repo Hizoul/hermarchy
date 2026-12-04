@@ -80,6 +80,7 @@ T.ComboBox {
         }
 
         contentItem: ListView {
+            SmoothWheelHandler { flickable: list }
             id: list
             clip: true
             implicitHeight: contentHeight

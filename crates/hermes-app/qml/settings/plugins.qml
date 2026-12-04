@@ -194,6 +194,8 @@ Item {
 
             // ════════ installed ════════
             HScrollView {
+                id: smoothScroll3
+                SmoothWheelHandler { flickable: smoothScroll3.contentItem }
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 contentWidth: availableWidth
@@ -549,6 +551,8 @@ Item {
                 }
 
                 HScrollView {
+                    id: smoothScroll2
+                    SmoothWheelHandler { flickable: smoothScroll2.contentItem }
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     contentWidth: availableWidth
@@ -749,6 +753,8 @@ Item {
         closePolicy: Popup.NoAutoClose
 
         contentItem: HScrollView {
+            id: smoothScroll1
+            SmoothWheelHandler { flickable: smoothScroll1.contentItem }
             contentWidth: availableWidth
             clip: true
 

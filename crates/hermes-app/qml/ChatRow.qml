@@ -581,6 +581,7 @@ Item {
                         border.color: Theme.colorBorder
 
                         Flickable {
+                            SmoothWheelHandler { flickable: termOutFlick }
                             id: termOutFlick
                             anchors.fill: parent
                             anchors.margins: Theme.spaceXs

@@ -247,6 +247,7 @@ Item {
 
         // ── the tail: wire order kept as-is, newest LAST at the bottom ──
         Flickable {
+            SmoothWheelHandler { flickable: listFlickable }
             id: listFlickable
             visible: logs.rowLines.length > 0
             Layout.fillWidth: true
