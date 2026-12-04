@@ -1147,7 +1147,7 @@ ApplicationWindow {
                 || kanban.boardTabIds.length !== 2)
                 return
             check(kanban.inboxIds.length === root.inboxBase,
-                  "picking every Inbox board again restores the default list")
+                  "picking every Inbox board again restores the default list (ids " + kanban.inboxIds.join(",") + " vs base " + root.inboxBase + ")")
             root.stampMs = Date.now()
             kanban.reloadKanbanPrefs()
             root.step = 83
@@ -1180,7 +1180,7 @@ ApplicationWindow {
             if (kanban.inboxSettingsPicked.join(",") !== "true,true")
                 return
             check(kanban.inboxIds.length === root.inboxBase,
-                  "the Inbox reads again once boards are picked")
+                  "the Inbox reads again once boards are picked (ids " + kanban.inboxIds.join(",") + " vs base " + root.inboxBase + ")")
             root.finish()
             return
         }
