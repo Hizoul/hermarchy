@@ -214,6 +214,11 @@ pub fn prepare(request: &ShotRequest) -> std::io::Result<()> {
         std::fs::create_dir_all(parent)?;
     }
     prepare_state(request.theme)?;
+    if let Some(seed) = std::env::var_os("T03_SEED_PROFILES") {
+        let dir = temp_root().join("config").join("rusty-hermes");
+        std::fs::create_dir_all(&dir)?;
+        std::fs::copy(seed, dir.join("profiles.toml"))?;
+    }
     // Q7: seed the temp config dir (XDG_CONFIG_HOME, set above) so the shell
     // starts with the requested zoom / rail state — never the user's file.
     if let Some(window) = &request.window {
