@@ -391,6 +391,11 @@ pub mod qobject {
         #[cxx_name = "startFixturePrompts"]
         fn start_fixture_prompts(self: Pin<&mut Self>);
 
+        /// --screenshot chat --auth-stale: raise the auth-expired banner state.
+        #[qinvokable]
+        #[cxx_name = "startFixtureAuthStale"]
+        fn start_fixture_auth_stale(self: Pin<&mut Self>);
+
         /// --chatsmoke/tests only: the fixture wire log — one
         /// `<method> <params json>` line per canned process op; the
         /// offscreen leg's proof of the exact wire shapes. Empty in
@@ -1188,6 +1193,10 @@ impl qobject::Chat {
 
     pub fn start_fixture_prompts(self: Pin<&mut Self>) {
         self.as_ref().rust().engine.start_fixture_prompts();
+    }
+
+    pub fn start_fixture_auth_stale(self: Pin<&mut Self>) {
+        self.as_ref().rust().engine.start_fixture_auth_stale();
     }
 
     pub fn fixture_ops(mut self: Pin<&mut Self>) -> QString {

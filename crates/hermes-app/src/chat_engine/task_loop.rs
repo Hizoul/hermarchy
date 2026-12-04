@@ -171,6 +171,7 @@ impl EngineTask {
                     self.handle_status(status).await;
                 }
             }
+            ChatOp::FixtureAuthStale => self.emit_fixture_auth_stale(),
             ChatOp::SetSessionModel {
                 spec,
                 label,

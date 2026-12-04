@@ -81,6 +81,9 @@ pub mod qobject {
         #[qproperty(QString, connected_name, cxx_name = "connectedName", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_url, cxx_name = "connectedUrl", READ, NOTIFY = state_changed)]
         #[qproperty(QString, connected_auth, cxx_name = "connectedAuth", READ, NOTIFY = state_changed)]
+        /// The connected profile offers "Refresh session token" (token mode
+        /// only, engine-decided); the banner actions are gated on this.
+        #[qproperty(bool, token_refresh_allowed, cxx_name = "tokenRefreshAllowed", READ, NOTIFY = state_changed)]
         /// Why a password or token was not saved on the last connect (empty = nothing to say).
         #[qproperty(QString, connect_notice, cxx_name = "connectNotice", READ, NOTIFY = state_changed)]
         type App = super::AppRust;
@@ -171,6 +174,12 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "backToForm"]
         fn back_to_form(self: Pin<&mut Self>);
+
+        /// --screenshot only: offer the token refresh as a token-mode connect
+        /// would (the capture has no live connection to derive it from).
+        #[qinvokable]
+        #[cxx_name = "seedTokenRefreshFixture"]
+        fn seed_token_refresh_fixture(self: Pin<&mut Self>);
     }
 }
 
@@ -204,6 +213,7 @@ pub struct AppRust {
     connected_name: QString,
     connected_url: QString,
     connected_auth: QString,
+    token_refresh_allowed: bool,
     /// Owned connect engine (tokio sidecar + mpsc endpoint).
     engine: ConnectEngine,
     /// Event channel drained by `pump_events` on the GUI thread.
@@ -249,6 +259,7 @@ impl Default for AppRust {
             connected_name: QString::from(""),
             connected_url: QString::from(""),
             connected_auth: QString::from(""),
+            token_refresh_allowed: false,
             engine,
             engine_rx,
         }
@@ -360,6 +371,11 @@ impl qobject::App {
         self.as_mut().state_changed();
     }
 
+    pub fn seed_token_refresh_fixture(mut self: Pin<&mut Self>) {
+        self.as_mut()
+            .rust_set(|rust| rust.token_refresh_allowed = true);
+    }
+
     pub fn reset_probe(mut self: Pin<&mut Self>) {
         self.as_mut().rust_set(|rust| {
             rust.probe_done = false;
@@ -462,6 +478,7 @@ impl qobject::App {
                             rust.connected_name = QString::from("");
                             rust.connected_url = QString::from("");
                             rust.connected_auth = QString::from("");
+                            rust.token_refresh_allowed = false;
                         }
                     });
                 }
@@ -511,6 +528,7 @@ impl qobject::App {
                         rust.connected_name = QString::from(profile.name.clone());
                         rust.connected_url = QString::from(profile.base_url.clone());
                         rust.connected_auth = QString::from(profile.auth_label);
+                        rust.token_refresh_allowed = profile.token_refresh;
                         rust.form_error = QString::from("");
                         rust.form_error_auth = false;
                         rust.failed_connection = QString::from("");
@@ -522,6 +540,7 @@ impl qobject::App {
                     self.as_mut().rust_set(|rust| {
                         rust.connect_notice = QString::from("");
                         rust.connected = false;
+                        rust.token_refresh_allowed = false;
                         rust.form_error = QString::from(message.clone());
                         rust.form_error_auth = stale;
                         rust.failed_connection = target;

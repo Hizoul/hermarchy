@@ -116,6 +116,16 @@ ApplicationWindow {
     // Q7 zoom and rail/screen changes both arrive as shell state: mirror the
     // zoom into the Theme tokens and schedule a state save.
     Connections {
+        target: app
+        // A successful refresh (or any connect) clears the stale chat
+        // credential; re-attach the chat to the selected profile.
+        function onConnectFinished(ok) {
+            if (ok && chat.errorAuthStale)
+                chat.activate("")
+        }
+    }
+
+    Connections {
         target: shell
         function onStateChanged() {
             Theme.setZoomPercent(shell.zoomPercent)
@@ -367,14 +377,14 @@ ApplicationWindow {
                 left: stack.left
                 right: stack.right
             }
-            height: visible ? offlineText.implicitHeight + Theme.spaceXs * 2 : 0
+            height: visible ? Math.max(offlineText.implicitHeight, refreshNow.implicitHeight) + Theme.spaceXs * 2 : 0
             color: Theme.colorWarningContainer
 
             Text {
                 id: offlineText
                 anchors {
                     left: parent.left
-                    right: parent.right
+                    right: refreshNow.visible ? refreshNow.left : parent.right
                     verticalCenter: parent.verticalCenter
                     leftMargin: Theme.spaceMd
                     rightMargin: Theme.spaceMd
@@ -390,6 +400,21 @@ ApplicationWindow {
                 color: Theme.colorOnWarning
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall
+            }
+
+            // Token mode only (app.tokenRefreshAllowed): refresh where the
+            // sign-in expiry is shown; the engine runs refresh_saved.
+            HButton {
+                id: refreshNow
+                anchors {
+                    right: parent.right
+                    verticalCenter: parent.verticalCenter
+                    rightMargin: Theme.spaceMd
+                }
+                visible: chat.gatewayLabel === "auth_expired" && app.tokenRefreshAllowed
+                enabled: !app.busy
+                text: qsTr("Refresh session token")
+                onClicked: app.refreshSaved(app.connectedConnection)
             }
         }
 
