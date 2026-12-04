@@ -656,6 +656,12 @@ pub mod qobject {
         )]
         // ── kanbansmoke mode (the offscreen driver attaches on it) ──
         #[qproperty(bool, kanbansmoke, READ, NOTIFY = kanban_changed)]
+        // t_dbe4f8c9: the "Open Inbox instead of the last board" switch
+        // (Settings > Kanban). Off by default.
+        #[qproperty(bool, open_inbox_on_launch, cxx_name = "openInboxOnLaunch", READ, NOTIFY = kanban_changed)]
+        // t_dbe4f8c9: one-shot launch flag. The Kanban page shows the Inbox
+        // when it turns true, then calls ackStartupInbox.
+        #[qproperty(bool, startup_inbox, cxx_name = "startupInbox", READ, NOTIFY = kanban_changed)]
         type Kanban = super::KanbanRust;
 
         /// Shared property-change notification for every property above.
@@ -712,6 +718,17 @@ pub mod qobject {
         #[qinvokable]
         #[cxx_name = "reloadKanbanPrefs"]
         fn reload_kanban_prefs(self: Pin<&mut Self>);
+
+        /// t_dbe4f8c9: turn the "Open Inbox instead of the last board" switch
+        /// on or off (saved to window.json at once).
+        #[qinvokable]
+        #[cxx_name = "setOpenInboxOnLaunch"]
+        fn set_open_inbox_on_launch(self: Pin<&mut Self>, on: bool);
+
+        /// t_dbe4f8c9: the page took the one-shot launch Inbox (clears startupInbox).
+        #[qinvokable]
+        #[cxx_name = "ackStartupInbox"]
+        fn ack_startup_inbox(self: Pin<&mut Self>);
 
         /// t_5bc81ab7: open a task from the Inbox inline (its own board).
         #[qinvokable]
@@ -901,6 +918,13 @@ pub struct KanbanRust {
     tab_chooser_labels: QStringList,
     tab_chooser_shown: QStringList,
     board_filter_open: bool,
+    /// t_dbe4f8c9: the launch switch, the remembered board (both saved in
+    /// window.json), the first-load decision still pending, and the
+    /// one-shot Inbox flag for the page.
+    open_inbox_on_launch: bool,
+    last_board: Option<String>,
+    launch_pending: bool,
+    startup_inbox: bool,
     board_filter_query: String,
     board_filter_ids: QStringList,
     board_filter_labels: QStringList,
@@ -1017,6 +1041,9 @@ impl KanbanRust {
             .map(kanban_prefs::load)
             .unwrap_or_default();
         engine.set_inbox_limit(prefs.inbox_boards.clone());
+        // t_dbe4f8c9: the launch rule applies to the real app only. Kanbansmoke
+        // keeps the first-board behaviour its steps were written against.
+        let launch_pending = prefs_path.is_some() && !smoke;
         Self {
             board_ids: QStringList::default(),
             board_labels: QStringList::default(),
@@ -1044,6 +1071,10 @@ impl KanbanRust {
             board_tab_labels: QStringList::default(),
             board_tab_selected: QStringList::default(),
             board_chooser: false,
+            open_inbox_on_launch: prefs.open_inbox_on_launch,
+            last_board: prefs.last_board.clone(),
+            launch_pending,
+            startup_inbox: false,
             tab_chooser_ids: QStringList::default(),
             tab_chooser_labels: QStringList::default(),
             tab_chooser_shown: QStringList::default(),
@@ -1165,6 +1196,7 @@ impl qobject::Kanban {
                 .collect();
             publish_boards(rust);
             select_visible_fallback(rust);
+            apply_launch(rust);
             publish_inbox(rust, &snapshot);
             rust.col_names = qsl_snap(snapshot.board.columns.iter().map(|c| c.name.clone()));
             rust.col_headers = qsl_snap(snapshot.board.columns.iter().map(|c| c.header.clone()));
@@ -1353,6 +1385,21 @@ impl qobject::Kanban {
         self.as_mut().kanban_changed();
     }
 
+    /// t_dbe4f8c9: turn the launch switch on or off and save it.
+    pub fn set_open_inbox_on_launch(mut self: Pin<&mut Self>, on: bool) {
+        self.as_mut().rust_set(|rust| {
+            rust.open_inbox_on_launch = on;
+            save_prefs(rust);
+        });
+        self.as_mut().kanban_changed();
+    }
+
+    /// t_dbe4f8c9: the page took the one-shot launch Inbox.
+    pub fn ack_startup_inbox(mut self: Pin<&mut Self>) {
+        self.as_mut().rust_set(|rust| rust.startup_inbox = false);
+        self.as_mut().kanban_changed();
+    }
+
     pub fn reload_kanban_prefs(mut self: Pin<&mut Self>) {
         let prefs = {
             let pinned = self.as_ref();
@@ -1368,6 +1415,8 @@ impl qobject::Kanban {
             .engine
             .set_inbox_limit(prefs.inbox_boards.clone());
         self.as_mut().rust_set(|rust| {
+            rust.open_inbox_on_launch = prefs.open_inbox_on_launch;
+            rust.last_board = prefs.last_board.clone();
             rust.inbox_limit = prefs.inbox_boards;
             rust.hidden_tabs = prefs.hidden_tabs;
             publish_boards(rust);
@@ -1385,7 +1434,9 @@ impl qobject::Kanban {
     }
 
     pub fn select_board(mut self: Pin<&mut Self>, slug: &QString) {
-        self.as_ref().rust().engine.select_board(&slug.to_string());
+        let slug = slug.to_string();
+        self.as_ref().rust().engine.select_board(&slug);
+        self.as_mut().rust_set(|rust| remember_board(rust, &slug));
         self.as_mut().kanban_changed();
     }
 
@@ -1401,6 +1452,7 @@ impl qobject::Kanban {
         };
         if let Some(slug) = slug {
             self.as_ref().rust().engine.select_board(&slug);
+            self.as_mut().rust_set(|rust| remember_board(rust, &slug));
         }
         self.as_mut().kanban_changed();
     }
@@ -1442,6 +1494,7 @@ impl qobject::Kanban {
         if let Some(slug) = top {
             self.as_ref().rust().engine.select_board(&slug);
             self.as_mut().rust_set(|rust| {
+                remember_board(rust, &slug);
                 rust.board_filter_open = false;
                 publish_boards(rust);
             });
@@ -1625,6 +1678,39 @@ fn select_visible_fallback(rust: &KanbanRust) {
     }
 }
 
+/// t_dbe4f8c9: the board the owner switched to. Saved at once; an empty
+/// slug or the same board again writes nothing.
+fn remember_board(rust: &mut KanbanRust, slug: &str) {
+    if slug.is_empty() || rust.last_board.as_deref() == Some(slug) {
+        return;
+    }
+    rust.last_board = Some(slug.to_owned());
+    save_prefs(rust);
+}
+
+/// t_dbe4f8c9: the first load that lists boards decides the launch view, once.
+/// A remembered board is selected; otherwise the Inbox flag goes to the page.
+fn apply_launch(rust: &mut KanbanRust) {
+    if !rust.launch_pending || rust.board_rows.is_empty() {
+        return;
+    }
+    rust.launch_pending = false;
+    let prefs = kanban_prefs::KanbanPrefs {
+        inbox_boards: None,
+        hidden_tabs: rust.hidden_tabs.clone(),
+        last_board: rust.last_board.clone(),
+        open_inbox_on_launch: rust.open_inbox_on_launch,
+    };
+    match kanban_prefs::launch_view(&prefs, &known_slugs(rust)) {
+        kanban_prefs::LaunchView::Inbox => rust.startup_inbox = true,
+        kanban_prefs::LaunchView::Board(slug) => {
+            if rust.selected_board_id.to_string() != slug {
+                rust.engine.select_board(&slug);
+            }
+        }
+    }
+}
+
 /// t_beb2a1fe: write both settings (never the secrets; slugs only).
 fn save_prefs(rust: &KanbanRust) {
     let Some(path) = rust.prefs_path.as_ref() else {
@@ -1633,6 +1719,8 @@ fn save_prefs(rust: &KanbanRust) {
     let prefs = kanban_prefs::KanbanPrefs {
         inbox_boards: rust.inbox_limit.clone(),
         hidden_tabs: rust.hidden_tabs.clone(),
+        last_board: rust.last_board.clone(),
+        open_inbox_on_launch: rust.open_inbox_on_launch,
     };
     if let Err(err) = kanban_prefs::save(path, &prefs) {
         eprintln!("kanban settings not saved to {}: {err}", path.display());

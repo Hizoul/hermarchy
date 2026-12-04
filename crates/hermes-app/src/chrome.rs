@@ -56,6 +56,12 @@ pub struct SavedWindow {
     pub kanban_inbox_boards: Option<Vec<String>>,
     /// t_beb2a1fe: the board slugs hidden from the Kanban tab row.
     pub kanban_hidden_tabs: Vec<String>,
+    /// t_dbe4f8c9: the board the owner last switched to (`None` = never).
+    /// Written by the Kanban bridge through [`crate::kanban_prefs`].
+    pub kanban_last_board: Option<String>,
+    /// t_dbe4f8c9: the "Open Inbox instead of the last board" switch.
+    /// Off by default. Written by the Kanban bridge, never by the shell.
+    pub kanban_open_inbox_on_launch: bool,
 }
 
 impl Default for SavedWindow {
@@ -73,6 +79,8 @@ impl Default for SavedWindow {
             kanban_alerts: true,
             kanban_inbox_boards: None,
             kanban_hidden_tabs: Vec::new(),
+            kanban_last_board: None,
+            kanban_open_inbox_on_launch: false,
         }
     }
 }
@@ -229,6 +237,15 @@ pub fn parse(text: &str) -> SavedWindow {
                 .collect()
         })
         .unwrap_or_default();
+    out.kanban_last_board = value
+        .get("kanbanLastBoard")
+        .and_then(serde_json::Value::as_str)
+        .filter(|slug| !slug.is_empty())
+        .map(str::to_owned);
+    out.kanban_open_inbox_on_launch = value
+        .get("kanbanOpenInboxOnLaunch")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
     out
 }
 
@@ -248,6 +265,8 @@ pub fn to_json(state: &SavedWindow) -> String {
         "kanbanAlerts": state.kanban_alerts,
         "kanbanInboxBoards": state.kanban_inbox_boards,
         "kanbanHiddenTabs": state.kanban_hidden_tabs,
+        "kanbanLastBoard": state.kanban_last_board,
+        "kanbanOpenInboxOnLaunch": state.kanban_open_inbox_on_launch,
     })
     .to_string()
 }
@@ -405,6 +424,8 @@ mod tests {
             kanban_alerts: false,
             kanban_inbox_boards: Some(vec!["ops".into(), "home".into()]),
             kanban_hidden_tabs: vec!["desktop".into()],
+            kanban_last_board: Some("ops".into()),
+            kanban_open_inbox_on_launch: true,
         };
         assert_eq!(parse(&to_json(&state)), state);
         let all_boards = SavedWindow {
