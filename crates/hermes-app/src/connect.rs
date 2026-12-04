@@ -1968,7 +1968,7 @@ mod credential_tests {
             .upsert(
                 ConnectionProfile {
                     id: id.to_owned(),
-                    name: format!("{id}"),
+                    name: id.to_owned(),
                     host: "127.0.0.1".to_owned(),
                     port,
                     base_url: format!("http://127.0.0.1:{port}/"),
