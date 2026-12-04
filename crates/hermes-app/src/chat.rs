@@ -22,7 +22,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use hermes_proto::jsonrpc2::EventEnvelope;
 use hermes_proto::params::{ProcessEntry, SessionUsageResult};
-use hermes_proto::ws::{CredentialSource, WsConfig};
+use hermes_proto::ws::{ConnectionStatus, CredentialSource, WsConfig};
 use hermes_store::{Message, Provenance, Role, SessionRecord, Store, ToolStatus};
 use serde_json::{Value, json};
 
@@ -631,6 +631,9 @@ pub enum ChatOp {
     /// --chatsmoke / tests: emit one canned approval and one canned clarify
     /// through the reducer (fixture mode only).
     FixturePrompts,
+    /// Tests/chatsmoke only: a connection status change through the fixture
+    /// channel (card t_67bb7850). Dropped outside fixture mode.
+    FixtureStatus(ConnectionStatus),
     /// Q23: switch the session model. `spec` is the `config.set` value (the
     /// picker builds `model --provider P --session`; a typed `/model` passes
     /// its own text). `label` is the `provider/model` label to show on success,

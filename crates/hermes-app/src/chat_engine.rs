@@ -344,6 +344,13 @@ impl ChatEngine {
         let _ = self.ops.send(Inbox::Op(ChatOp::FixturePrompts));
     }
 
+    /// Tests only: a connection status change (Reconnecting, Connected, ...)
+    /// through the fixture channel (card t_67bb7850).
+    #[allow(dead_code)] // tests seam
+    pub(crate) fn fixture_status(&self, status: ConnectionStatus) {
+        let _ = self.ops.send(Inbox::Op(ChatOp::FixtureStatus(status)));
+    }
+
     /// Drained by the bridge pump on the GUI thread.
     pub fn receiver(&self) -> Arc<Mutex<mpsc::Receiver<ChatSnapshot>>> {
         self.rx.clone()

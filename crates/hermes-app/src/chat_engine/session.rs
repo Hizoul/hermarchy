@@ -442,12 +442,9 @@ impl EngineTask {
     pub(super) async fn reattach_open_requests(&mut self) {
         let runtime = self.state.runtime_id.clone();
         let stored = self.state.stored_id.clone();
-        if runtime.is_empty() || stored.is_empty() || self.fixture {
+        if runtime.is_empty() || stored.is_empty() {
             return;
         }
-        let Some(ws) = self.ws().cloned() else {
-            return;
-        };
         let params = serde_json::to_value(SessionResumeParams {
             session_id: stored,
             source: Some(DESKTOP_SESSION_SOURCE.to_owned()),
@@ -456,6 +453,14 @@ impl EngineTask {
             profile: None,
         })
         .unwrap_or_else(|_| json!({}));
+        if self.fixture {
+            // Fixture gateway (card t_67bb7850): same call, scripted reply.
+            self.fixture_resume_open_requests(&params).await;
+            return;
+        }
+        let Some(ws) = self.ws().cloned() else {
+            return;
+        };
         if let Err(err) = ws
             .call_with_timeout("session.resume", params, SUBMIT_TIMEOUT)
             .await
