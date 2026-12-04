@@ -50,7 +50,9 @@ ApplicationWindow {
     id: root
     width: 960
     height: 640
-    visible: false
+    // Shown (offscreen) so Qt layouts polish: the Inbox rows need real
+    // geometry for the pointer-handler check (t_de2f93d2).
+    visible: true
     color: Theme.colorBackground
 
     // The shell bridge the page binds (gotoScreen); inert here — the smoke
@@ -94,6 +96,10 @@ ApplicationWindow {
     }
 
     property int step: -1
+    // t_de2f93d2: the Inbox card the smoke opens (row index + task id).
+    property int inboxIndex: 0
+    property string inboxId: ""
+    property int inboxTries: 0
     // t_de2f93d2: the Inbox row the cursor opened (Esc must return to it).
     property int inboxAt: -1
     // t_4379e8a5: live-log probes (poll counts, revisions, a wall-clock stamp).
@@ -112,6 +118,10 @@ ApplicationWindow {
     property int answerNudges: 0
     // t_beb2a1fe: the Inbox card count with every board read (the baseline).
     property int inboxBase: -1
+    // t_de2f93d2: bounded wait for the Inbox list to settle after a pick.
+    property int settleTries: 0
+    property int clickTries: 0
+    property real inboxSettleAt: -1
     property bool detailPopped: false
 
     Timer {
@@ -1062,6 +1072,16 @@ ApplicationWindow {
                     pageLoader.item.popDetail()
                 return
             }
+            // The archive above changed the fixture board, but the Inbox list
+            // only refreshes on demand (showInbox does it): refresh and settle
+            // before the base count is read, so the base is the real list.
+            if (root.inboxSettleAt < 0) {
+                root.inboxSettleAt = Date.now()
+                kanban.refreshInbox()
+                return
+            }
+            if (Date.now() - root.inboxSettleAt < 400)
+                return
             if (pageLoader.item.drillDepth !== 1 || kanban.detailTaskId.length > 0)
                 return
             check(kanban.boardChooser === true
@@ -1071,6 +1091,34 @@ ApplicationWindow {
             check(kanban.inboxSettingsPicked.join(",") === "true,true",
                   "the Inbox reads every board by default")
             root.inboxBase = kanban.inboxIds.length
+            // t_e7def01a: the Inbox section headers. Expected = the sections
+            // present in the rows, known ones in the fixed order (In Progress,
+            // Ready, Todo, Triage, Blocked, Review, Scheduled), then the
+            // unknown statuses by first sight. Headers show only for them.
+            var sectionKeys = ["running", "ready", "todo", "triage", "blocked", "review", "scheduled"]
+            var sectionTitles = ["In Progress", "Ready", "Todo", "Triage", "Blocked", "Review", "Scheduled"]
+            var presentKeys = []
+            for (var rowIndex = 0; rowIndex < kanban.inboxStatuses.length; rowIndex++) {
+                var rowKey = kanban.inboxStatuses[rowIndex].toLowerCase()
+                if (presentKeys.indexOf(rowKey) < 0)
+                    presentKeys.push(rowKey)
+            }
+            var expectedHeaders = []
+            for (var sectionIndex = 0; sectionIndex < sectionKeys.length; sectionIndex++) {
+                if (presentKeys.indexOf(sectionKeys[sectionIndex]) >= 0)
+                    expectedHeaders.push(sectionTitles[sectionIndex])
+            }
+            for (var otherIndex = 0; otherIndex < presentKeys.length; otherIndex++) {
+                if (sectionKeys.indexOf(presentKeys[otherIndex]) < 0)
+                    expectedHeaders.push(presentKeys[otherIndex])
+            }
+            var shownHeaders = kanban.inboxSectionHeaders.filter(function (title) { return title.length > 0 })
+            check(shownHeaders.join("|") === expectedHeaders.join("|"),
+                  "inbox headers: only non-empty sections, in the fixed order",
+                  "want " + expectedHeaders.join("|") + " got " + shownHeaders.join("|"))
+            check(kanban.inboxSectionHeaders.length === kanban.inboxIds.length,
+                  "inbox: one header slot per row",
+                  kanban.inboxSectionHeaders.length + " vs " + kanban.inboxIds.length)
             kanban.selectBoard("rusty-desktop")
             kanban.setTabBoardShown("ops-board", false)
             root.step = 76
@@ -1190,6 +1238,108 @@ ApplicationWindow {
                 return
             check(kanban.inboxIds.length === root.inboxBase,
                   "the Inbox reads again once boards are picked (ids " + kanban.inboxIds.join(",") + " vs base " + root.inboxBase + ")")
+            root.step = 86
+            return
+        }
+        case 86: {
+            // ── t_de2f93d2: the Inbox card opens its detail (read-only) ──
+            if (pageLoader.item.drillDepth > 1)
+                pageLoader.item.popDetail()
+            root.step = 87
+            return
+        }
+        case 87: {
+            if (pageLoader.item.drillDepth !== 1 || kanban.detailTaskId.length > 0)
+                return
+            pageLoader.item.showInbox()
+            if (kanban.inboxIds.length === 0 && kanban.inboxError.length === 0 && root.inboxTries++ < 200)
+                return
+            root.report.push("info inbox ids=" + kanban.inboxIds.join(",") + " slugs=" + kanban.inboxBoardSlugs.join(",") + " error=" + kanban.inboxError)
+            if (kanban.inboxIds.length === 0) {
+                root.failures++
+                root.report.push("FAIL the Inbox lists open cards from the fixture boards")
+                root.finish()
+                return
+            }
+            root.inboxIndex = 0
+            root.inboxId = kanban.inboxIds[0]
+            root.step = 88
+            return
+        }
+        case 88: {
+            // The row's pointer handler (not the openInboxCard shortcut).
+            if (!pageLoader.item.clickInboxRow(root.inboxIndex)) {
+                if (root.clickTries++ < 200)
+                    return
+                root.failures++
+                root.report.push("FAIL the Inbox row delegate is built for a click: " + pageLoader.item.inboxDebug())
+                root.finish()
+                return
+            }
+            root.step = 89
+            return
+        }
+        case 89: {
+            if (pageLoader.item.drillDepth !== 2 || kanban.detailBusy)
+                return
+            check(kanban.detailTaskId === root.inboxId,
+                  "the Inbox card opens its own detail",
+                  kanban.detailTaskId + " vs " + root.inboxId)
+            check(kanban.detailTitle.length > 0 && kanban.detailError.length === 0,
+                  "the Inbox detail renders its title (no error)",
+                  "title=" + kanban.detailTitle + " error=" + kanban.detailError)
+            check(kanban.detailReadonly === true,
+                  "the Inbox detail is read-only", String(kanban.detailReadonly))
+            root.step = 90
+            return
+        }
+        case 90: {
+            // Esc returns to the Inbox with the cursor on the same row.
+            shell.handleKey(Qt.Key_Escape, 0, "")
+            root.step = 91
+            return
+        }
+        case 91: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(pageLoader.item.inboxShown
+                  && pageLoader.item.inboxCursor === root.inboxIndex,
+                  "Esc returns to the Inbox on the same row",
+                  "shown=" + pageLoader.item.inboxShown + " cursor=" + pageLoader.item.inboxCursor)
+            if (kanban.inboxIds.length < 2) {
+                root.finish()
+                return
+            }
+            // Enter on the cursor row opens THAT row (the keyboard path).
+            pageLoader.item.command("kanban.move_down")
+            root.step = 92
+            return
+        }
+        case 92: {
+            if (pageLoader.item.inboxCursor !== root.inboxIndex + 1)
+                return
+            pageLoader.item.command("kanban.open")
+            root.step = 93
+            return
+        }
+        case 93: {
+            if (pageLoader.item.drillDepth !== 2 || kanban.detailBusy)
+                return
+            check(kanban.detailTaskId === kanban.inboxIds[root.inboxIndex + 1]
+                  && kanban.detailTitle.length > 0 && kanban.detailReadonly === true,
+                  "Enter opens the Inbox cursor row (read-only, title loaded)",
+                  kanban.detailTaskId + " title=" + kanban.detailTitle)
+            shell.handleKey(Qt.Key_Escape, 0, "")
+            root.step = 94
+            return
+        }
+        case 94: {
+            if (pageLoader.item.drillDepth !== 1)
+                return
+            check(pageLoader.item.inboxShown
+                  && pageLoader.item.inboxCursor === root.inboxIndex + 1,
+                  "Esc after Enter returns to the Inbox on that same row",
+                  "cursor=" + pageLoader.item.inboxCursor)
             root.finish()
             return
         }

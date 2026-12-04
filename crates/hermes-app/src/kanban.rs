@@ -1125,6 +1125,13 @@ pub struct InboxRow {
     pub board_slug: String,
     pub board_label: String,
     pub card: KanbanCardView,
+    /// t_e7def01a: the section header drawn above this row ("" = none:
+    /// the row is not the first of its section).
+    pub section_header: String,
+    /// Line 3 link counts ("1 parent · 2 children", "" = none).
+    pub links: String,
+    /// Line 3 age ("created 2 d ago · started 3 h ago", "" = none).
+    pub times: String,
 }
 
 #[derive(Default)]
@@ -2093,8 +2100,12 @@ impl EngineTask {
     async fn op_refresh_inbox(&mut self) {
         let slugs: Vec<String> = self.boards.iter().map(|b| b.id.clone()).collect();
         let indices = kanban_inbox::inbox_board_indices(&slugs, self.inbox_limit.as_deref());
-        let mut rows = Vec::new();
+        // (wire status, row): the status drives the section, the row is kept.
+        let mut rows: Vec<(String, InboxRow)> = Vec::new();
         let mut failed = Vec::new();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
         for index in indices {
             let board = self.boards[index].clone();
             let body = if self.fixture {
@@ -2113,11 +2124,23 @@ impl EngineTask {
                     for column in &body.columns {
                         for task in &column.tasks {
                             if kanban_inbox::status_in_inbox(&task.status) {
-                                rows.push(InboxRow {
+                                let (parents, children) = task
+                                    .link_counts
+                                    .as_ref()
+                                    .map_or((0, 0), |links| (links.parents, links.children));
+                                let row = InboxRow {
                                     board_slug: board.id.clone(),
                                     board_label: board.display_name(),
                                     card: card_view(task),
-                                });
+                                    section_header: String::new(),
+                                    links: kanban_inbox::links_text(parents, children),
+                                    times: kanban_inbox::times_text(
+                                        now,
+                                        task.created_at,
+                                        task.started_at,
+                                    ),
+                                };
+                                rows.push((task.status.clone(), row));
                             }
                         }
                     }
@@ -2125,8 +2148,18 @@ impl EngineTask {
                 Err(_) => failed.push(board.display_name()),
             }
         }
-        kanban_inbox::order_rows(&mut rows, |row: &InboxRow| row.card.status.as_str());
-        self.inbox_rows = rows;
+        // Flatten the sections in display order; the first row of each
+        // section carries its header title.
+        let mut ordered = Vec::with_capacity(rows.len());
+        for (section, items) in kanban_inbox::group_rows(rows, |row| row.0.as_str()) {
+            for (position, (_, mut row)) in items.into_iter().enumerate() {
+                if position == 0 {
+                    row.section_header = section.title.clone();
+                }
+                ordered.push(row);
+            }
+        }
+        self.inbox_rows = ordered;
         self.inbox_error = if failed.is_empty() {
             String::new()
         } else {
@@ -4735,5 +4768,52 @@ mod tests {
             "live kanban teardown ok: board deleted, engine reconciled to {}",
             recovered.selected_board_id
         );
+    }
+    /// t_de2f93d2: the LIVE Inbox open (not the fixture short-circuit)
+    /// fetches the card's detail from ITS OWN board and fills the detail
+    /// view. Drives `op_open_inbox` against a mock gateway.
+    #[test]
+    fn inbox_open_fetches_the_card_from_its_own_board() {
+        let rt = Runtime::new().expect("runtime");
+        let server = rt.block_on(wiremock::MockServer::start());
+        rt.block_on(
+            wiremock::Mock::given(wiremock::matchers::method("GET"))
+                .and(wiremock::matchers::path("/api/plugins/kanban/tasks/t_1"))
+                .and(wiremock::matchers::query_param("board", "ops-board"))
+                .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "task": {
+                        "id": "t_1", "title": "Inbox card", "status": "running",
+                        "assignee": "ops", "priority": 0, "body": "the body"
+                    },
+                    "comments": [], "events": [], "runs": [], "links": {}
+                })))
+                .mount(&server),
+        );
+        let (inbox_tx, inbox_rx) = tio_mpsc::unbounded_channel();
+        let (fixture_tx, fixture_rx) = tio_mpsc::channel(16);
+        let (snapshot_tx, _snapshot_rx) = mpsc::channel();
+        let mut task = engine_task(
+            KanbanEngineConfig::default(),
+            inbox_tx,
+            inbox_rx,
+            fixture_tx,
+            fixture_rx,
+            snapshot_tx,
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        let endpoint = ServerEndpoint::parse(&server.uri()).expect("endpoint");
+        task.rest = Some(
+            RestClient::builder(endpoint)
+                .auth_mode(AuthMode::Token {
+                    token: "t".to_owned(),
+                })
+                .build()
+                .expect("rest client"),
+        );
+        rt.block_on(task.op_open_inbox("t_1".to_owned(), "ops-board".to_owned()));
+        let detail = task.detail.as_ref().expect("detail is open");
+        assert!(detail.error.is_empty(), "no error: {}", detail.error);
+        assert_eq!(detail.title, "Inbox card");
+        assert!(task.detail_board.is_some(), "the open stays read-only");
     }
 }

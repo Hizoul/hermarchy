@@ -177,6 +177,10 @@ Window {
     readonly property bool tabChooserWanted: Qt.application.arguments.indexOf("--tab-chooser") >= 0
     property bool inboxBoardsStaged: false
     property bool tabChooserStaged: false
+    // t_de2f93d2: `--open-inbox` (kanban, with --inbox) opens the first Inbox
+    // card's detail (the row click's seam) before the capture.
+    readonly property bool openInboxWanted: Qt.application.arguments.indexOf("--open-inbox") >= 0
+    property bool openInboxStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
@@ -399,6 +403,11 @@ Window {
             lastState = "kanban boards=" + kanban.boardIds.length + " refreshSeq=" + kanban.refreshSeq
             if (!(kanban.boardIds.length >= 2 && kanban.refreshSeq >= 1))
                 return false
+            if (root.openTask.length === 0 && root.openInboxStaged) {
+                lastState = "kanban inbox detail " + kanban.detailTitle + " busy=" + kanban.detailBusy
+                return pageLoader.item !== null && pageLoader.item.drillDepth === 2
+                       && kanban.detailTitle.length > 0 && !kanban.detailBusy
+            }
             if (root.openTask.length === 0)
                 return true
             lastState = "kanban detail " + kanban.detailTitle + " busy=" + kanban.detailBusy
@@ -659,6 +668,14 @@ Window {
                     && !root.tabChooserStaged && pageLoader.item !== null) {
                 root.tabChooserStaged = true
                 pageLoader.item.command("kanban.tab_chooser")
+                root.readySince = -1
+                return
+            }
+            if (root.targetScreen === "kanban" && root.openInboxWanted
+                    && root.inboxStaged && !root.openInboxStaged
+                    && pageLoader.item !== null && kanban.inboxIds.length > 0) {
+                root.openInboxStaged = true
+                pageLoader.item.openInboxCard(0)
                 root.readySince = -1
                 return
             }
