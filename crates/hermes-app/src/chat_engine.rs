@@ -349,6 +349,8 @@ impl ChatEngine {
     #[allow(dead_code)] // tests seam
     pub(crate) fn fixture_status(&self, status: ConnectionStatus) {
         let _ = self.ops.send(Inbox::Op(ChatOp::FixtureStatus(status)));
+    }
+
     /// `--screenshot chat --auth-stale`: the fixture banner state (fixture mode only).
     pub fn start_fixture_auth_stale(&self) {
         let _ = self.ops.send(Inbox::Op(ChatOp::FixtureAuthStale));
