@@ -4,7 +4,7 @@
 //! traced facts in docs/protocol-notes.md "Gateway REST API + auth").
 //!
 //! Ownership model (AGENTS.md): QML stays dumb; this engine owns ALL logic.
-//! Engine ops run on a private tokio runtime (PLAN.md process model: the UI
+//! Engine ops run on a private tokio runtime (ARCHITECTURE.md process model: the UI
 //! never touches the network); results are queued as [`EngineEvent`]s and the
 //! qobject pumps them onto Qt properties from the GUI thread. The engine
 //! never touches Qt objects directly, so `--selftest` stays hermetic (inert
@@ -486,7 +486,7 @@ fn send(tx: &Sender<EngineEvent>, event: EngineEvent) {
 
 /// Open-or-return the cached profile store. File I/O is tiny TOML
 /// read/write; it runs inline on background runtime threads, never the Qt
-/// thread (the PLAN.md dedicated-thread rule targets the GUI's store access).
+/// thread (the ARCHITECTURE.md dedicated-thread rule targets the GUI's store access).
 async fn ensure_store(state: &Arc<Mutex<EngineState>>) -> Result<ProfileStore, String> {
     let dir = {
         let st = state.lock().expect("engine state poisoned");

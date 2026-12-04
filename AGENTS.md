@@ -34,10 +34,10 @@
 >    act on that answer; block only with a genuinely NEW question.
 
 
-Kanban workers assigned from profile `desktop-dev` work here. The board is
-`rusty-desktop`; your task id arrives via `HERMES_KANBAN_TASK`. The detailed
-spec for your card lives in `docs/PLAN.md` — read the section your card
-references plus `docs/protocol-notes.md` before coding.
+Kanban workers use profile `default` on board `hermarchy` (see the QoL override
+above); your task id arrives via `HERMES_KANBAN_TASK`. Architecture rules:
+`docs/ARCHITECTURE.md`; current plan: `docs/QOL-PLAN.md`; traced protocol facts:
+`docs/protocol-notes.md`. Read them before coding.
 
 ## Environment — immutable host, podman only
 

@@ -109,7 +109,7 @@ the mobile app on purpose. Card ids come from the kanban board and from
   be needed), notification click, emoji rendering (the sandbox
   font has no emoji coverage), and the raw-JSON toggle and result expand on a
   real desktop.
-- `docs/PLAN.md` and `docs/QOL-PLAN.md` still name the old board slugs and
-  profiles. They are history, not current instructions.
+- `docs/QOL-PLAN.md` card history still names the old board slugs and profiles.
+  That is history, not current instructions.
 - Mobile source paths `com/m57/hermescontrol` and the LICENSE copyright line
   are unchanged, as is the Hermes Agent name and upstream URLs.

@@ -16,7 +16,7 @@ cxx-qt = "=0.10.0"
 # qt_gui provides QGuiApplication, qt_qml provides QQmlApplicationEngine.
 cxx-qt-lib = { version = "=0.10.0", features = ["qt_gui", "qt_qml"] }
 # Card T7: connect engine — probe/auth via hermes-proto, profiles via
-# hermes-store; tokio is the Rust-side sidecar the engine runs on (PLAN.md
+# hermes-store; tokio is the Rust-side sidecar the engine runs on (ARCHITECTURE.md
 # process model: UI never touches the network).
 hermes-proto = { path = "../hermes-proto" }
 hermes-store = { path = "../hermes-store" }

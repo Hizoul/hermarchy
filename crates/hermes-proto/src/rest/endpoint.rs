@@ -4,7 +4,7 @@
 //! has an HTTP(S) scheme and a trailing slash; every REST/WS/cookie URL is
 //! derived from it so a reverse-proxy path prefix cannot be dropped by an
 //! individual caller. Cleartext HTTP on a trusted LAN is intentional per
-//! `docs/PLAN.md` — no deny policy here, unlike the mobile build.
+//! `docs/ARCHITECTURE.md` — no deny policy here, unlike the mobile build.
 
 use std::fmt;
 

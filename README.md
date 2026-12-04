@@ -28,7 +28,7 @@ Omarchy desktop instead of a separate application.
 - **Release procedure:** [docs/RELEASE.md](docs/RELEASE.md), changes in
   [CHANGELOG.md](CHANGELOG.md).
 - **Packaging:** [docs/packaging.md](docs/packaging.md).
-- **Plan:** [docs/PLAN.md](docs/PLAN.md) — original phases and acceptance criteria.
+- **Architecture:** [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — decisions, hard constraints, crate layout, MVP definition of done.
 - **QoL pass:** [docs/QOL-PLAN.md](docs/QOL-PLAN.md) — the owner decisions and card chain.
 - **Protocol facts:** [docs/protocol-notes.md](docs/protocol-notes.md) — gateway facts traced from the mobile source.
 - **Worker contract:** [AGENTS.md](AGENTS.md).

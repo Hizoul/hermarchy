@@ -1,5 +1,5 @@
 //! The store itself: a rusqlite `Connection` owned by exactly one dedicated
-//! thread (PLAN.md process rule), driven through a cheap-clone handle. Setup
+//! thread (ARCHITECTURE.md process rule), driven through a cheap-clone handle. Setup
 //! (pragmas, migrations, permission hardening) happens synchronously at
 //! `open()`, before the connection is handed to the thread; every steady-
 //! state operation afterwards runs behind the thread's job loop.

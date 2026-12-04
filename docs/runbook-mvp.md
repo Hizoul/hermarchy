@@ -1,7 +1,19 @@
 # MVP runbook — card T11 integration pass
 
-Executes the MVP definition of done (docs/PLAN.md §"MVP definition of done")
-against a real dashboard on this host. Each step gives the exact command, the
+Executes the MVP definition of done (copied from docs/ARCHITECTURE.md; keep them
+in sync):
+
+1. `hermes dashboard` running on this host (loopback or LAN).
+2. Desktop app starts under Wayland/Hyprland; connect flow completes with
+   token (and basic-auth mode exercised in tests).
+3. A chat turn streams live into the transcript; interrupt + steer work;
+   restart survives with history restored from local store.
+4. `?` palette opens, filters while typing, Enter executes, Esc closes.
+5. No color literals outside theme code. `cargo test` + clippy green in the
+   container.
+
+The runbook steps below check these against a real dashboard on this host.
+Each step gives the exact command, the
 pass criteria, and how it is driven: headless-automated, GUI (app window on the
 host's Wayland session), or operator-only.
 
@@ -205,7 +217,7 @@ Pass: smoke exit 0, workspace suite green, zero color-literal violations.
 ### Recording
 
 Results of executing this runbook go into the T11 task comment (text only,
-per PLAN.md "documented runbook … text is enough"), with `:bug:` commits for
+per ARCHITECTURE.md "documented runbook … text is enough"), with `:bug:` commits for
 every delta fixed along the way. Screenshots only when a step needs visual
 proof the text can't carry.
 

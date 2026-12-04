@@ -1,6 +1,6 @@
 //! Connection profiles + per-profile secrets (card T7).
 //!
-//! Storage policy (docs/PLAN.md assumptions, decision recorded in
+//! Storage policy (docs/ARCHITECTURE.md assumptions, decision recorded in
 //! docs/protocol-notes.md § Secrets):
 //! - non-secret profile fields live in `profiles.toml` (mode 0600, sibling of
 //!   `chat.db`),

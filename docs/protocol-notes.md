@@ -143,7 +143,7 @@ Traced mobile sources (`../hermes_mobile/`, read-only):
 - **Storage/perm specifics.**
   - `rusqlite` with `bundled` sqlite; `journal_mode=WAL`,
     `synchronous=NORMAL`, `busy_timeout=5000`. The owning connection lives on
-    exactly one dedicated thread for the life of the store (PLAN.md process
+    exactly one dedicated thread for the life of the store (ARCHITECTURE.md process
     rule); callers talk via a cheap-clone handle over a job channel.
   - Db path: `<config>/hermarchy/chat.db` where config = `XDG_CONFIG_HOME`
     or `$HOME/.config` (both unset → error, never guess). Config dir created
@@ -561,7 +561,7 @@ Authentication section of `README.md`.
   can offer "token went stale → re-extract" without any silent auth loop.
 - Auth token may go stale when the dashboard restarts (loopback token is
   regenerated per server start — same class as mobile's known 401 case); probe
-  → clear 401 state message; reconnect asks for re-auth (PLAN.md risk table).
+  → clear 401 state message; reconnect asks for re-auth (ARCHITECTURE.md risk table).
 
 ### Desktop-side Rust decisions (hermes-proto, card T4)
 
@@ -724,7 +724,7 @@ Traced mobile sources (read-only): `data/config/ConnectionProfile.kt`,
 `ui/authlogin/AuthLoginScreen.kt`, `ui/common/StateViews.kt`, and
 `app/src/main/res/values/strings.xml` (error copy).
 
-### Secrets section — T7 storage decision (docs/PLAN.md assumption)
+### Secrets section — T7 storage decision (docs/ARCHITECTURE.md assumption)
 
 - **Placement: a 0600 TOML, not the OS keyring.** `<config>/hermarchy/`
   holds `profiles.toml` (non-secret connection fields) and `secrets.toml`
@@ -5549,7 +5549,7 @@ same provenance. Supersedes the 2026-10-12 snapshot bullet above (`7cc3fb8c…`,
   (`git grep` on `app/src`). The desktop has NO typed params or descriptors for
   them (`grep` of `crates/`: none), so there was nothing to remove or mark
   legacy. The only remaining mentions are historical notes in this file and
-  `docs/PLAN.md`.
+  `docs/ARCHITECTURE.md`.
 - `skills.changed` push (v0.22.7): "a skill root moved; refetch
   `commands.catalog`". Mobile origin/main does not consume it (no `skills.changed`
   literal in `app/src`). Desktop keeps the manual-refresh decision; the
