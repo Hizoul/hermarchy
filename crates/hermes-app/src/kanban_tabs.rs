@@ -36,15 +36,6 @@ pub fn normalised_hidden(board_slugs: &[String], hidden: &[String]) -> Vec<Strin
     out
 }
 
-/// Whether `slug` may be hidden now: it is a known board and at least one
-/// other board stays visible. The chooser locks the last visible board.
-pub fn can_hide(board_slugs: &[String], hidden: &[String], slug: &str) -> bool {
-    board_slugs.iter().any(|s| s == slug)
-        && visible_indices(board_slugs, hidden)
-            .iter()
-            .any(|&index| board_slugs[index] != slug)
-}
-
 /// The hidden list after showing (`shown = true`) or hiding `slug`.
 /// `None` when the change is refused: the slug is unknown, or the change
 /// would hide every board.
@@ -140,15 +131,10 @@ mod tests {
     #[test]
     fn at_least_one_board_stays_visible() {
         let boards = slugs(&["ops", "desktop"]);
-        assert!(can_hide(&boards, &[], "ops"));
-        assert!(
-            !can_hide(&boards, &slugs(&["ops"]), "desktop"),
-            "desktop is the last visible board"
-        );
-        assert!(!can_hide(&boards, &[], "unknown"));
         assert_eq!(
             set_shown(&boards, &[], "desktop", false),
-            Some(slugs(&["desktop"]))
+            Some(slugs(&["desktop"])),
+            "hiding one of two boards is allowed"
         );
         assert_eq!(
             set_shown(&boards, &slugs(&["ops"]), "desktop", false),

@@ -112,6 +112,7 @@ ApplicationWindow {
     property int answerNudges: 0
     // t_beb2a1fe: the Inbox card count with every board read (the baseline).
     property int inboxBase: -1
+    property bool detailPopped: false
 
     Timer {
         id: driver
@@ -119,8 +120,15 @@ ApplicationWindow {
         running: true
         repeat: true
         onTriggered: {
-            kanban.pumpKanban()
-            root.advance()
+            // A throw here would stall the step machine silently: report it.
+            try {
+                kanban.pumpKanban()
+                root.advance()
+            } catch (e) {
+                root.failures++
+                root.report.push("FAIL driver threw at step " + root.step + ": " + e)
+                root.finish()
+            }
         }
     }
 
@@ -1046,6 +1054,16 @@ ApplicationWindow {
         // ── t_beb2a1fe: tab row visibility and the Inbox pick are independent,
         // both persisted in window.json (the reload is the restart). ──
         case 75: {
+            // The log steps above leave the t_o2 detail open: close it first so
+            // the board (and the tab row) is the view under test.
+            if (!root.detailPopped) {
+                root.detailPopped = true
+                if (pageLoader.item.drillDepth > 1)
+                    pageLoader.item.popDetail()
+                return
+            }
+            if (pageLoader.item.drillDepth !== 1 || kanban.detailTaskId.length > 0)
+                return
             check(kanban.boardChooser === true
                   && kanban.tabChooserIds.join(",") === "rusty-desktop,ops-board"
                   && kanban.tabChooserShown.join(",") === "true,true",

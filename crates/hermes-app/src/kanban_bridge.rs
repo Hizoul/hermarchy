@@ -662,10 +662,12 @@ pub mod qobject {
         fn select_board(self: Pin<&mut Self>, slug: &QString);
 
         /// t_5bc81ab7: re-read the Inbox (the tab opens and Refresh).
+        #[qinvokable]
         #[cxx_name = "refreshInbox"]
         fn refresh_inbox(self: Pin<&mut Self>);
 
         /// t_5bc81ab7: pick or unpick a board in the Inbox settings list.
+        #[qinvokable]
         #[cxx_name = "setInboxBoard"]
         fn set_inbox_board(self: Pin<&mut Self>, slug: &QString, on: bool);
 
@@ -682,6 +684,7 @@ pub mod qobject {
         fn reload_kanban_prefs(self: Pin<&mut Self>);
 
         /// t_5bc81ab7: open a task from the Inbox inline (its own board).
+        #[qinvokable]
         #[cxx_name = "openInboxTask"]
         fn open_inbox_task(self: Pin<&mut Self>, task_id: &QString, board: &QString);
 
@@ -1578,11 +1581,7 @@ fn visible_board_indices(rust: &KanbanRust) -> Vec<usize> {
 /// visible tab board. The Inbox view is not changed by this.
 fn select_visible_fallback(rust: &KanbanRust) {
     let known = known_slugs(rust);
-    let selected = rust
-        .board_rows
-        .iter()
-        .find(|row| row.2)
-        .map_or(String::new(), |row| row.0.clone());
+    let selected = rust.selected_board_id.to_string();
     if let Some(slug) = kanban_tabs::fallback_slug(&known, &rust.hidden_tabs, &selected) {
         rust.engine.select_board(slug);
     }
@@ -1606,6 +1605,15 @@ fn save_prefs(rust: &KanbanRust) {
 /// `visible_tabs` of them), the "…" chooser flag, the chooser list (every
 /// board) and the filter's matching list (visible boards only).
 fn publish_boards(rust: &mut KanbanRust) {
+    // t_beb2a1fe: once the engine has boards, drop the saved slugs of boards
+    // that are gone (both settings), keeping one tab visible.
+    let known = known_slugs(rust);
+    if !known.is_empty() {
+        rust.hidden_tabs = kanban_tabs::normalised_hidden(&known, &rust.hidden_tabs);
+        if let Some(limit) = rust.inbox_limit.take() {
+            rust.inbox_limit = kanban_inbox::normalised_limit(&known, limit);
+        }
+    }
     let total = rust.board_rows.len();
     let visible = visible_board_indices(rust);
     let shown = kanban_boards::visible_tabs(visible.len());

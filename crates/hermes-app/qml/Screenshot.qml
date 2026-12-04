@@ -635,14 +635,9 @@ Window {
             if (root.targetScreen === "kanban" && root.inboxWanted
                     && !root.inboxStaged && pageLoader.item !== null) {
                 root.inboxStaged = true
-                pageLoader.item.command("kanban.inbox_show")
-                root.readySince = -1
-                return
-            }
-            if (root.targetScreen === "kanban" && root.inboxBoardsWanted
-                    && !root.inboxBoardsStaged && pageLoader.item !== null) {
-                root.inboxBoardsStaged = true
-                pageLoader.item.command("kanban.inbox_boards")
+                // `--inbox-boards` with `--inbox` opens the Inbox checklist too.
+                pageLoader.item.command(root.inboxBoardsWanted ? "kanban.inbox_boards"
+                                                               : "kanban.inbox_show")
                 root.readySince = -1
                 return
             }
