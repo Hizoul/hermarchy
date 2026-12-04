@@ -287,7 +287,74 @@ impl EngineTask {
         }
     }
 
+    /// Start the one renewal of this connected episode (card t_30973a07).
+    /// Returns false when no renewal applies: no seam, never connected in this
+    /// generation (startup auth is the connect screen's job), or already spent.
+    pub(super) fn start_renewal(&mut self) -> bool {
+        let Some(renewer) = self.renewer.clone() else {
+            return false;
+        };
+        if !self.reauth.connected || self.reauth.spent {
+            return false;
+        }
+        self.reauth.spent = true;
+        self.reauth.inflight = true;
+        self.state.error.clear();
+        self.state.error_auth_stale = false;
+        self.gateway_label = "reauthenticating";
+        let generation = self.generation;
+        let tx = self.inbox_tx.clone();
+        tokio::spawn(async move {
+            let result = renewer().await;
+            // A dropped engine just discards the result.
+            let _ = tx.send(Inbox::Renewed { generation, result });
+        });
+        true
+    }
+
+    /// The renewal settled. Success: one reconnect (the client re-acquires the
+    /// credential). Failure: the existing auth-expired state and message.
+    pub(super) async fn handle_renewed(&mut self, generation: u64, result: Result<(), String>) {
+        if generation != self.generation || !self.reauth.inflight {
+            return;
+        }
+        match result {
+            Ok(()) => {
+                if let Some(ws) = self.ws() {
+                    ws.connect();
+                }
+                self.mark_dirty();
+            }
+            Err(_) => {
+                self.reauth.inflight = false;
+                self.handle_status(ConnectionStatus::AuthExpired).await;
+            }
+        }
+    }
+
     pub(super) async fn handle_status(&mut self, status: ConnectionStatus) {
+        // Card t_30973a07: a mid-session auth failure gets ONE silent renewal
+        // before the auth-expired state. While it runs, the transitions of the
+        // reconnect do not move the indicator off "reauthenticating".
+        match status {
+            ConnectionStatus::Connected => {
+                self.reauth = Reauth {
+                    connected: true,
+                    spent: false,
+                    inflight: false,
+                };
+            }
+            ConnectionStatus::AuthExpired if self.start_renewal() => {
+                self.mark_dirty();
+                return;
+            }
+            ConnectionStatus::AuthExpired => self.reauth.inflight = false,
+            _ if self.reauth.inflight => {
+                self.mark_dirty();
+                return;
+            }
+            _ => {}
+        }
         self.gateway_label = match status {
             ConnectionStatus::Disconnected => "disconnected",
             ConnectionStatus::Connecting => "connecting",

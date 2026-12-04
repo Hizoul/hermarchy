@@ -146,6 +146,36 @@ fn wait_snapshot(
     }
 }
 
+/// Card t_30973a07: like `wait_snapshot`, but every drained snapshot is
+/// probed in order, so a transient state (`connected` right before a 401)
+/// is not missed.
+fn wait_transition(
+    rx: &Arc<Mutex<mpsc::Receiver<ChatSnapshot>>>,
+    probe: impl Fn(&ChatSnapshot) -> bool,
+    limit_ms: u128,
+) -> ChatSnapshot {
+    let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms as u64);
+    let mut last: Option<ChatSnapshot> = None;
+    loop {
+        let drained: Vec<ChatSnapshot> = {
+            let guard = rx.lock().expect("rx mutex");
+            std::iter::from_fn(|| guard.try_recv().ok()).collect()
+        };
+        for snapshot in drained {
+            if probe(&snapshot) {
+                return snapshot;
+            }
+            last = Some(snapshot);
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "chat snapshot condition not met within {limit_ms}ms\n\
+             last snapshot: {last:?}",
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Fixture turn END-to-END: user row → streamed narration → tool →
 /// reopened stream → completed final row (#842 strip) with NOTHING
 /// persisted (store stays None — chatsmoke parity).
@@ -2203,4 +2233,207 @@ fn fixture_empty_chat_model_copy_is_one_message() {
             .all(|op| !op.starts_with("config.set")),
         "an empty chat writes nothing"
     );
+}
+
+// ── Card t_30973a07: one silent renewal after a mid-session auth failure ──
+
+use futures_util::future::BoxFuture;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+//
+// The fake gateway accepts WS upgrades and closes the FIRST socket, forcing
+// the client to reconnect. Each reconnect acquires a credential, so acquire 2
+// is the mid-session 401. The renewer is a fake with a short delay so the
+// "reauthenticating" indicator is observable.
+
+/// The fake credential source's answer for the n-th acquire (1-based).
+type CredentialScript = fn(usize) -> Result<Credential, CredentialError>;
+
+fn scripted_credential(
+    calls: Arc<AtomicUsize>,
+    script: CredentialScript,
+) -> Box<dyn CredentialSource> {
+    Box::new(CallbackSource::new(move |_generation| {
+        let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+        let answer = script(n);
+        Box::pin(async move { answer })
+    }))
+}
+
+/// Connect, then a 401 on the reconnect, then a credential the renewal fixed.
+fn expired_once_then_renewed(n: usize) -> Result<Credential, CredentialError> {
+    match n {
+        1 => Ok(token_credential("tok-1")),
+        2 => Err(CredentialError::AuthExpired("401 on reconnect".into())),
+        _ => Ok(token_credential("tok-2")),
+    }
+}
+
+/// Connect, then a 401 on the reconnect, and a 401 again after the renewal.
+fn expired_twice(n: usize) -> Result<Credential, CredentialError> {
+    match n {
+        1 => Ok(token_credential("tok-1")),
+        _ => Err(CredentialError::AuthExpired("401 again".into())),
+    }
+}
+
+fn token_credential(value: &str) -> Credential {
+    Credential {
+        param: WsAuthParam::Token,
+        value: value.to_owned(),
+    }
+}
+
+/// A renewer that counts its calls and settles after a short delay.
+fn scripted_renewer(calls: Arc<AtomicUsize>, ok: bool) -> Renewer {
+    Arc::new(move || -> BoxFuture<'static, Result<(), String>> {
+        calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            if ok {
+                Ok(())
+            } else {
+                Err("renewal refused".to_owned())
+            }
+        })
+    })
+}
+
+/// Loopback gateway: counts upgrades; closes the first socket so the client
+/// reconnects. Later sockets stay open until the client goes away.
+fn spawn_fake_gateway(rt: &Runtime, sockets: Arc<AtomicUsize>) -> String {
+    use futures_util::StreamExt;
+    let listener = rt
+        .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+        .expect("fake gateway binds");
+    let base = format!("http://{}", listener.local_addr().expect("local addr"));
+    rt.spawn(async move {
+        while let Ok((tcp, _)) = listener.accept().await {
+            let n = sockets.fetch_add(1, Ordering::SeqCst) + 1;
+            tokio::spawn(async move {
+                let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
+                    return;
+                };
+                if n == 1 {
+                    // Hold the live session long enough for the client to
+                    // report `connected` before the close forces a reconnect.
+                    tokio::time::sleep(Duration::from_millis(400)).await;
+                    let _ = ws.close(None).await;
+                    return;
+                }
+                while let Some(Ok(_)) = ws.next().await {}
+            });
+        }
+    });
+    base
+}
+
+struct RenewalHarness {
+    _rt: Runtime,
+    engine: ChatEngine,
+    creds: Arc<AtomicUsize>,
+    renewals: Arc<AtomicUsize>,
+    sockets: Arc<AtomicUsize>,
+}
+
+fn renewal_harness(script: CredentialScript, renewer_ok: bool) -> RenewalHarness {
+    let rt = Runtime::new().expect("test runtime");
+    let sockets = Arc::new(AtomicUsize::new(0));
+    let base = spawn_fake_gateway(&rt, sockets.clone());
+    let creds = Arc::new(AtomicUsize::new(0));
+    let renewals = Arc::new(AtomicUsize::new(0));
+    let dir = temp_root("reauth");
+    let engine = ChatEngine::with_config(EngineConfig {
+        credential: Some(scripted_credential(creds.clone(), script)),
+        ws_config: Some(WsConfig::new(base)),
+        renewer: Some(scripted_renewer(renewals.clone(), renewer_ok)),
+        store_dir: Some(dir.join("store")),
+        profiles_dir: Some(dir.join("profiles")),
+        ..EngineConfig::default()
+    });
+    RenewalHarness {
+        _rt: rt,
+        engine,
+        creds,
+        renewals,
+        sockets,
+    }
+}
+
+/// A successful renewal: the indicator reads "reauthenticating", then the
+/// reconnect carries the renewed credential and the session continues.
+#[test]
+fn mid_session_401_renews_once_then_reconnects() {
+    let h = renewal_harness(expired_once_then_renewed, true);
+    let rx = h.engine.receiver();
+    h.engine.activate("reauth");
+    wait_transition(&rx, |s| s.gateway_label == "connected", 20_000);
+    wait_transition(&rx, |s| s.gateway_label == "reauthenticating", 20_000);
+    let back = wait_snapshot(
+        &rx,
+        |s| s.gateway_label == "connected" && s.can_submit,
+        20_000,
+    );
+    assert!(back.error.is_empty(), "no error after a renewed session");
+    assert_eq!(h.renewals.load(Ordering::SeqCst), 1, "exactly one renewal");
+    assert_eq!(
+        h.creds.load(Ordering::SeqCst),
+        3,
+        "connect, the 401, the renewed reconnect"
+    );
+    assert_eq!(
+        h.sockets.load(Ordering::SeqCst),
+        2,
+        "one reconnect after the renewal"
+    );
+}
+
+/// A failed renewal keeps the existing auth-expired state and message, and
+/// nothing reconnects.
+#[test]
+fn failed_renewal_lands_in_auth_expired() {
+    let h = renewal_harness(expired_once_then_renewed, false);
+    let rx = h.engine.receiver();
+    h.engine.activate("reauth");
+    let expired = wait_transition(&rx, |s| s.gateway_label == "auth_expired", 20_000);
+    assert!(
+        expired.error_auth_stale,
+        "the stale-auth flag drives re-auth"
+    );
+    assert_eq!(expired.error, crate::connect::AUTH_STALE_MESSAGE);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(h.renewals.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        h.creds.load(Ordering::SeqCst),
+        2,
+        "no reconnect after a failed renewal"
+    );
+    assert_eq!(h.sockets.load(Ordering::SeqCst), 1);
+}
+
+/// A 401 after the renewal is terminal: no second renewal, no retry loop.
+#[test]
+fn second_401_after_renewal_does_not_retry() {
+    let h = renewal_harness(expired_twice, true);
+    let rx = h.engine.receiver();
+    h.engine.activate("reauth");
+    let expired = wait_transition(&rx, |s| s.gateway_label == "auth_expired", 20_000);
+    assert!(expired.error_auth_stale);
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(
+        h.renewals.load(Ordering::SeqCst),
+        1,
+        "one renewal per episode"
+    );
+    assert_eq!(
+        h.creds.load(Ordering::SeqCst),
+        3,
+        "connect, the 401, the post-renewal 401"
+    );
+    assert_eq!(
+        h.sockets.load(Ordering::SeqCst),
+        1,
+        "no socket after the second 401"
+    );
+    assert_eq!(expired.error, crate::connect::AUTH_STALE_MESSAGE);
 }

@@ -61,9 +61,9 @@ use tokio::sync::broadcast;
 use tokio::sync::mpsc as tio_mpsc;
 
 use crate::chat::{
-    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, SessionEntry,
-    TimedEvent, WriteAction, build_canonical_rows, merge_canonical_rows, new_row_id, now_ms,
-    parse_gateway_event,
+    self as core, ChatOp, ChatSnapshot, EngineConfig, GatewayEvent, ProcessView, Renewer,
+    SessionEntry, TimedEvent, WriteAction, build_canonical_rows, merge_canonical_rows, new_row_id,
+    now_ms, parse_gateway_event,
 };
 use crate::chat_prompts::{
     ClarifyLock, ClarifyPrompt, PendingPrompt, PromptKind, approval_prompt, approval_record,
@@ -487,6 +487,8 @@ fn engine_task(
         fixture_drop: false,
         clarify_inflight: HashSet::new(),
         stream_gate: StreamSegmentGate::default(),
+        renewer: None,
+        reauth: Reauth::default(),
         pending_export: None,
         switch_gen,
         rows_gen: 0,
@@ -569,6 +571,20 @@ struct EngineTask {
     /// Stamped stream dedupe (mobile StreamSegmentGate, #382): drops the
     /// re-sent chunks of a reconnect or replay. Reset on profile wiring.
     stream_gate: StreamSegmentGate,
+    /// Card t_30973a07: the silent-renewal seam of the live connection (None
+    /// for fixtures and seams without one) and its one-renewal bookkeeping.
+    renewer: Option<Renewer>,
+    reauth: Reauth,
+}
+
+/// Card t_30973a07: per-generation renewal bookkeeping. `connected` = the
+/// session has been live in this generation; `spent` = the one renewal is
+/// used up; `inflight` = a renewal (and its reconnect) is running.
+#[derive(Default)]
+pub(super) struct Reauth {
+    connected: bool,
+    spent: bool,
+    inflight: bool,
 }
 
 impl EngineTask {

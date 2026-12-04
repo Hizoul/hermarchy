@@ -113,12 +113,15 @@ pub fn zoom_token(value: i32, percent: i32) -> i32 {
 }
 
 /// Map the chat gateway label (`ConnectionStatus` as text) to the rail's
-/// three visible states. `connecting` shows as reconnecting: both mean the
+/// visible states. `connecting` shows as reconnecting: both mean the
 /// link is being (re)established and the user cannot send yet.
+/// `reauthenticating` (card t_30973a07) is the silent renewal running after a
+/// mid-session auth failure; it has its own word so the user sees why.
 pub fn connection_state(gateway_label: &str) -> &'static str {
     match gateway_label {
         "connected" => "connected",
         "reconnecting" | "connecting" => "reconnecting",
+        "reauthenticating" => "reauthenticating",
         _ => "offline",
     }
 }
@@ -329,6 +332,7 @@ mod tests {
         assert_eq!(connection_state("connecting"), "reconnecting");
         assert_eq!(connection_state("disconnected"), "offline");
         assert_eq!(connection_state("auth_expired"), "offline");
+        assert_eq!(connection_state("reauthenticating"), "reauthenticating");
         assert_eq!(connection_state(""), "offline");
     }
 
