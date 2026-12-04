@@ -122,6 +122,12 @@ WheelHandler {
     }
 
     onWheel: function(event) {
+        // A pure horizontal swipe carries no vertical delta: leave it to the
+        // view's own horizontal handling instead of swallowing it here.
+        if (event.pixelDelta.y === 0 && event.angleDelta.y === 0) {
+            event.accepted = false
+            return
+        }
         const wheelDy = event.pixelDelta.y !== 0 ? -event.pixelDelta.y : -event.angleDelta.y
         const atEnd = (wheelDy > 0 && flickable.contentY >= maxContentY - 0.5)
                    || (wheelDy < 0 && flickable.contentY <= minContentY + 0.5)

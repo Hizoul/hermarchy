@@ -7,7 +7,7 @@
 // shell as command strings. Rows live in ChatRow.qml.
 //
 // The Flickable is NOT drag-scrollable (interactive: false): a mouse drag over
-// text selects it. Scrolling = wheel (KanbanWheelScroll), scrollbar, keys.
+// text selects it. Scrolling = wheel (SmoothWheelHandler), scrollbar, keys.
 import QtQuick
 import QtQuick.Controls
 
@@ -328,7 +328,7 @@ Item {
         onContentHeightChanged: if (root.stick) root.scrollToEnd()
         onHeightChanged: if (root.stick) root.scrollToEnd()
 
-        KanbanWheelScroll { flick: flick }
+        SmoothWheelHandler { flickable: flick }
 
         ScrollBar.vertical: HScrollBar {
             policy: ScrollBar.AlwaysOn
