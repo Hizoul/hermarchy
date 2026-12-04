@@ -165,8 +165,11 @@ impl ProfileSecrets {
 /// Read-only view over the saved profiles (mobile `ServerStoreState` subset).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profiles {
-    /// Currently selected connection profile id, if any.
+    /// Currently selected connection profile id, if any (last connected).
     pub selected_id: Option<String>,
+    /// Default connection id: connected automatically on launch. Separate
+    /// from `selected_id`; set and cleared explicitly by the user.
+    pub default_id: Option<String>,
     /// Saved profiles in insertion order.
     pub profiles: Vec<ConnectionProfile>,
 }
@@ -185,6 +188,11 @@ impl Profiles {
     pub fn selected(&self) -> Option<&ConnectionProfile> {
         self.selected_id.as_deref().and_then(|id| self.by_id(id))
     }
+
+    /// The default connection profile (auto-connected on launch), if set.
+    pub fn default(&self) -> Option<&ConnectionProfile> {
+        self.default_id.as_deref().and_then(|id| self.by_id(id))
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -192,6 +200,9 @@ struct ProfilesDoc {
     version: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_id: Option<String>,
+    /// Default connection (serde-default: files written before it existed load).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    default_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     profiles: Vec<ConnectionProfile>,
 }
@@ -251,6 +262,7 @@ impl ProfileStore {
             ProfilesDoc {
                 version: VERSION,
                 selected_id: None,
+                default_id: None,
                 profiles: Vec::new(),
             }
         };
@@ -319,6 +331,7 @@ impl ProfileStore {
         let files = self.lock_files();
         Profiles {
             selected_id: files.profiles.selected_id.clone(),
+            default_id: files.profiles.default_id.clone(),
             profiles: files.profiles.profiles.clone(),
         }
     }
@@ -382,7 +395,8 @@ impl ProfileStore {
     }
 
     /// Delete a profile and its secrets. Deleting the selected profile
-    /// clears the selection (nothing else is auto-selected).
+    /// clears the selection, and deleting the default clears the default
+    /// (nothing else is auto-selected or auto-promoted).
     pub fn delete(&self, id: &str) -> Result<(), StoreError> {
         let mut files = self.lock_files();
         files.profiles.profiles.retain(|p| p.id != id);
@@ -390,6 +404,24 @@ impl ProfileStore {
         if files.profiles.selected_id.as_deref() == Some(id) {
             files.profiles.selected_id = None;
         }
+        if files.profiles.default_id.as_deref() == Some(id) {
+            files.profiles.default_id = None;
+        }
+        self.persist(&files)
+    }
+
+    /// Change the default connection (auto-connected on launch). `Some(id)`
+    /// must exist; `None` clears it. Does not touch `selected_id`.
+    pub fn set_default(&self, id: Option<&str>) -> Result<(), StoreError> {
+        let mut files = self.lock_files();
+        if let Some(id) = id
+            && !files.profiles.profiles.iter().any(|p| p.id == id)
+        {
+            return Err(StoreError::InvalidProfile(format!(
+                "cannot make unknown profile id {id:?} the default"
+            )));
+        }
+        files.profiles.default_id = id.map(ToOwned::to_owned);
         self.persist(&files)
     }
 

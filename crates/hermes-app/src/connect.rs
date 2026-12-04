@@ -144,6 +144,8 @@ pub struct ProbePayload {
 pub struct ProfilesPayload {
     pub profiles: Vec<ProfileView>,
     pub selected_id: Option<String>,
+    /// Default connection (auto-connected on launch); `None` = no default.
+    pub default_id: Option<String>,
 }
 
 #[derive(Debug)]
@@ -160,6 +162,11 @@ pub enum EventKind {
     Refresh,
     /// Profile removed (id in `removed_id`).
     Removed,
+    /// Default connection set or cleared (`profiles` carries the new list);
+    /// `ok = false` means the change was refused (`error`).
+    Default,
+    /// Launch auto-connect started for the default profile (`target_id`).
+    Launching,
 }
 
 #[derive(Debug)]
@@ -374,6 +381,63 @@ impl ConnectEngine {
         });
     }
 
+    /// Set (`Some`) or clear (`None`) the default connection. The default is
+    /// connected automatically on launch; it is independent of the
+    /// last-used selection.
+    pub fn set_default(&self, id: Option<&str>) {
+        let id = id.map(ToOwned::to_owned);
+        self.spawn(move |state, tx| async move {
+            let result = match ensure_store(&state).await {
+                Ok(store) => store
+                    .set_default(id.as_deref())
+                    .map(|()| store)
+                    .map_err(|e| UiError::plain(e.to_string())),
+                Err(message) => Err(UiError::plain(message)),
+            };
+            match result {
+                Ok(store) => {
+                    let mut event = profiles_event(&store);
+                    event.kind = EventKind::Default;
+                    send(&tx, event);
+                }
+                Err(error) => send(&tx, EngineEvent::fail(EventKind::Default, error)),
+            }
+        });
+    }
+
+    /// Launch auto-connect: when a default profile is set, connect to it once
+    /// through the saved-connection path ("Enter as"). A failed attempt is a
+    /// Connect failure, so the connect screen shows its message; nothing
+    /// retries. Returns whether a launch was started, so the GUI can show the
+    /// busy state at once.
+    pub fn launch_default(&self) -> bool {
+        if self.inert {
+            return false;
+        }
+        let Some(id) = default_id_from_disk(&self.state) else {
+            return false;
+        };
+        self.spawn(move |state, tx| async move {
+            let Ok(store) = ensure_store(&state).await else {
+                return;
+            };
+            // Re-check: the default may have been cleared since the peek.
+            if store.snapshot().default_id.as_deref() != Some(id.as_str()) {
+                return;
+            }
+            let mut launching = EngineEvent::ok(EventKind::Launching);
+            launching.target_id = Some(id.clone());
+            send(&tx, launching);
+            let target = id.clone();
+            let result = connect_saved_flow(&state, id).await;
+            if matches!(&result, Err(error) if error.needs_password) {
+                prepare_password_prompt(&state, &tx, &target).await;
+            }
+            finish_connect(&tx, EventKind::Connect, Some(target), result).await;
+        });
+        true
+    }
+
     /// Delete a profile (and its secrets). Deleting the selected+connected
     /// profile drops the connected state (selection cleared in the store).
     pub fn remove_profile(&self, id: &str) {
@@ -440,6 +504,28 @@ async fn ensure_store(state: &Arc<Mutex<EngineState>>) -> Result<ProfileStore, S
     }
 }
 
+/// Default profile id, read synchronously from the store on the caller's
+/// thread (a small TOML read at startup). `None` when there is no default or
+/// the store cannot be read; that error is reported by the normal reload.
+fn default_id_from_disk(state: &Arc<Mutex<EngineState>>) -> Option<String> {
+    let cached = state.lock().expect("engine state poisoned").store.clone();
+    let store = match cached {
+        Some(store) => store,
+        None => {
+            let dir = state
+                .lock()
+                .expect("engine state poisoned")
+                .profiles_dir
+                .clone();
+            match dir {
+                Some(dir) => ProfileStore::open(&dir).ok()?,
+                None => ProfileStore::open_default().ok()?,
+            }
+        }
+    };
+    store.snapshot().default_id
+}
+
 fn profiles_event(store: &ProfileStore) -> EngineEvent {
     let snap: Profiles = store.snapshot();
     EngineEvent {
@@ -449,6 +535,7 @@ fn profiles_event(store: &ProfileStore) -> EngineEvent {
         profiles: Some(ProfilesPayload {
             profiles: snap.profiles.iter().map(profile_view).collect(),
             selected_id: snap.selected_id.clone(),
+            default_id: snap.default_id.clone(),
         }),
         probe: None,
         profile: None,
@@ -1849,5 +1936,182 @@ mod credential_tests {
                 .await
                 .expect("refresh falls back to the valid stored token");
         });
+    }
+
+    /// Next engine event matching `done` (inclusive), within 10 s.
+    fn events_until(
+        engine: &ConnectEngine,
+        mut done: impl FnMut(&EngineEvent) -> bool,
+    ) -> Vec<EngineEvent> {
+        let rx = engine.receiver();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            let event = rx
+                .lock()
+                .expect("receiver")
+                .recv_timeout(left)
+                .expect("engine event before timeout");
+            let stop = done(&event);
+            seen.push(event);
+            if stop {
+                return seen;
+            }
+        }
+    }
+
+    /// Token-mode profile on `port` with `token`, optionally the default.
+    fn seed_default_token(dir: &std::path::Path, id: &str, port: u16, token: &str, default: bool) {
+        let store = ProfileStore::open(dir).expect("open profiles");
+        store
+            .upsert(
+                ConnectionProfile {
+                    id: id.to_owned(),
+                    name: id.to_owned(),
+                    host: "127.0.0.1".to_owned(),
+                    port,
+                    base_url: format!("http://127.0.0.1:{port}/"),
+                    auth_mode: ProfileAuthMode::Token,
+                    username: None,
+                    reprompt_on_expiry: false,
+                },
+                Some(ProfileSecrets {
+                    token: Some(token.to_owned()),
+                    session_cookie: None,
+                }),
+            )
+            .expect("seed profile");
+        if default {
+            store.set_default(Some(id)).expect("mark default");
+        }
+    }
+
+    #[test]
+    fn launch_connects_to_the_default_profile_not_the_last_used() {
+        // The engine owns a tokio runtime: it must never be created or dropped
+        // inside `block_on`, so only the mock server setup runs on `rt`.
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(mount_bearer(&server, "good-tok"));
+        {
+            let dir = temp_profiles("launch-default");
+            // Last-used (selected) profile points at a dead port; the default
+            // is the live server. Launch must pick the default.
+            seed_default_token(&dir, "p-dead", 1, "dead-tok", false);
+            seed_default_token(&dir, "p-live", server.address().port(), "good-tok", true);
+            ProfileStore::open(&dir)
+                .expect("open")
+                .set_selected(Some("p-dead"))
+                .expect("select");
+
+            let engine = ConnectEngine::with_profiles_dir(dir.clone());
+            assert!(
+                engine.launch_default(),
+                "a default exists, so launch starts"
+            );
+            let seen = events_until(&engine, |e| matches!(e.kind, EventKind::Connect));
+            let launching = seen
+                .iter()
+                .find(|e| matches!(e.kind, EventKind::Launching))
+                .expect("launching event");
+            assert_eq!(launching.target_id.as_deref(), Some("p-live"));
+            let done = seen.last().expect("connect event");
+            assert!(done.ok, "default connects with its stored token");
+            assert_eq!(done.profile.as_ref().expect("profile").id, "p-live");
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn launch_without_default_starts_nothing() {
+        let dir = temp_profiles("launch-none");
+        seed_default_token(&dir, "p-only", 9219, "seed-token", false);
+        let engine = ConnectEngine::with_profiles_dir(dir.clone());
+        assert!(!engine.launch_default());
+        let rx = engine.receiver();
+        // Only the saved-list publish from the engine's own reload arrives.
+        let first = rx
+            .lock()
+            .expect("receiver")
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("profiles event");
+        assert!(matches!(first.kind, EventKind::Profiles));
+        assert!(
+            rx.lock()
+                .expect("receiver")
+                .recv_timeout(std::time::Duration::from_millis(300))
+                .is_err(),
+            "no connect attempt without a default"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn launch_failure_reports_once_and_never_loops() {
+        // Stored token is rejected and there is no SPA token to re-mint: one
+        // attempt, one failure, then the connect screen takes over. The engine
+        // runtime is never created or dropped inside `block_on` (see above).
+        let rt = runtime();
+        let server = rt.block_on(MockServer::start());
+        rt.block_on(mount_bearer(&server, "fresh-only"));
+        {
+            let dir = temp_profiles("launch-fail");
+            seed_default_token(&dir, "p-stale", server.address().port(), "stale-tok", true);
+
+            let engine = ConnectEngine::with_profiles_dir(dir.clone());
+            assert!(engine.launch_default());
+            let seen = events_until(&engine, |e| matches!(e.kind, EventKind::Connect));
+            let failed = seen.last().expect("connect event");
+            assert!(!failed.ok);
+            assert_eq!(failed.target_id.as_deref(), Some("p-stale"));
+            let error = failed.error.as_ref().expect("error");
+            assert!(
+                error.auth_stale,
+                "rejected token surfaces the stale message"
+            );
+            assert_eq!(error.message, AUTH_STALE_MESSAGE);
+
+            // No retry: no second Connect event follows.
+            let rx = engine.receiver();
+            let extra = rx
+                .lock()
+                .expect("receiver")
+                .recv_timeout(std::time::Duration::from_millis(400));
+            assert!(
+                !matches!(&extra, Ok(e) if matches!(e.kind, EventKind::Connect)),
+                "launch must not retry"
+            );
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+
+    #[test]
+    fn set_default_marks_and_clears_and_refuses_unknown_ids() {
+        let dir = temp_profiles("set-default");
+        seed_default_token(&dir, "p-x", 9221, "seed-token", false);
+        let engine = ConnectEngine::with_profiles_dir(dir.clone());
+        let _ = events_until(&engine, |e| matches!(e.kind, EventKind::Profiles));
+
+        engine.set_default(Some("p-x"));
+        let set = events_until(&engine, |e| matches!(e.kind, EventKind::Default));
+        let ok = set.last().expect("default event");
+        assert!(ok.ok);
+        assert_eq!(
+            ok.profiles.as_ref().expect("payload").default_id.as_deref(),
+            Some("p-x")
+        );
+
+        engine.set_default(None);
+        let cleared = events_until(&engine, |e| matches!(e.kind, EventKind::Default));
+        let ok = cleared.last().expect("default event");
+        assert!(ok.ok);
+        assert_eq!(ok.profiles.as_ref().expect("payload").default_id, None);
+
+        engine.set_default(Some("ghost"));
+        let refused = events_until(&engine, |e| matches!(e.kind, EventKind::Default));
+        let fail = refused.last().expect("default event");
+        assert!(!fail.ok, "unknown id is refused");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

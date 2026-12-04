@@ -326,9 +326,104 @@ fn auth_mode_wire_values_match_mobile_wsauthparam() {
 fn profiles_lookup_helpers() {
     let snap = Profiles {
         selected_id: Some("a".into()),
+        default_id: None,
         profiles: vec![profile("a", "A", "http://a:1/", ProfileAuthMode::Token)],
     };
     assert!(snap.selected().is_some());
     assert_eq!(snap.selected().unwrap().id, "a");
     assert!(snap.by_id("b").is_none());
+}
+
+#[test]
+fn default_is_separate_from_selection_and_survives_restart() {
+    let tmp = temp_dir("prof-default");
+    let first = ProfileStore::open(tmp.path()).unwrap();
+    first
+        .upsert(
+            profile("a", "A", "http://a:1/", ProfileAuthMode::Token),
+            None,
+        )
+        .unwrap();
+    first
+        .upsert(
+            profile("b", "B", "http://b:2/", ProfileAuthMode::Token),
+            None,
+        )
+        .unwrap();
+    first.set_default(Some("a")).unwrap();
+    first.set_selected(Some("b")).unwrap();
+    drop(first);
+
+    let second = ProfileStore::open(tmp.path()).unwrap();
+    let snap = second.snapshot();
+    assert_eq!(snap.default_id.as_deref(), Some("a"));
+    assert_eq!(snap.default().unwrap().id, "a");
+    assert_eq!(snap.selected_id.as_deref(), Some("b"));
+
+    // Selecting another profile (last used) never moves the default.
+    second.set_selected(Some("a")).unwrap();
+    assert_eq!(second.snapshot().default_id.as_deref(), Some("a"));
+
+    // Clearing the default leaves the selection alone.
+    second.set_default(None).unwrap();
+    let snap = second.snapshot();
+    assert_eq!(snap.default_id, None);
+    assert_eq!(snap.selected_id.as_deref(), Some("a"));
+}
+
+#[test]
+fn set_default_rejects_unknown_ids() {
+    let tmp = temp_dir("prof-default-unknown");
+    let store = ProfileStore::open(tmp.path()).unwrap();
+    assert!(store.set_default(Some("ghost")).is_err());
+    assert_eq!(store.snapshot().default_id, None);
+}
+
+#[test]
+fn delete_clears_default_but_not_other_profiles() {
+    let tmp = temp_dir("prof-default-delete");
+    let store = ProfileStore::open(tmp.path()).unwrap();
+    store
+        .upsert(
+            profile("a", "A", "http://a:1/", ProfileAuthMode::Token),
+            None,
+        )
+        .unwrap();
+    store
+        .upsert(
+            profile("b", "B", "http://b:2/", ProfileAuthMode::Token),
+            None,
+        )
+        .unwrap();
+    store.set_default(Some("a")).unwrap();
+    store.delete("a").unwrap();
+    let snap = store.snapshot();
+    assert_eq!(snap.default_id, None);
+    assert!(snap.default().is_none());
+
+    // Deleting a non-default keeps the default.
+    store.set_default(Some("b")).unwrap();
+    store
+        .upsert(
+            profile("c", "C", "http://c:3/", ProfileAuthMode::Token),
+            None,
+        )
+        .unwrap();
+    store.delete("c").unwrap();
+    assert_eq!(store.snapshot().default_id.as_deref(), Some("b"));
+}
+
+#[test]
+fn file_without_default_field_loads_with_no_default() {
+    let tmp = temp_dir("prof-default-legacy");
+    std::fs::write(
+        tmp.path().join("profiles.toml"),
+        "version = 1\nselected_id = \"a\"\n\n[[profiles]]\nid = \"a\"\nname = \"A\"\nhost = \"127.0.0.1\"\nport = 9119\nbase_url = \"http://127.0.0.1:9119/\"\nauth_mode = \"token\"\n",
+    )
+    .unwrap();
+    let store = ProfileStore::open(tmp.path()).unwrap();
+    let snap = store.snapshot();
+    assert_eq!(snap.default_id, None);
+    assert_eq!(snap.selected_id.as_deref(), Some("a"));
+    assert_eq!(snap.profiles.len(), 1);
 }
