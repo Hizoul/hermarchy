@@ -1,6 +1,6 @@
 //! App-shell chrome state (card Q7): window geometry, zoom, rail collapse and
 //! the last screen, persisted as `window.json` in the app's config dir
-//! (`$XDG_CONFIG_HOME/rusty-hermes/`, falling back to `~/.config`, the same
+//! (`$XDG_CONFIG_HOME/hermarchy/`, falling back to `~/.config`, the same
 //! directory the drafts file uses). Also the pure helpers the rail reads:
 //! zoom steps, the connection-state mapping and the rail hint/short labels.
 //!
@@ -295,7 +295,7 @@ pub fn default_window_path() -> Option<PathBuf> {
                 .filter(|h| !h.is_empty())
                 .map(|h| PathBuf::from(h).join(".config"))
         })?;
-    Some(base.join("rusty-hermes").join(WINDOW_FILE_NAME))
+    Some(base.join("hermarchy").join(WINDOW_FILE_NAME))
 }
 
 /// Read a saved state. `None` when the file is absent or unreadable.
@@ -453,7 +453,7 @@ mod tests {
     fn save_and_load_roundtrip_in_a_temp_config_dir() {
         let dir = std::env::temp_dir().join(format!("rh-chrome-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let path = dir.join("rusty-hermes").join(WINDOW_FILE_NAME);
+        let path = dir.join("hermarchy").join(WINDOW_FILE_NAME);
         assert_eq!(load_from(&path), None, "absent file reads as None");
         let state = SavedWindow {
             zoom_percent: 150,

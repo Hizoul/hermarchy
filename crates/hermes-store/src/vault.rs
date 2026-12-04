@@ -28,7 +28,7 @@ use std::pin::Pin;
 pub type VaultFuture<T> = Pin<Box<dyn Future<Output = Result<T, VaultError>> + Send + 'static>>;
 
 /// Secret Service `application` attribute value for every item we write.
-pub const KEYRING_APPLICATION: &str = "rusty-hermes";
+pub const KEYRING_APPLICATION: &str = "hermarchy";
 /// Secret Service attribute key holding the profile id.
 pub const KEYRING_PROFILE_ATTR: &str = "profile";
 

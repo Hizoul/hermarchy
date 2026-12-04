@@ -82,7 +82,7 @@ fn persist(path: &Path, drafts: &BTreeMap<String, String>) -> std::io::Result<()
     std::fs::rename(&tmp, path)
 }
 
-/// Default drafts file: the chat store's config dir (`rusty-hermes/`), the
+/// Default drafts file: the chat store's config dir (`hermarchy/`), the
 /// same XDG resolution as `hermes_store::paths` (not re-exported there).
 pub fn default_drafts_path() -> Option<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
@@ -93,7 +93,7 @@ pub fn default_drafts_path() -> Option<PathBuf> {
                 .filter(|h| !h.is_empty())
                 .map(|h| PathBuf::from(h).join(".config"))
         })?;
-    Some(base.join("rusty-hermes").join(DRAFTS_FILE_NAME))
+    Some(base.join("hermarchy").join(DRAFTS_FILE_NAME))
 }
 
 #[cfg(test)]

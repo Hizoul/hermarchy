@@ -60,9 +60,10 @@ the mobile app on purpose. Card ids come from the kanban board and from
 - `d17e32c`: binary `hermarchy`, package `hermarchy-desktop`.
 - `266c7df`: scaffold commit that kept earlier cards' uncommitted kanban and
   shortcut work, made before the rename as AGENTS.md requires.
-- Kept on purpose: the Cargo package name `hermes-app`, and the XDG state
-  directory `rusty-hermes/` (so existing chat history, profiles and window state
-  are not orphaned).
+- Kept on purpose: the Cargo package name `hermes-app`.
+- XDG state directory: was `rusty-hermes/` and was kept to avoid orphaning chat
+  history, profiles and window state. Moved to `hermarchy/` on 2026-12-04 (single
+  user; files copied by hand, keyring items re-keyed to `application=hermarchy`).
 
 ### QoL pass (owner decisions in [QOL-PLAN.md](QOL-PLAN.md))
 

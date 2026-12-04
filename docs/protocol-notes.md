@@ -145,7 +145,7 @@ Traced mobile sources (`../hermes_mobile/`, read-only):
     `synchronous=NORMAL`, `busy_timeout=5000`. The owning connection lives on
     exactly one dedicated thread for the life of the store (PLAN.md process
     rule); callers talk via a cheap-clone handle over a job channel.
-  - Db path: `<config>/rusty-hermes/chat.db` where config = `XDG_CONFIG_HOME`
+  - Db path: `<config>/hermarchy/chat.db` where config = `XDG_CONFIG_HOME`
     or `$HOME/.config` (both unset → error, never guess). Config dir created
     with mode 0700, db (and `-wal`/`-shm` sidecars while present) mode 0600.
     Profiles TOML (card T7) will live as sibling files in that same dir.
@@ -726,7 +726,7 @@ Traced mobile sources (read-only): `data/config/ConnectionProfile.kt`,
 
 ### Secrets section — T7 storage decision (docs/PLAN.md assumption)
 
-- **Placement: a 0600 TOML, not the OS keyring.** `<config>/rusty-hermes/`
+- **Placement: a 0600 TOML, not the OS keyring.** `<config>/hermarchy/`
   holds `profiles.toml` (non-secret connection fields) and `secrets.toml`
   (per-profile secrets, keyed by profile id), both mode 0600 inside the 0700
   config dir (same dir as chat.db per T9's note). Mobile's
@@ -5279,7 +5279,7 @@ or store change. Mobile paths are relative to `../hermes_mobile/app/src/main/jav
 
 ## Q7 app shell: window state, zoom, rail, global shortcuts
 
-- Window state lives in `<XDG_CONFIG_HOME or ~/.config>/rusty-hermes/window.json` (`chrome.rs`): geometry (x/y omitted on Wayland), maximized flag, zoom percent, rail collapse and the last screen. Missing or out-of-range fields fall back to the defaults (1100x750, minimum 640x480). Selftest and unit tests never read the file; `--screenshot ... --zoom N --rail collapsed` seeds the temp config dir only.
+- Window state lives in `<XDG_CONFIG_HOME or ~/.config>/hermarchy/window.json` (`chrome.rs`): geometry (x/y omitted on Wayland), maximized flag, zoom percent, rail collapse and the last screen. Missing or out-of-range fields fall back to the defaults (1100x750, minimum 640x480). Selftest and unit tests never read the file; `--screenshot ... --zoom N --rail collapsed` seeds the temp config dir only.
 - Zoom is a percent (70..200, steps 70/80/90/100/110/125/150/175/200) applied to the font and spacing tokens through `Theme.setZoomPercent`; the tokens are NOTIFY so every binding re-reads. Integer rounding keeps 100% identical to the Q1 scale.
 - Registry rows added (Main scope, so they never fire over the palette): Ctrl+Tab / Ctrl+PgDn next screen, Ctrl+Shift+Tab / Ctrl+PgUp previous (both wrap), Ctrl+= / Ctrl+- / Ctrl+0 zoom, Ctrl+B rail collapse, Ctrl+, settings, F5 / Ctrl+R refresh (`app.refresh`, listed last so kanban F5 keeps its screen-scoped row). The palette alias is `?` and F1.
 - `app.refresh` emits `refreshRequested`; main.qml runs the current screen bridge reload (chat.reloadSessions, sessions/logs/cron/kanban/analytics refresh, the active settings section bridge). Connect has nothing to reload.

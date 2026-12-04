@@ -47,7 +47,7 @@ Workspace: `/home/mmb/container/agent_projects/hermarchy`
 
 Owner: "log in once and almost never again". Decided, not open:
 
-- **Storage.** A gated (ticket-mode) password is saved on a successful sign-in in the desktop Secret Service (`hermes-store/src/vault.rs`, crate `secret-service` 5, pure-Rust crypto, tokio). Items carry `application=rusty-hermes` and `profile=<profile id>`. The keyring file is cleartext on the owner's machine (`Default_keyring.keyring`); accepted risk. Tokens and session cookies stay in `secrets.toml` (0600). The 0600 password file is rejected. The SSH-tunnel "Q2" keyring reference was ported from mobile by mistake and is not a precedent.
+- **Storage.** A gated (ticket-mode) password is saved on a successful sign-in in the desktop Secret Service (`hermes-store/src/vault.rs`, crate `secret-service` 5, pure-Rust crypto, tokio). Items carry `application=hermarchy` and `profile=<profile id>`. The keyring file is cleartext on the owner's machine (`Default_keyring.keyring`); accepted risk. Tokens and session cookies stay in `secrets.toml` (0600). The 0600 password file is rejected. The SSH-tunnel "Q2" keyring reference was ported from mobile by mistake and is not a precedent.
 - **Profile fields.** `profiles.toml` gains `username` (prefills sign-in) and `reprompt_on_expiry`. Neither is a secret.
 - **Newline guard.** `guard_secret` rejects any value with `\n` or `\r`. A rejected password is never stored and any older one is deleted. The profile gets `reprompt_on_expiry` and the connect shows a notice saying why. A token with a line break is never stored either. Escaping is not used, because the gnome-keyring writer/reader bug (gnome-keyring MR !111) corrupts such values.
 - **Silent re-login.** On connect to a saved gated profile: a live cookie is used first. On 401 the engine reads the password from the keyring and calls `auth/password-login`, then re-verifies `api/sessions` and persists the new cookie. The password is used for that call only and is not logged.
@@ -59,7 +59,7 @@ Unit tests (fake vault and wiremock gateway, `connect::credential_tests`): newli
 
 Unverified host checks (run on the Omarchy host, NOT passed in the container):
 
-- [ ] Sign in to a gated dashboard (no checkbox: every successful sign-in saves): the item `application=rusty-hermes, profile=p-…` appears in Seahorse / `secret-tool search application rusty-hermes`.
+- [ ] Sign in to a gated dashboard (no checkbox: every successful sign-in saves): the item `application=hermarchy, profile=p-…` appears in Seahorse / `secret-tool search application rusty-hermes`.
 - [ ] Restart the app with the session cookie removed or expired: the app re-signs in without a prompt when the keyring is unlocked.
 - [ ] Lock the keyring (`gnome-keyring-daemon` lock or log out and in) and reconnect: the app shows the password prompt with the username prefilled; it does not hang.
 - [ ] Change the dashboard password, reconnect: the rejected-password prompt appears.

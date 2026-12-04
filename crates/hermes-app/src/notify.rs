@@ -535,7 +535,7 @@ mod tests {
     fn kanban_blocked_names_the_task() {
         let mut limiter = RateLimiter::default();
         let n = Notice::KanbanBlocked {
-            board: "rusty-hermes".into(),
+            board: "hermarchy".into(),
             title: "Pick a toggle".into(),
             task_id: "t_1".into(),
         };
@@ -695,14 +695,14 @@ mod tests {
             }
         );
         let kanban = Notice::KanbanBlocked {
-            board: "rusty-hermes".into(),
+            board: "hermarchy".into(),
             title: "Pick a toggle".into(),
             task_id: "t_42".into(),
         };
         assert_eq!(
             kanban.target(),
             Target::Kanban {
-                board: "rusty-hermes".into(),
+                board: "hermarchy".into(),
                 task_id: "t_42".into(),
             }
         );
@@ -790,14 +790,14 @@ mod tests {
         let now = 1_000_000;
         let notice = crate::kanban::blocked_notice(
             &blocked_event("needs_input", now - 3),
-            "rusty-hermes",
+            "hermarchy",
             &board_columns(),
             now,
         );
         assert_eq!(
             notice,
             Some(Notice::KanbanBlocked {
-                board: "rusty-hermes".into(),
+                board: "hermarchy".into(),
                 title: "Pick a toggle".into(),
                 task_id: "t_1".into(),
             })

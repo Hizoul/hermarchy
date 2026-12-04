@@ -604,7 +604,7 @@ mod open_default_tests {
         std::fs::create_dir_all(&home).unwrap();
         let store = ProfileStore::open_from_env(Some(OsStr::new("")), Some(home.as_os_str()));
         assert!(store.is_ok(), "open failed: {:?}", store.err());
-        assert!(home.join(".config").join("rusty-hermes").is_dir());
+        assert!(home.join(".config").join("hermarchy").is_dir());
         let _ = std::fs::remove_dir_all(&home);
     }
 

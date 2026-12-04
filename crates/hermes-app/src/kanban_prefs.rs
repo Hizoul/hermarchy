@@ -82,7 +82,7 @@ pub fn save(path: &Path, prefs: &KanbanPrefs) -> io::Result<()> {
 /// is never touched by the smoke.
 pub fn default_path(smoke: bool) -> Option<PathBuf> {
     if smoke {
-        let dir = std::env::temp_dir().join("rusty-hermes-kanbansmoke");
+        let dir = std::env::temp_dir().join("hermarchy-kanbansmoke");
         let path = dir.join(chrome::WINDOW_FILE_NAME);
         let _ = fs::remove_file(&path);
         return Some(path);
@@ -136,11 +136,11 @@ mod tests {
     fn last_board_round_trips_through_the_store() {
         let path = temp_file("last-board");
         let prefs = KanbanPrefs {
-            last_board: Some("rusty-hermes".into()),
+            last_board: Some("hermarchy".into()),
             ..KanbanPrefs::default()
         };
         save(&path, &prefs).expect("save");
-        assert_eq!(load(&path).last_board.as_deref(), Some("rusty-hermes"));
+        assert_eq!(load(&path).last_board.as_deref(), Some("hermarchy"));
         assert!(!load(&path).open_inbox_on_launch, "the switch stays off");
     }
 

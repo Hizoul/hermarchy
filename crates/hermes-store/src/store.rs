@@ -83,7 +83,7 @@ impl Store {
     }
 
     /// Open the chat store at
-    /// `<XDG_CONFIG_HOME|$HOME/.config>/rusty-hermes/chat.db`, creating the
+    /// `<XDG_CONFIG_HOME|$HOME/.config>/hermarchy/chat.db`, creating the
     /// config dir (0700) when missing and hardening the db file to 0600.
     pub fn open_default() -> Result<Store, StoreError> {
         let db_path = paths::default_db_path()?;

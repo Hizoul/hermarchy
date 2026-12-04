@@ -102,7 +102,7 @@ Type a deterministic prompt — e.g. `Reply with exactly: ok` — and press
 
 Pass: a user row appears immediately; an agent row opens and **grows live**
 during the stream; the turn finalizes; rows persist to the local store
-(`~/.config/rusty-hermes/chat.db`).
+(`~/.config/hermarchy/chat.db`).
 
 Headless full-pipeline proxy (drive the engine straight through a real
 dashboard, assert stream + steer + interrupt + persistence):
@@ -323,6 +323,6 @@ checks were not run on screen. Their logic is covered by the headless and unit
 tests listed above. They are recorded as caveats here, not as passes.
 
 Cleanup: the leftover `127.0.0.1:9220` connection profile was removed from the
-app profile store (`~/.config/rusty-hermes/profiles.toml`, and its token entry in
+app profile store (`~/.config/hermarchy/profiles.toml`, and its token entry in
 `secrets.toml`, both mode 0600). The selection was cleared, which matches
 `ProfileStore::delete`. The `127.0.0.1:9219` profile was left in place.

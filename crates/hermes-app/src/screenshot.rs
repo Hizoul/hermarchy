@@ -215,7 +215,7 @@ pub fn prepare(request: &ShotRequest) -> std::io::Result<()> {
     }
     prepare_state(request.theme)?;
     if let Some(seed) = std::env::var_os("T03_SEED_PROFILES") {
-        let dir = temp_root().join("config").join("rusty-hermes");
+        let dir = temp_root().join("config").join("hermarchy");
         std::fs::create_dir_all(&dir)?;
         std::fs::copy(seed, dir.join("profiles.toml"))?;
     }
@@ -224,7 +224,7 @@ pub fn prepare(request: &ShotRequest) -> std::io::Result<()> {
     if let Some(window) = &request.window {
         let path = temp_root()
             .join("config")
-            .join("rusty-hermes")
+            .join("hermarchy")
             .join(crate::chrome::WINDOW_FILE_NAME);
         crate::chrome::save_to(&path, window)?;
     }

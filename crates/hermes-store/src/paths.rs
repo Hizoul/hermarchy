@@ -1,4 +1,4 @@
-//! Default store location: `<XDG_CONFIG_HOME|$HOME/.config>/rusty-hermes/`
+//! Default store location: `<XDG_CONFIG_HOME|$HOME/.config>/hermarchy/`
 //! with POSIX-perm hardening (dir 0700, db file and sqlite sidecars 0600).
 //! Decisions in docs/protocol-notes.md § Store.
 
@@ -8,7 +8,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 /// Application subdirectory under the XDG config root.
-pub const APP_SUBDIR: &str = "rusty-hermes";
+pub const APP_SUBDIR: &str = "hermarchy";
 /// Chat-history database file inside [`APP_SUBDIR`]. Profiles (card T7) are
 /// TOML siblings in the same directory — they never share this file.
 pub const DB_FILE_NAME: &str = "chat.db";
