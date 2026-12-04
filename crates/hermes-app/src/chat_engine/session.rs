@@ -51,7 +51,8 @@ impl EngineTask {
             }
             let credential = self.cfg.credential.take().expect("seam checked");
             let ws_config = self.cfg.ws_config.take().expect("seam checked");
-            self.wire_profile(credential, ws_config, profile_id);
+            let renewer = self.cfg.renewer.take();
+            self.wire_profile(credential, ws_config, profile_id, renewer);
             return;
         }
         if let Some(error) = self.open_stores() {
@@ -86,15 +87,19 @@ impl EngineTask {
             .as_ref()
             .expect("profiles opened")
             .secrets_for(&profile.id);
-        let auth = WireAuth::from_profile(&profile, &secrets);
+        let auth = WireAuth::from_profile(&profile, &secrets).with_renewal(
+            self.profiles.as_ref().expect("profiles opened").clone(),
+            profile.clone(),
+        );
         self.media_auth = Some(auth.media());
         let ws_config = WsConfig::new(auth.endpoint.to_string());
+        let renewer = Some(auth.renewer());
         let credential: Box<dyn CredentialSource> =
             Box::new(CallbackSource::new(move |_generation| {
                 let auth = auth.clone();
                 Box::pin(async move { auth.acquire().await })
             }));
-        self.wire_profile(credential, ws_config, profile.id.clone());
+        self.wire_profile(credential, ws_config, profile.id.clone(), renewer);
     }
 
     /// Spawn the ws client + its inbox forwarders (status + events), record
@@ -104,11 +109,15 @@ impl EngineTask {
         credential: Box<dyn CredentialSource>,
         ws_config: WsConfig,
         profile_id: String,
+        renewer: Option<Renewer>,
     ) {
         let generation = self.generation + 1;
         self.generation = generation;
         // Scope change: the dedupe history belongs to the previous profile.
         self.stream_gate.reset();
+        // Card t_30973a07: a new generation gets a fresh renewal budget.
+        self.renewer = renewer;
+        self.reauth = Reauth::default();
         let ws = WsClient::spawn_boxed(ws_config, credential);
         // First connect of the fresh generation: spawn_boxed starts
         // DISCONNECTED on purpose (mobile parity — the explicit connect() is

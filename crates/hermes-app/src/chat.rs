@@ -1050,10 +1050,21 @@ impl EngineState {
     }
 }
 
+/// One silent renewal of the session credential after a mid-session auth
+/// failure (card t_30973a07). Token mode re-mints the SPA token; gated mode
+/// signs in again with the keyring password. `Err` carries a fixed,
+/// secret-free reason. The engine calls it at most once per connected episode.
+pub type Renewer = std::sync::Arc<
+    dyn Fn() -> futures_util::future::BoxFuture<'static, Result<(), String>> + Send + Sync,
+>;
+
 /// Test seams for the engine: fixture mode, an explicit WS config / credential
 /// source override, temp store dirs.
 #[derive(Default)]
 pub struct EngineConfig {
+    /// Renewal seam (see [`Renewer`]). `None` = a mid-session 401 goes straight
+    /// to the auth-expired state.
+    pub renewer: Option<Renewer>,
     pub fixture: bool,
     pub ws_config: Option<WsConfig>,
     pub credential: Option<Box<dyn CredentialSource>>,

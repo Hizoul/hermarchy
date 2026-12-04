@@ -66,6 +66,9 @@ impl EngineTask {
                         self.schedule_resync("chat event stream overflowed");
                     }
                 }
+                Inbox::Renewed { generation, result } => {
+                    self.handle_renewed(generation, result).await;
+                }
                 Inbox::Fixture(event) => {
                     // Canned events belong to fixture mode only (the
                     // fixture_event seed seam must never reach a live

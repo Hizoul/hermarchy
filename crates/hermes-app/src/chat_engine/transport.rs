@@ -19,10 +19,32 @@ pub(super) enum Inbox {
     Lagged {
         generation: u64,
     },
+    /// Card t_30973a07: the silent renewal settled (`Err` = fixed reason).
+    Renewed {
+        generation: u64,
+        result: Result<(), String>,
+    },
     /// --chatsmoke canned fixture events (generation-free; the forwarder
     /// feeds THEM through the same inbox so the reducer stays serial).
     Fixture(GatewayEvent),
 }
+
+/// Where a silent renewal persists the fresh secrets (card t_30973a07): the
+/// profile store, the profile it belongs to, and the keyring the gated
+/// password lives in.
+#[derive(Clone)]
+pub(super) struct RenewCtx {
+    store: ProfileStore,
+    profile: ConnectionProfile,
+    vault: Arc<dyn hermes_store::PasswordVault>,
+}
+
+/// Fixed, secret-free renewal failure reasons (never a token, cookie or
+/// password, and never the server's body).
+const RENEW_UNAVAILABLE: &str = "no saved sign-in to renew";
+const RENEW_NEEDS_PROMPT: &str = "the saved password is not available";
+const RENEW_REJECTED: &str = "the saved sign-in was rejected";
+const RENEW_FAILED: &str = "could not renew the sign-in";
 
 /// Per-generation WS credential acquisition — the engine's seam into
 /// hermes-proto's `CallbackSource`. Token mode re-mints the SPA token per
@@ -34,8 +56,11 @@ pub(super) enum Inbox {
 pub(super) struct WireAuth {
     pub(super) endpoint: ServerEndpoint,
     pub(super) ticket: bool,
-    pub(super) token: Option<String>,
-    pub(super) cookie: Option<String>,
+    /// The live token / session cookie. A renewal swaps them in place, so the
+    /// next acquire (the reconnect after a renewal) uses the fresh values.
+    secrets: Arc<Mutex<ProfileSecrets>>,
+    /// Renewal persistence; `None` = renewal unavailable (test seams).
+    renew: Option<RenewCtx>,
 }
 
 impl WireAuth {
@@ -48,9 +73,23 @@ impl WireAuth {
         WireAuth {
             endpoint,
             ticket: profile.auth_mode == ProfileAuthMode::Ticket,
-            token: secrets.token.clone(),
-            cookie: secrets.session_cookie.clone(),
+            secrets: Arc::new(Mutex::new(secrets.clone())),
+            renew: None,
         }
+    }
+
+    /// Enable the silent renewal for the saved profile (production wiring).
+    pub fn with_renewal(mut self, store: ProfileStore, profile: ConnectionProfile) -> WireAuth {
+        self.renew = Some(RenewCtx {
+            store,
+            profile,
+            vault: Arc::new(hermes_store::SecretServiceVault),
+        });
+        self
+    }
+
+    fn secrets(&self) -> std::sync::MutexGuard<'_, ProfileSecrets> {
+        self.secrets.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Gateway file-URL context: the dashboard token in token mode only (a
@@ -61,14 +100,103 @@ impl WireAuth {
             token: if self.ticket {
                 None
             } else {
-                self.token.clone()
+                self.secrets().token.clone()
             },
         }
     }
 
+    /// The renewal seam the engine calls after a mid-session auth failure.
+    pub fn renewer(&self) -> Renewer {
+        let auth = self.clone();
+        Arc::new(
+            move || -> futures_util::future::BoxFuture<'static, Result<(), String>> {
+                let auth = auth.clone();
+                Box::pin(async move { auth.renew().await })
+            },
+        )
+    }
+
+    /// One silent renewal (card t_30973a07). Token mode: SPA re-mint. Gated
+    /// mode: sign in again with the keyring password, no prompt. The fresh
+    /// secrets are persisted and swapped in for the next acquire.
+    pub async fn renew(&self) -> Result<(), String> {
+        let Some(ctx) = self.renew.clone() else {
+            return Err(RENEW_UNAVAILABLE.into());
+        };
+        if self.ticket {
+            self.renew_gated(&ctx).await
+        } else {
+            self.renew_token(&ctx).await
+        }
+    }
+
+    async fn renew_token(&self, ctx: &RenewCtx) -> Result<(), String> {
+        let mint = RestClient::builder(self.endpoint.clone())
+            .build()
+            .map_err(|_| RENEW_FAILED.to_owned())?;
+        let token = mint
+            .refresh_spa_token()
+            .await
+            .map_err(|_| RENEW_FAILED.to_owned())?;
+        if token.trim().is_empty() {
+            return Err(RENEW_FAILED.into());
+        }
+        self.store_renewed(
+            ctx,
+            ProfileSecrets::from_auth(ProfileAuthMode::Token, Some(token), None),
+        )
+    }
+
+    async fn renew_gated(&self, ctx: &RenewCtx) -> Result<(), String> {
+        let profile = &ctx.profile;
+        if profile.reprompt_on_expiry {
+            return Err(RENEW_NEEDS_PROMPT.into());
+        }
+        let username = profile
+            .username
+            .clone()
+            .filter(|u| !u.trim().is_empty())
+            .ok_or_else(|| RENEW_NEEDS_PROMPT.to_owned())?;
+        let password = match ctx.vault.load(profile.id.clone()).await {
+            Ok(Some(password)) if !password.is_empty() => password,
+            _ => return Err(RENEW_NEEDS_PROMPT.into()),
+        };
+        let client = RestClient::builder(self.endpoint.clone())
+            .auth_mode(AuthMode::Basic {
+                username: username.clone(),
+                password: password.clone(),
+            })
+            .build()
+            .map_err(|_| RENEW_FAILED.to_owned())?;
+        let login = client.login_basic(&username, &password, None).await;
+        drop(password);
+        login.map_err(|_| RENEW_REJECTED.to_owned())?;
+        let cookie = client
+            .session_cookie()
+            .filter(|c| !c.trim().is_empty())
+            .ok_or_else(|| RENEW_FAILED.to_owned())?;
+        self.store_renewed(
+            ctx,
+            ProfileSecrets::from_auth(ProfileAuthMode::Ticket, None, Some(cookie)),
+        )
+    }
+
+    /// Persist the renewed secrets, then swap them in for the next acquire.
+    fn store_renewed(&self, ctx: &RenewCtx, secrets: ProfileSecrets) -> Result<(), String> {
+        ctx.store
+            .upsert(ctx.profile.clone(), Some(secrets.clone()))
+            .map_err(|_| RENEW_FAILED.to_owned())?;
+        *self.secrets() = secrets;
+        Ok(())
+    }
+
     pub async fn acquire(&self) -> Result<Credential, CredentialError> {
         if self.ticket {
-            let cookie = self.cookie.clone().filter(|c| !c.trim().is_empty());
+            let cookie = self
+                .secrets()
+                .session_cookie
+                .clone()
+                .filter(|c| !c.trim().is_empty());
             let Some(cookie) = cookie else {
                 return Err(CredentialError::AuthExpired(
                     "gated profile has no session cookie — sign in again".into(),
@@ -109,7 +237,7 @@ impl WireAuth {
                 value: token,
             }),
             Err(_) => {
-                let stored = self.token.clone().unwrap_or_default();
+                let stored = self.secrets().token.clone().unwrap_or_default();
                 if stored.trim().is_empty() {
                     return Err(CredentialError::AuthExpired(
                         "no session token available — connect again".into(),

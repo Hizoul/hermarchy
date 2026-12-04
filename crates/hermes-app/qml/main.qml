@@ -382,9 +382,11 @@ ApplicationWindow {
                 elide: Text.ElideRight
                 text: chat.gatewayLabel === "auth_expired"
                     ? qsTr("Sign-in expired. Re-authenticate from Connect.")
-                    : (chat.gatewayLabel === "reconnecting"
-                        ? qsTr("Reconnecting to the gateway…")
-                        : qsTr("Connection lost. The gateway is unreachable."))
+                    : (chat.gatewayLabel === "reauthenticating"
+                        ? qsTr("Re-authenticating…")
+                        : (chat.gatewayLabel === "reconnecting"
+                            ? qsTr("Reconnecting to the gateway…")
+                            : qsTr("Connection lost. The gateway is unreachable.")))
                 color: Theme.colorOnWarning
                 font.family: Theme.fontFamily
                 font.pixelSize: Theme.fontSmall

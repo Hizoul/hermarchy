@@ -20,7 +20,7 @@ Item {
     property var screenShortLabels: []
     property string currentScreen: ""
     property bool collapsed: false
-    // "connected" | "reconnecting" | "offline" (Rust maps the gateway label).
+    // "connected" | "reconnecting" | "reauthenticating" | "offline" (Rust maps the gateway label).
     property string connectionState: "offline"
     property string profileName: ""
 
@@ -182,11 +182,14 @@ Item {
         readonly property color dotColor: rail.connectionState === "connected"
                                           ? Theme.colorSuccess
                                           : (rail.connectionState === "reconnecting"
+                                             || rail.connectionState === "reauthenticating"
                                              ? Theme.colorWarning : Theme.colorTextDim)
         readonly property string stateWord: rail.connectionState === "connected"
                                             ? qsTr("connected")
                                             : (rail.connectionState === "reconnecting"
-                                               ? qsTr("reconnecting") : qsTr("offline"))
+                                               ? qsTr("reconnecting")
+                                               : (rail.connectionState === "reauthenticating"
+                                                  ? qsTr("re-authenticating") : qsTr("offline")))
         readonly property string profileWord: rail.profileName !== ""
                                               ? rail.profileName : qsTr("no profile")
 
