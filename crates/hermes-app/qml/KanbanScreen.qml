@@ -37,6 +37,18 @@ Item {
         }
     }
 
+    // t_dbe4f8c9: the launch view. The bridge sets startupInbox on the first
+    // load when the Inbox opens at launch; the page shows it once, then acks.
+    Connections {
+        target: kanban
+        function onStartupInboxChanged() {
+            if (kanban.startupInbox) {
+                root.showInbox()
+                kanban.ackStartupInbox()
+            }
+        }
+    }
+
     // ── the E2.5 drill-in: a StackView INSIDE the kanban surface (NOT a
     // SCREENS-table entry — the table stays at 6; no shortcuts/shell
     // placement). Cards push the detail page; Esc / the Back affordance

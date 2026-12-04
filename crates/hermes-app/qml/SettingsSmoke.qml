@@ -136,8 +136,9 @@ ApplicationWindow {
                    && settings.sectionIds.indexOf("mcp") > settings.sectionIds.indexOf("plugins")
                    && settings.sectionIds.indexOf("providers") > settings.sectionIds.indexOf("mcp")
                    && settings.sectionIds.indexOf("keys") > settings.sectionIds.indexOf("providers")
-                   && settings.sectionIds[settings.sectionIds.length - 1] === "desktop",
-                  "section registry: config first, skills between toolsets and providers, keys before the Q8 desktop row (last)",
+                   && settings.sectionIds[settings.sectionIds.length - 2] === "desktop"
+                   && settings.sectionIds[settings.sectionIds.length - 1] === "kanban",
+                  "section registry: config first, skills between toolsets and providers, keys before the Q8 desktop row, kanban last (t_dbe4f8c9)",
                   settings.sectionIds.join(","))
             check(settings.activeSection === "config",
                   "config is the default landing section", settings.activeSection)

@@ -190,6 +190,27 @@ Kanbansmoke writes to a scratch file in the temp dir, never the owner's file.
 Smoke steps 75-85 cover hide/show, Alt+1, fallback, both settings across a
 simulated restart (`reloadKanbanPrefs`), and the empty Inbox pick.
 
+### Kanban launch view (t_dbe4f8c9)
+
+Stored in `window.json` next to the Kanban settings of t_beb2a1fe (`kanban_prefs`):
+
+- `kanbanLastBoard`: the board the owner last switched to. Written when the owner
+  selects a board (tab, Alt+1..4, the jump filter). Startup selection and the
+  fallback after a vanished board are not switches and do not write it.
+- `kanbanOpenInboxOnLaunch`: the Settings > Kanban switch "Open Inbox instead of
+  the last board". Off by default.
+
+Launch rule (pure, `kanban_prefs::launch_view`): switch ON → Inbox. Switch OFF →
+the remembered board, when it is still listed and not hidden. Otherwise (none
+remembered, archived, removed, hidden) → Inbox. The alphabetical first board is
+never used. The first load that lists boards decides, once per app run
+(`KanbanRust::apply_launch`). The Inbox is shown by the page on the one-shot
+`startupInbox` flag (`ackStartupInbox`). Kanbansmoke skips the rule.
+
+Both fields are serde-default in `window.json` (`chrome::parse`), so older files load
+unchanged. The shell's `carry_over` keeps them on its own saves.
+Screenshot: `--screenshot settings <out.png> --settings-section kanban`.
+
 ## Clarify prompt drops: trace (card t_2abad333, 2026-11-17)
 
 Status: code trace only. Not reproduced live. The sandbox has no live gateway, and the offscreen `--chatsmoke` fixtures (`fx-clarify-1`, `fixture_event`) bypass the websocket path, so reconnect and multi-session flows cannot be exercised there. No code changed.

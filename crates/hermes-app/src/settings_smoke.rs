@@ -105,10 +105,10 @@ mod tests {
         use crate::settings_sections;
         assert_eq!(settings_sections::default_section_id(), "config");
         assert!(settings_sections::section_by_id("providers").is_some());
-        // keys lands before the Q8 desktop row, which is the registry's last row.
+        // keys lands before the Q8 desktop row; the t_dbe4f8c9 kanban row is last.
         assert_eq!(
             settings_sections::sections().last().map(|s| s.id),
-            Some("desktop")
+            Some("kanban")
         );
         assert_eq!(
             settings_sections::sections()
@@ -116,7 +116,7 @@ mod tests {
                 .rev()
                 .nth(1)
                 .map(|s| s.id),
-            Some("keys")
+            Some("desktop")
         );
     }
 }

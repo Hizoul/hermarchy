@@ -106,6 +106,7 @@ fn main() {
                 "qml/settings/keys.qml",
                 // Card Q8 desktop notifications (app-local switch, last row):
                 "qml/settings/desktop.qml",
+                "qml/settings/kanban.qml",
                 "qml/SettingsSmoke.qml",
                 "qml/Screenshot.qml",
             ]),

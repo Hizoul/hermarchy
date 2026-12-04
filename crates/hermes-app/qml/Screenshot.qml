@@ -181,6 +181,10 @@ Window {
     // card's detail (the row click's seam) before the capture.
     readonly property bool openInboxWanted: Qt.application.arguments.indexOf("--open-inbox") >= 0
     property bool openInboxStaged: false
+    // t_dbe4f8c9: `--settings-section <id>` (settings only) selects that
+    // section before the capture (the Kanban switch's screenshot).
+    readonly property string settingsSectionWanted: argAfter("--settings-section", 1)
+    property bool settingsSectionStaged: false
     // Card Q10: `--prompts approval|clarify` (chat only, see pumpPrompts).
     readonly property string promptsWanted: argAfter("--prompts", 1)
     // `--thinking` (chat only): capture the live turn indicator mid-turn,
@@ -650,6 +654,13 @@ Window {
                     root.taskOpened = true
                     pageLoader.item.openTaskDetail(root.openTask)
                 }
+                root.readySince = -1
+                return
+            }
+            if (root.targetScreen === "settings" && root.settingsSectionWanted.length > 0
+                    && !root.settingsSectionStaged && pageLoader.item !== null) {
+                root.settingsSectionStaged = true
+                settings.setActiveSection(root.settingsSectionWanted)
                 root.readySince = -1
                 return
             }
