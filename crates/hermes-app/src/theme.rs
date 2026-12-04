@@ -6,7 +6,7 @@
 //! docs/protocol-notes.md (omarchy-theme section):
 //!
 //! - The DEFAULT preset is the neutral, modern Linux-first palette ported
-//!   1:1 from mobile's Slate (`../mobile/.../theme/presets/DefaultScheme.kt`)
+//!   1:1 from mobile's Slate (`../hermes_mobile/.../theme/presets/DefaultScheme.kt`)
 //!   with its semantic `HermesStatusColors` (success/warning/error/info are
 //!   ALWAYS semantic tokens — never derived from any scheme, not even under
 //!   the Omarchy adapter).

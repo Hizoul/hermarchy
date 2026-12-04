@@ -7,7 +7,7 @@ repository (`git show <hash>`) unless marked as a mobile commit.
 ## Origin
 
 - **Upstream:** [Hermes Mobile](https://github.com/Hy4ri/hermes-mobile), an
-  Android app in Jetpack Compose. A read-only checkout lives at `../mobile/`.
+  Android app in Jetpack Compose. A read-only checkout lives at `../hermes_mobile/`.
 - **Start point:** the desktop repo was planned on 2026-10-13 (`d1af10d`,
   "add plan, worker contract and readme") against the mobile `dev` branch at
   `accc0a80` (2026-10-13, "add Ko-fi support prompts and post-update what's
@@ -44,7 +44,7 @@ mobile layout; it reuses the same wire protocol and the same behavior rules.
 | Analytics (tokens per model, tools, skills) | usage analytics | `48cc727`, `4caabb3`, `5d02b78`, `e89c233` |
 
 The mobile commits that define these features are on the mobile `dev` branch
-and are not repeated here. Trace them in `../mobile` when a desktop behavior is
+and are not repeated here. Trace them in `../hermes_mobile` when a desktop behavior is
 in doubt.
 
 ## Manual changes made to the desktop app

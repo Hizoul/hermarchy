@@ -75,7 +75,7 @@ source paths noted.
 
 ## Store (card T9 — chat history store, rusqlite)
 
-Traced mobile sources (`../mobile/`, read-only):
+Traced mobile sources (`../hermes_mobile/`, read-only):
 
 - `app/src/main/java/com/m57/hermescontrol/data/local/ChatMessageEntity.kt` —
   column set, PK, index `(session_id, sort_group, sort_order, id)`,
@@ -2750,7 +2750,7 @@ resolved here where the card ports them.
 
 ## Kanban task detail + unblock (E2.5 — decisions before code, 2026-10-14)
 
-Traced mobile sources (`../mobile/…`, read-only): `ui/kanban/KanbanViewModel.kt`
+Traced mobile sources (`../hermes_mobile/…`, read-only): `ui/kanban/KanbanViewModel.kt`
 (action enum + gate table + `moveTask`), `ui/kanban/KanbanTaskScreen.kt`
 (detail tabs, composer, event timeline), `ui/kanban/KanbanEventFormatter.kt`,
 `data/model/KanbanTaskModels.kt`, plus the SERVER truth for the block fields:
@@ -3730,7 +3730,7 @@ One bullet per fact.
 
 ## E3.4 settings shell + config section
 
-Mobile sources traced (read-only `../mobile/`):
+Mobile sources traced (read-only `../hermes_mobile/`):
 `app/src/main/java/com/m57/hermescontrol/ui/config/ConfigScreen.kt`,
 `ConfigViewModel.kt`, `ConfigFormData.kt`. REST surface: E3.1's
 `crates/hermes-proto/src/rest/config.rs` (`get_config`/`update_config`/
@@ -3848,11 +3848,11 @@ Mobile sources traced (read-only `../mobile/`):
 
 ## Skills section (E3.9 — decisions + traced facts before code, 2026-10-15)
 
-Traced sources (READ-ONLY, `../mobile/app/src/main/java/com/m57/hermescontrol/ui/skills/`):
+Traced sources (READ-ONLY, `../hermes_mobile/app/src/main/java/com/m57/hermescontrol/ui/skills/`):
 `SkillsViewModel.kt` (608 lines), `SkillsScreen.kt`, `SkillListFilter.kt`,
 `SkillScanPresentation.kt`, `components/{InstalledSkillsView,HubBrowseView,
 HubSkillCard,SkillCard,SkillEditorDialog,SkillPreviewDialog,SkillScanViews,
-SourceChip,SourceBadge}.kt`; strings in `../mobile/app/src/main/res/values/strings.xml`
+SourceChip,SourceBadge}.kt`; strings in `../hermes_mobile/app/src/main/res/values/strings.xml`
 (`skills_*`, `detail_dialog_*`). REST tables are the E3.3 proto surface
 (`crates/hermes-proto/src/rest/skills.rs`, §"Skills + plugins typed surface"):
 
@@ -4175,7 +4175,7 @@ SharedComponents.kt:295-310` (StatusFilter). One bullet per fact.
 
 ## Plugins section (E3.10 — traced mobile facts before code, 2026-10-15)
 
-Traced (read-only) from `../mobile/app/src/main/java/com/m57/hermescontrol/`:
+Traced (read-only) from `../hermes_mobile/app/src/main/java/com/m57/hermescontrol/`:
 `ui/plugins/PluginsViewModel.kt` (the whole VM), `ui/plugins/PluginsScreen.kt`,
 `ui/plugins/components/{CatalogPluginsView,PluginDetailDialog}.kt`,
 `data/ws/{PluginManageRepository,PluginRemovalRepository,PluginManageModels}.kt`,
@@ -4339,7 +4339,7 @@ the bullets below record only what the E3.10 engine/UI consume.
 
 ## E3.6 settings model section (2026-10-15)
 
-Mobile sources traced (read-only `../mobile/`): `app/src/main/java/com/m57/hermescontrol/ui/model/ModelScreen.kt`,
+Mobile sources traced (read-only `../hermes_mobile/`): `app/src/main/java/com/m57/hermescontrol/ui/model/ModelScreen.kt`,
 `ui/model/ModelViewModel.kt`, and the three dialogs/cards the card named, which live under
 `ui/model/components/` (card paths `ModelPickerDialog.kt`/`MoaConfigDialog.kt`/`ModelCapabilitySummary.kt`
 are correct by filename only; the directory is `components/`). Engine wire shapes are E3.2's
@@ -4434,7 +4434,7 @@ are correct by filename only; the directory is `components/`). Engine wire shape
 
 ## Keys section (E3.5 — decisions + traced facts before code, 2026-10-15)
 
-Traced mobile sources (READ-ONLY, `../mobile/app/src/main/java/com/m57/hermescontrol/`):
+Traced mobile sources (READ-ONLY, `../hermes_mobile/app/src/main/java/com/m57/hermescontrol/`):
 `ui/keys/KeysViewModel.kt` (whole file), `ui/keys/KeysScreen.kt` (whole file),
 `data/model/EnvVarConfig.kt` (EnvVarConfig / EnvVarRevealRequest /
 EnvVarRevealResponse / EnvVarUpdate / EnvVarDeleteRequest), `res/values/strings.xml`
@@ -4554,7 +4554,7 @@ EnvVarRevealResponse / EnvVarUpdate / EnvVarDeleteRequest), `res/values/strings.
 
 ## Providers + credentials section (E3.8 — decisions before code, 2026-10-15)
 
-Mobile sources traced (read-only `../mobile/app/src/main/java/com/m57/hermescontrol/`):
+Mobile sources traced (read-only `../hermes_mobile/app/src/main/java/com/m57/hermescontrol/`):
 `ui/providers/ProvidersViewModel.kt` (394 lines), `ui/providers/ProvidersScreen.kt`
 (523), `ui/system/SystemViewModel.kt` (credential-pool slice only: `:80-82`
 form defaults, `:255-262` loadCredentials, `:520-582` update/add/remove),
@@ -4955,7 +4955,7 @@ settings REST surface. Desktop clients cited as `crates/hermes-proto/src/rest/*`
 ## Analytics typed surface (E4.1 — traced facts + as-built, 2026-10-15)
 
 Scope: `crates/hermes-proto` typed values + drift tests only. No UI, engine,
-or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m57/hermescontrol/`.
+or store change. Mobile paths are relative to `../hermes_mobile/app/src/main/java/com/m57/hermescontrol/`.
 
 ### REST `api/analytics/*`
 
@@ -5290,7 +5290,7 @@ or store change. Mobile paths are relative to `../mobile/app/src/main/java/com/m
 
 ## Approvals + clarify (card Q9 — trace + engine, 2026-10-21)
 
-Traced mobile sources (`../mobile/`, read-only); contract = `crates/hermes-proto/tests/fixtures/openrpc.json`.
+Traced mobile sources (`../hermes_mobile/`, read-only); contract = `crates/hermes-proto/tests/fixtures/openrpc.json`.
 
 ### Wire methods (RPC)
 
@@ -5375,7 +5375,7 @@ Traced mobile sources (`../mobile/`, read-only); contract = `crates/hermes-proto
 
 ## Slash commands (QoL Q11 — trace + as-built, 2026-10-21)
 
-Trace source: `../mobile` (read-only). Paths are relative to
+Trace source: `../hermes_mobile` (read-only). Paths are relative to
 `app/src/main/java/com/m57/hermescontrol/` unless noted.
 
 ### Mobile trace
@@ -5459,7 +5459,7 @@ Trace source: `../mobile` (read-only). Paths are relative to
 
 ## Connection and login hardening (mobile v3.0.1 security + auth — card t_df662fca, 2026-11-07)
 
-Each mobile commit checked against `../mobile` (origin/main) and the desktop code.
+Each mobile commit checked against `../hermes_mobile` (origin/main) and the desktop code.
 Status: **ported**, **covered** (desktop already behaves as mobile after the fix),
 or **N/A** (the surface does not exist on desktop; reason given).
 
@@ -5526,7 +5526,7 @@ or **N/A** (the surface does not exist on desktop; reason given).
 
 ## Contract snapshot refresh — hermes-agent v0.22.7 (2026-11-07)
 
-Traced mobile source (read-only, `../mobile` origin/main a63a830d): the vendored
+Traced mobile source (read-only, `../hermes_mobile` origin/main a63a830d): the vendored
 fixture provenance `app/src/test/resources/gateway-contract/SOURCE`
 (repo `NousResearch/hermes-agent`, ref `v0.22.7`, sha `b200f5bc…`, 2026-11-03,
 path `apps/shared/src/gateway-contract.openrpc.json`) and the contract
@@ -5625,7 +5625,7 @@ as N/A with a reason or as deferred. Desktop Sessions = WS `session.list` +
 
 ## Canonical clarify (mobile v3.0.1, card t_9c6e0013, 2026-11-09)
 
-Traced against `../mobile` origin/main (dev lags it; release line is origin/main).
+Traced against `../hermes_mobile` origin/main (dev lags it; release line is origin/main).
 
 - Capability gate: `client.capabilities` reply `canonical_clarify_batch` (contract `ClientCapabilitiesResult`) is stored per connection and reset on disconnect (`hermes-proto` `WsClient::canonical_clarify_batch`). Mobile: `data/ws/RpcChannel.kt` `canonicalClarifyBatch`. Each capability reply replaces the flag (not OR-ed).
 - Session authority: `gateway.ready` payload `session_authority` (`WsClient::session_authority`). Mobile: `RpcChannel.kt` `sessionAuthority`.
@@ -5639,7 +5639,7 @@ Traced against `../mobile` origin/main (dev lags it; release line is origin/main
 
 ## Stamped stream dedupe (mobile v3.0.1, card t_8967618d, 2026-11-09)
 
-Traced against `../mobile` origin/main: `app/src/main/java/com/m57/hermescontrol/data/ws/StreamSegmentGate.kt`, `EventParser.kt` (stamp read at the `message.token`/`message.delta` and `message.start` branches), `ui/chat/ChatViewModel.kt` (gate call site and `markTurnCompleted` on `message.complete`); origin commits 46fed81a (#1757) and 72d0d3b5 (#1768).
+Traced against `../hermes_mobile` origin/main: `app/src/main/java/com/m57/hermescontrol/data/ws/StreamSegmentGate.kt`, `EventParser.kt` (stamp read at the `message.token`/`message.delta` and `message.start` branches), `ui/chat/ChatViewModel.kt` (gate call site and `markTurnCompleted` on `message.complete`); origin commits 46fed81a (#1757) and 72d0d3b5 (#1768).
 
 - Stamp: `message.delta` (and the `message.token` alias) carries `turn_id` (non-empty string), `segment` (non-negative int) and `offset` (non-negative int, UTF-16 code units of that segment already sent). A frame without `turn_id` or `segment` is unstamped; a stamped frame without `offset` passes through unchanged. Desktop: `hermes-app/src/stream_gate.rs` `stamp_of`.
 - Delta admission per turn: a full repeat of applied text is dropped; a partly re-sent chunk is trimmed to its unseen tail (offsets in UTF-16 units, so astral characters count as two); a newer segment must start at offset 0; a chunk starting past the applied end is a gap, which quarantines the turn (later deltas drop until completion) and triggers a transcript resync.
@@ -5649,7 +5649,7 @@ Traced against `../mobile` origin/main: `app/src/main/java/com/m57/hermescontrol
 - Replay: the gate runs on the replay path (`session.events.since`) as well as the live path, so a reconnect that re-sends deltas cannot double the transcript.
 ## Mobile v3.0.1 parity: skills lock, plugins update-all, Kanban alerts (card t_b08e5145, 2026-11-07)
 
-Traced against `../mobile` origin/main. Each upstream item is ported or recorded as not applicable here.
+Traced against `../hermes_mobile` origin/main. Each upstream item is ported or recorded as not applicable here.
 
 - **Skills lock** (mobile 88498748: `data/model/LockSkillRequest.kt`, `HermesApiService.kt` `PUT api/skills/lock`, `ui/skills/components/SkillDetailDialog.kt`). PORTED, REST only (not in the openrpc fixture). `Skill.locked` is optional (`None` on pre-lock gateways). `RestClient::lock_skill`; engine `SkillsOp::SetLocked` allows one write at a time and accepts the reply only when `ok` and `name` echo. The row button in `settings/skills.qml` replaces mobile's detail dialog. The profile is not sent: the REST client is already bound to the active profile.
 - **Plugins Update all** (mobile b0743ab7: `data/ws/PluginManageRepository.kt` `updateAll`). PORTED, UNTYPED. `plugins.manage {action: "update_all"}`, reply `PluginUpdateAllResult` (tolerant reader, `hermes-proto/src/params.rs`). DRIFT: the fixture `PluginsAction` enum (`openrpc.json`, `PluginsAction`) lists neither `update_all` nor `auto_update`. The typed enum must stay a subset of the fixture (drift test), so the desktop sends both as untyped JSON (`plugins.rs` `manage_update_all_params`, `manage_auto_update_params`). Mobile's own `test/resources/gateway-contract/openrpc.json` lacks them too, so the upstream contract is behind the gateway. Confirm against a live gateway, then refresh the fixture.
@@ -5674,7 +5674,7 @@ Traced against `../mobile` origin/main. Each upstream item is ported or recorded
   live toggle on `ViaRelay` rows.
 ## Profile PIN lock and device-local profile state (mobile v3.0.1 — card t_2082caf7, 2026-11-07)
 
-Mobile sources (commit ids, all in `../mobile`): `4c271e2e` (#1652) PIN profile
+Mobile sources (commit ids, all in `../hermes_mobile`): `4c271e2e` (#1652) PIN profile
 lock, `profilelock/ProfileLock.kt` + `ProfileLockStore.kt`; `3e841c72` (#1765)
 device-local active profile, `data/session/ActiveProfileSource.kt`;
 `4434ebbc` (#1747/#1749) device-local agent display name,
@@ -5754,7 +5754,7 @@ desktop profile PIN lock above is the only app-lock surface.
 - Not done: no chat-header badge. The session row is the surface.
 ## Hosted rooms (groups.*, card t_ebf81ef4, 2026-11-09)
 
-Traced against `../mobile` origin/main a63a830d. Plan and open questions: `docs/HOSTED-ROOMS-PLAN.md`.
+Traced against `../hermes_mobile` origin/main a63a830d. Plan and open questions: `docs/HOSTED-ROOMS-PLAN.md`.
 
 - Capability gate: `groups.capabilities {profile}` is open only with `protocol_version == 2`, every name in `REQUIRED_METHODS`, the features `idempotent_send`, `monotonic_log`, `room_identity`, and `max_log_limit > 0`. Mobile: `data/ws/HostedRoomsSource.kt` `capabilities()`, `REQUIRED_METHODS`, `REQUIRED_FEATURES`. Desktop: `hermes-proto/src/hosted_rooms.rs` `gate()`.
 - `-32601` on the probe means no hosted rooms (mobile `HostedRoomsSource.capabilities`). Desktop treats it as `HostedRoomsCapabilities::UNSUPPORTED`.
@@ -5769,7 +5769,7 @@ Traced against `../mobile` origin/main a63a830d. Plan and open questions: `docs/
   `SESSION_NOT_OWNED` = another window owns the chat, so the message was not sent.
   `SESSION_OWNER_UNCONFIRMED` = the owner did not confirm in time, so the message
   may already be queued (uncertain). Desktop maps them in `classify_submit_error`
-  (chat_engine.rs). Traced in `../mobile` commits 7dd3dce1 and e5a3911b
+  (chat_engine.rs). Traced in `../hermes_mobile` commits 7dd3dce1 and e5a3911b
   (`ui/chat/ChatSendStore.kt`, `ui/chat/ChatViewModel.kt`). `prompt.cancel` and
   `prompt.receipt` (mobile b79f32a4) have no call sites and no `admission_id` source
   in the contract, so desktop does not use them; `session.interrupt` stays the only
@@ -5783,7 +5783,7 @@ Plan: `docs/ssh-tunnel-transport.md`.
 
 - **Tunnel config model (no secrets) — `crates/hermes-store/src/ssh_tunnel.rs`.**
   Port of mobile `app/src/main/java/com/m57/hermescontrol/data/tunnel/SshTunnelConfig.kt`
-  (mobile commit 01515c49, present at `../mobile`; `git -C ../mobile show 01515c49`
+  (mobile commit 01515c49, present at `../hermes_mobile`; `git -C ../hermes_mobile show 01515c49`
   lists it). Fields:
   `ssh_host`, `ssh_port` (22), `username`, `remote_host` (127.0.0.1),
   `remote_port` (9119), `auth` (`password` | `private_key{key_path}`). Passwords
@@ -5909,7 +5909,7 @@ Desktop as built:
   `daybreakEnabled` on the next model push (`settings/model.qml` Connections).
 - **1788396d — tool.complete top-level `image_path` (#459) — ported.** `image_path`
   sits next to `result` in the `tool.complete` envelope, not inside it. Mobile
-  merges it into the result (`../mobile/app/src/main/java/com/m57/hermescontrol/ui/chat/ToolResultParser.kt`)
+  merges it into the result (`../hermes_mobile/app/src/main/java/com/m57/hermescontrol/ui/chat/ToolResultParser.kt`)
   and only accepts absolute image-extension paths (`tool/ToolViewBuilder.kt`).
   Desktop: `chat.rs::tool_image_path` (top-level first, `result.image_path` fallback),
   stored on `RowView.image_path` for live completion and replayed tool rows, rendered
@@ -6006,7 +6006,7 @@ Desktop as built:
 ## Mobile v3.0.2 parity audit (card t_68b2cd1e, 2026-11-11)
 
 Delta audited: mobile v3.0.1..origin/main (tag v3.0.2 = d4263490, main head c7233eaf), 6 commits.
-Mobile source traced read-only from `../mobile`.
+Mobile source traced read-only from `../hermes_mobile`.
 
 - Gateway contract (`app/src/test/resources/gateway-contract`): **unchanged** since v3.0.1. `git diff --stat v3.0.1..origin/main` lists no file under `app/src/test/resources`. No protocol drift, no contract change needed on desktop. Decision: verified no-op.
 - `93daabfb` refactor, hosted-room lead-member lookup (`ui/bots/group/HostedRoomsScreen.kt`): decision **verified no-op**, see card t_4c374536 section above.
@@ -6045,7 +6045,7 @@ modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
   clarify no longer shows "choose".
 - Unit tests: `choice_hint_names_exactly_the_keys_that_answer` and
   `prompt_hint_follows_the_real_option_count` (chat_prompts.rs).
-- Shell tool rows (t_3db6ec4f, `crates/hermes-app/src/chat_terminal.rs`): the command block is read from `args.command` (else `context`) on `tool.start`, and the output from the `tool.complete` payload: `result` as an object (or a JSON string holding one) with `stdout` / `output` / `result_text`, `stderr`, `exit_code` / `exit`; a plain string `result` is stdout; optional `exit_codes` gives per-command codes. ASSUMED, not traced: the mobile tree has no shell-output shape (grep of ../mobile found none), so this follows the chatsmoke fixture and the terminal tool's own `{output, exit_code}` result. Confirm against a live gateway before relying on stdout/stderr separation (a combined `output` shows as stdout).
+- Shell tool rows (t_3db6ec4f, `crates/hermes-app/src/chat_terminal.rs`): the command block is read from `args.command` (else `context`) on `tool.start`, and the output from the `tool.complete` payload: `result` as an object (or a JSON string holding one) with `stdout` / `output` / `result_text`, `stderr`, `exit_code` / `exit`; a plain string `result` is stdout; optional `exit_codes` gives per-command codes. ASSUMED, not traced: the mobile tree has no shell-output shape (grep of ../hermes_mobile found none), so this follows the chatsmoke fixture and the terminal tool's own `{output, exit_code}` result. Confirm against a live gateway before relying on stdout/stderr separation (a combined `output` shows as stdout).
 - Worker read-only view probe (t_d9c20e3c, run 222), NOT RUN: the card's live probe needs the Hermes gateway, which the card's sandbox cannot reach. Evidence: `~/.hermes` is absent, and 127.0.0.1:9119, :9219 and :9220 all refuse connections (ConnectionRefusedError). The run's `owner_admitted` event carries `session_id` `local-f291883935a146ebcf9d6ae77cc3c54f4c3eea1e5e5dbb9731f44921ea747c36`; that session lives in the host state DB (`/home/mmb/.hermes/state.db`). Checks still open: `session.history` returns full tool output, `session.events.since` with a `last_seen` watermark returns events while the worker runs, and the worker session appears in `session.list`. Shapes for the first two are documented from mobile source above (`session.events.since` at ~L348, `session.history` at ~L1371) but unverified live.
 
 ## Read-only worker view (card t_d9c20e3c, 2026-11-13)
@@ -6082,7 +6082,7 @@ modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
 
 ## Chat model and reasoning pickers (QoL Q23, card t_677e2213)
 
-- Mobile sources traced (read-only `../mobile`): `ui/chat/components/ComposerToolbar.kt` (the pill, the level menu, `buildReasoningLabel`), `ui/chat/ChatViewModel.kt` (`REASONING_EFFORT_LEVELS`, `handleReasoningSlashCommand`), `ui/chat/ChatModelSwitchDelegate.kt` (`handleModelSwitch`, `sendSlashModel`, `setReasoningLevel`), `ui/kanban/KanbanModelOverride.kt` (`supportedKanbanReasoningEfforts`), `ui/model/components/ModelPickerDialog.kt`.
+- Mobile sources traced (read-only `../hermes_mobile`): `ui/chat/components/ComposerToolbar.kt` (the pill, the level menu, `buildReasoningLabel`), `ui/chat/ChatViewModel.kt` (`REASONING_EFFORT_LEVELS`, `handleReasoningSlashCommand`), `ui/chat/ChatModelSwitchDelegate.kt` (`handleModelSwitch`, `sendSlashModel`, `setReasoningLevel`), `ui/kanban/KanbanModelOverride.kt` (`supportedKanbanReasoningEfforts`), `ui/model/components/ModelPickerDialog.kt`.
 - Reasoning levels, mobile order and labels: `none` None, `minimal` Minimal, `low` Low, `medium` Med, `high` High, `xhigh` XHigh, `max` Max, `ultra` Ultra (`chat_model::REASONING_LEVELS`). Labels are mobile's; nothing is invented.
 - Reasoning rule (mobile `supportedKanbanReasoningEfforts`): `reasoningSupport` false → no level and the side is disabled ("No reasoning"); `can_disable_reasoning` false → `none` is not offered ("reasoning always on"). Absent fields mean supported / can disable (full scale). `reasoningSupport` = `supports_reasoning ?: reasoning`.
 - Capabilities of the session model come from the `model.options` catalog (WS, `MODEL_OPTIONS`, `include_unconfigured: false`), matched by `provider/model` label or the bare model name. Mobile also merges `api/model/info` for the current model; desktop does not (the catalog row alone decides, so a model the catalog omits gets the full scale).
@@ -6099,7 +6099,7 @@ modifier, no cap change. The hint was the bug: it hardcoded "Alt+1–4".
 
 ## Model picker: pending pick and configured default (QoL, card t_d361c2b7)
 
-- **Configured default source.** `model.options` (WS, `MODEL_OPTIONS`) carries the profile's configured default as TOP-LEVEL `provider` and `model` strings next to `providers` (contract snapshot `ModelOptionsResult`: `crates/hermes-proto/tests/fixtures/openrpc.json` and `../mobile/app/src/test/resources/gateway-contract/openrpc.json` both define `model`, `provider`, `providers`). Desktop reads them into `ModelOptionsResponse.provider` / `.model` and labels them `provider/model` (`chat_model::default_label`); a bare `model` when no provider is named; none when `model` is empty. The REST `api/model/auxiliary` `main: {provider, model}` pair is a different endpoint and is NOT the picker default. Not verified live (no gateway in the sandbox).
+- **Configured default source.** `model.options` (WS, `MODEL_OPTIONS`) carries the profile's configured default as TOP-LEVEL `provider` and `model` strings next to `providers` (contract snapshot `ModelOptionsResult`: `crates/hermes-proto/tests/fixtures/openrpc.json` and `../hermes_mobile/app/src/test/resources/gateway-contract/openrpc.json` both define `model`, `provider`, `providers`). Desktop reads them into `ModelOptionsResponse.provider` / `.model` and labels them `provider/model` (`chat_model::default_label`); a bare `model` when no provider is named; none when `model` is empty. The REST `api/model/auxiliary` `main: {provider, model}` pair is a different endpoint and is NOT the picker default. Not verified live (no gateway in the sandbox).
 - **Header and picker.** Header label = session model, else the pending pick (empty chat), else the configured default flagged `(default)`. The picker opens on the row the header names (`current` flag on each row).
 - **Empty-chat pick.** With no bound session, `config.set` is not sent; the pick is held as pending and the first send writes `config.set {key:"model", value: "<model> --provider <p> --session", session_id}` after the bind and before `prompt.submit`. A failed write shows a notice (`Could not set the model …. Message not sent.`), submits nothing, and keeps the pick pending for the next send. The pending pick is cleared on success, on `/new`, on a session switch, and by `/model reset` in an empty chat.
 

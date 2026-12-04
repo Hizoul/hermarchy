@@ -41,7 +41,7 @@ Updated 2026-10-16 by user answers: pkgname `hermarchy-desktop`, license `Apache
 | arch | `x86_64` only | OM `install/helpers/pacman.sh` lists aarch64 platforms that Omarchy supports. The app has only been tested on x86_64. aarch64 is an open question. |
 | Omarchy install-time hook | None. Keep runtime detection (T10 theme adapter). Do not add a `theme-set.d` hook or a `themed/*.tpl` template at install time. | See the Omarchy facts below. |
 | Omarchy launcher | No Omarchy-side step needed. A file in `/usr/share/applications` is found by XDG menus. (Inference: unverified on a live Omarchy box.) | OM `bin/omarchy-refresh-applications` copies only `$OMARCHY_PATH/applications/*.desktop`. |
-| License field | `Apache-2.0`. Ship a `LICENSE` file with the package, copied from `../mobile/LICENSE` (read-only). User decision 2026-10-16. | User answer; mobile repo is Apache-2.0. |
+| License field | `Apache-2.0`. Ship a `LICENSE` file with the package, copied from `../hermes_mobile/LICENSE` (read-only). User decision 2026-10-16. | User answer; mobile repo is Apache-2.0. |
 
 ## Facts with sources
 
@@ -94,9 +94,9 @@ Updated 2026-10-16 by user answers: pkgname `hermarchy-desktop`, license `Apache
 
 ### Q5. License
 
-- Resolved 2026-10-16: Apache-2.0, same as the mobile repo. The LICENSE file is still to be added to `desktop/` by the E5.5 card (copied read-only from `../mobile/LICENSE`).
+- Resolved 2026-10-16: Apache-2.0, same as the mobile repo. The LICENSE file is still to be added to `desktop/` by the E5.5 card (copied read-only from `../hermes_mobile/LICENSE`).
 - At E5.1 time `desktop/` had no LICENSE or COPYING file (LOCAL `find` and `git log --all -- LICENSE` returned nothing).
-- The sibling repo `../mobile/` is Apache-2.0 (`mobile/LICENSE`, `mobile/README.md` License section). This is evidence about the mobile repo only. It did not license the desktop app; the 2026-10-16 decision now applies Apache-2.0 to the desktop app, and the LICENSE text may be copied from it verbatim.
+- The sibling repo `../hermes_mobile/` is Apache-2.0 (`mobile/LICENSE`, `mobile/README.md` License section). This is evidence about the mobile repo only. It did not license the desktop app; the 2026-10-16 decision now applies Apache-2.0 to the desktop app, and the LICENSE text may be copied from it verbatim.
 
 ## Open questions (for the user)
 

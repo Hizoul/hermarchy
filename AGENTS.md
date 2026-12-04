@@ -1,10 +1,10 @@
-# AGENTS.md — rusty-hermes/desktop (worker contract)
+# AGENTS.md — hermarchy (worker contract)
 
 > **QoL pass (current, 2026-10-20) — overrides the older lines below where they differ:**
 > 1. If anything is ambiguous, call `kanban_block(kind="needs_input", reason=<one concrete question + the options you see>)`
 >    instead of guessing. The owner answers in card comments.
-> 2. Board is **`rusty-hermes`**, assignee profile **`default`** (not `desktop-dev` / `rusty-desktop`).
->    Every card you create must be pinned to `model="claude-haiku-5-5"`, `provider="anthropic"`, board `rusty-hermes`.
+> 2. Board is **`hermarchy`**, assignee profile **`default`** (not `desktop-dev` / `rusty-desktop`).
+>    Every card you create must be pinned to `model="claude-haiku-5-5"`, `provider="anthropic"`, board `hermarchy`.
 > 3. Plan + owner decisions: `docs/QOL-PLAN.md`. Read it before coding.
 > 4. Host is NOT immutable here, but still build ONLY via podman: `container/run.sh ...`
 >    (image `localhost/hermes-desktop-dev:latest`; run `container/build.sh` if `podman image exists` fails).
@@ -55,7 +55,7 @@ host.** All builds, tests, and linting run inside podman containers:
 - `desktop/` (this repo, you) — the Qt app port. `crates/hermes-proto`,
   `crates/hermes-store`, `crates/hermes-app`, `container/`, `scripts/`,
   `docs/`.
-- `../mobile/` — **read-only reference checkout** of Hermes-Mobile (Jetpack
+- `../hermes_mobile/` — **read-only reference checkout** of Hermes-Mobile (Jetpack
   Compose). Consult freely (AGENTS.md, DESIGN.md, source), but never edit,
   commit, or build inside it.
 

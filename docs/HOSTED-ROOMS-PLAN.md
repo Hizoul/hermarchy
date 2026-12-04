@@ -1,6 +1,6 @@
 # Hosted rooms (groups.*) — desktop plan
 
-Card t_ebf81ef4. Mobile reference: `../mobile` origin/main a63a830d (dev lags it).
+Card t_ebf81ef4. Mobile reference: `../hermes_mobile` origin/main a63a830d (dev lags it).
 Upstream commits traced: 2dad0b8d (capability-gated transport), 223d5b3c (shared
 room context and lead routing), 54889f29 (member progress), 927f5daa (target
 state and discard of unsent messages), 91ec20ab / a63a830d (attention line).

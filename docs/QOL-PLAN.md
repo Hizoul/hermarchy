@@ -1,12 +1,12 @@
-# QoL pass — plan and decisions (board `rusty-hermes`)
+# QoL pass — plan and decisions (board `hermarchy`)
 
 Owner: Matthias. Orchestrated from the main Hermes session; cards run on the
-kanban board **`rusty-hermes`**, assignee profile **`default`**, every card
+kanban board **`hermarchy`**, assignee profile **`default`**, every card
 pinned to model `claude-haiku-5-5` (provider `anthropic`). Cards form ONE
 linear chain (shared `dir` workspace, so no two cards edit the tree at once).
 
-Workspace: `/home/mmb/container/agent_projects/rusty-hermes/desktop`
-(`../mobile` is the read-only reference app).
+Workspace: `/home/mmb/container/agent_projects/hermarchy`
+(`../hermes_mobile` is the read-only reference app).
 
 ## Decisions (owner-confirmed 2026-10-20)
 

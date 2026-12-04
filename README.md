@@ -32,7 +32,7 @@ Omarchy desktop instead of a separate application.
 - **QoL pass:** [docs/QOL-PLAN.md](docs/QOL-PLAN.md) — the owner decisions and card chain.
 - **Protocol facts:** [docs/protocol-notes.md](docs/protocol-notes.md) — gateway facts traced from the mobile source.
 - **Worker contract:** [AGENTS.md](AGENTS.md).
-- **Reference checkout:** `../mobile/` (Hermes-Mobile Android app, read-only).
+- **Reference checkout:** `../hermes_mobile/` (Hermes-Mobile Android app, read-only).
 
 Status: version 0.1.0, not yet released (see CHANGELOG.md).
 

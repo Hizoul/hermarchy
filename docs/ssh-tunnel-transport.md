@@ -4,7 +4,7 @@ Card: t_b17d54ec. Status: **planning doc. No credential-storage or host-key
 trust code is part of this document; phases 1-2 already on the branch are
 config model and known-hosts storage only.**
 
-Mobile reference: `../mobile` commit `01515c49` (feat: SSH tunnel transport
+Mobile reference: `../hermes_mobile` commit `01515c49` (feat: SSH tunnel transport
 for dashboard connections, #1748), present in `origin/main`. Sources traced
 (read-only): `app/src/main/java/com/m57/hermescontrol/data/tunnel/`
 `SshTunnelConfig.kt`, `SshTunnelStore.kt`, `KnownHosts.kt`,

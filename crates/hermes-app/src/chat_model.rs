@@ -3,7 +3,7 @@
 //! bridge serves the picker rows from the catalog and the reasoning levels
 //! from the view's rule.
 //!
-//! Mobile sources (read-only `../mobile`): `ui/chat/components/ComposerToolbar.kt`
+//! Mobile sources (read-only `../hermes_mobile`): `ui/chat/components/ComposerToolbar.kt`
 //! (the pill, the level menu, `buildReasoningLabel`), `ui/chat/ChatViewModel.kt`
 //! (`REASONING_EFFORT_LEVELS`, `handleReasoningSlashCommand`) and
 //! `ui/kanban/KanbanModelOverride.kt` (`supportedKanbanReasoningEfforts`, the
