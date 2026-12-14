@@ -6,7 +6,7 @@ manual, it says so. Sources: `scripts/release.sh`, `container/run.sh`,
 `container/release-inside.sh`, `scripts/package-tarball.sh`,
 `container/pkgbuild-inside.sh`, `docs/packaging.md` (section E5.7).
 
-Current version: `0.1.0` (`Cargo.toml`). Nothing in this document bumps it.
+Current version: `0.2.0` (`Cargo.toml`). Nothing in this document bumps it.
 
 ## 1. Files that carry the version
 

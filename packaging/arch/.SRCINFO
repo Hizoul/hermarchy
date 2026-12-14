@@ -1,6 +1,6 @@
 pkgbase = hermarchy-desktop
 	pkgdesc = Keyboard-first Qt desktop client for Hermes Agent
-	pkgver = 0.1.0
+	pkgver = 0.2.0
 	pkgrel = 1
 	url = https://hermes-agent.nousresearch.com
 	arch = x86_64
@@ -16,7 +16,7 @@ pkgbase = hermarchy-desktop
 	depends = qt6-wayland
 	options = !debug
 	options = !lto
-	source = hermarchy-desktop-0.1.0-src.tar.gz
+	source = hermarchy-desktop-0.2.0-src.tar.gz
 	sha256sums = SKIP
 
 pkgname = hermarchy-desktop

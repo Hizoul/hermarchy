@@ -37,7 +37,7 @@ Updated 2026-10-16 by user answers: pkgname `hermarchy-desktop`, license `Apache
 | checkdepends | `fontconfig`, `ttf-dejavu` (offscreen QML tests need glyphs) | LOCAL `container/Containerfile` comment; PODMAN versions exist. |
 | QMAKE | PKGBUILD exports `QMAKE=/usr/bin/qmake6` | build.rs:7 uses env `QMAKE`, else `qmake` on PATH. Arch has no `/usr/bin/qmake`; only `qmake6` and `/usr/lib/qt6/bin/qmake`. PODMAN file listing. |
 | Build commands | `prepare()`: `cargo fetch --locked --target host-tuple`. `build()`: `cargo build --frozen --release -p hermes-app` with `CARGO_TARGET_DIR=/build/makepkg-target` (the persistent private build volume, outside makepkg's srcdir, so dependencies survive across runs; never the shared cache volume). | AW Rust_package_guidelines. |
-| pkgver / pkgrel | `pkgver` from `Cargo.toml` `[workspace.package] version` (currently `0.1.0`). `pkgrel=1`. | LOCAL `Cargo.toml`. |
+| pkgver / pkgrel | `pkgver` from `Cargo.toml` `[workspace.package] version` (currently `0.2.0`). `pkgrel=1`. | LOCAL `Cargo.toml`. |
 | arch | `x86_64` only | OM `install/helpers/pacman.sh` lists aarch64 platforms that Omarchy supports. The app has only been tested on x86_64. aarch64 is an open question. |
 | Omarchy install-time hook | None. Keep runtime detection (T10 theme adapter). Do not add a `theme-set.d` hook or a `themed/*.tpl` template at install time. | See the Omarchy facts below. |
 | Omarchy launcher | No Omarchy-side step needed. A file in `/usr/share/applications` is found by XDG menus. (Inference: unverified on a live Omarchy box.) | OM `bin/omarchy-refresh-applications` copies only `$OMARCHY_PATH/applications/*.desktop`. |

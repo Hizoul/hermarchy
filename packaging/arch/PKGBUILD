@@ -11,7 +11,7 @@
 # Build inside podman: container/run.sh pkgbuild
 
 pkgname=hermarchy-desktop
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Keyboard-first Qt desktop client for Hermes Agent"
 arch=('x86_64')
