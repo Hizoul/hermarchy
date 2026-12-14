@@ -1,0 +1,99 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Build dev image
+        run: container/build.sh
+
+      - name: Gate (fmt, clippy, tests, smokes)
+        run: container/run.sh smoke
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install podman
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y podman
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+
+      - name: Check tag matches the tree
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          grep -qx "version = \"$version\"" Cargo.toml
+          grep -qx "pkgver=$version" packaging/arch/PKGBUILD
+          grep -q "^## $version " CHANGELOG.md
+
+      - name: Build Arch package
+        run: container/run.sh pkgbuild
+
+      - name: Install smoke
+        run: container/run.sh install-smoke-pacman
+
+      - name: Checksums
+        run: |
+          cd dist
+          sha256sum hermarchy-desktop-*.pkg.tar.zst > SHA256SUMS
+          sha256sum -c SHA256SUMS
+
+      - name: Release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          awk -v ver="$version" '
+            $0 ~ "^## " ver " " { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > release-notes.md
+          test -s release-notes.md
+
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          gh release create "$TAG" \
+            dist/hermarchy-desktop-*.pkg.tar.zst \
+            dist/SHA256SUMS \
+            --title "hermarchy $version" \
+            --notes-file release-notes.md \
+            --latest
