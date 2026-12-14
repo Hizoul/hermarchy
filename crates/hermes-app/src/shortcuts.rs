@@ -2141,28 +2141,28 @@ mod tests {
         }
     }
 
-    /// Q12: README's Keyboard tables mirror the registry. Every row is
+    /// Q12: the keyboard reference mirrors the registry. Every row is
     /// `| `id` | action | `keys` |`; the id must exist and the keys must equal
     /// the registry sequence, and every key-bound action must have a row.
     #[test]
-    fn readme_keyboard_table_matches_registry() {
-        let readme = include_str!("../../../README.md");
+    fn keyboard_doc_table_matches_registry() {
+        let doc = include_str!("../../../docs/KEYBOARD.md");
         let mut documented = std::collections::HashSet::new();
-        for line in readme.lines().filter(|l| l.starts_with("| `")) {
+        for line in doc.lines().filter(|l| l.starts_with("| `")) {
             let cells: Vec<&str> = line.split('|').map(str::trim).collect();
             assert!(cells.len() >= 5, "malformed keyboard row: {line}");
             let id = cells[1].trim_matches('`');
             let keys = cells[3].trim_matches('`');
             let action =
-                action_by_id(id).unwrap_or_else(|| panic!("README documents unknown id {id}"));
-            assert_eq!(keys, action.sequence, "README keys for {id}");
-            assert!(documented.insert(id), "README lists {id} twice");
+                action_by_id(id).unwrap_or_else(|| panic!("keyboard doc lists unknown id {id}"));
+            assert_eq!(keys, action.sequence, "keyboard doc keys for {id}");
+            assert!(documented.insert(id), "keyboard doc lists {id} twice");
         }
         for a in registry() {
             if !a.sequence.is_empty() {
                 assert!(
                     documented.contains(a.id),
-                    "{} is missing from the README keyboard table",
+                    "{} is missing from the keyboard reference",
                     a.id
                 );
             }

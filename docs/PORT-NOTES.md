@@ -92,8 +92,8 @@ the mobile app on purpose. Card ids come from the kanban board and from
 
 - Keyboard-first: every binding is registered once in
   `crates/hermes-app/src/shortcuts.rs`, and the `?` palette lists the same rows.
-  The README table is checked against the registry by
-  `readme_keyboard_table_matches_registry`.
+  The keyboard reference is checked against the registry by
+  `keyboard_doc_table_matches_registry`.
 - Omarchy theme adapter: reads the live Omarchy theme from
   `$XDG_STATE_HOME/omarchy/current/theme/` and re-applies it on change. Other
   hosts keep the default palette with the same flat shape.
