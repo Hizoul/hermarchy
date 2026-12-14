@@ -176,6 +176,23 @@ fn wait_transition(
     }
 }
 
+/// Wait until an atomic counter reaches `want` (or exceeds it), so a test
+/// never races a worker thread on a slow CI box.
+fn wait_count(counter: &std::sync::atomic::AtomicUsize, want: usize, limit_ms: u128) -> usize {
+    let deadline = std::time::Instant::now() + Duration::from_millis(limit_ms as u64);
+    loop {
+        let got = counter.load(std::sync::atomic::Ordering::SeqCst);
+        if got >= want {
+            return got;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "counter did not reach {want} within {limit_ms}ms (last {got})",
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// Fixture turn END-to-END: user row → streamed narration → tool →
 /// reopened stream → completed final row (#842 strip) with NOTHING
 /// persisted (store stays None — chatsmoke parity).
@@ -2419,7 +2436,9 @@ fn second_401_after_renewal_does_not_retry() {
     h.engine.activate("reauth");
     let expired = wait_transition(&rx, |s| s.gateway_label == "auth_expired", 20_000);
     assert!(expired.error_auth_stale);
-    std::thread::sleep(Duration::from_millis(800));
+    let creds = wait_count(&h.creds, 3, 20_000);
+    assert_eq!(creds, 3, "connect, the 401, the post-renewal 401");
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(
         h.renewals.load(Ordering::SeqCst),
         1,
