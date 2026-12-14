@@ -89,6 +89,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
     let mut height = DEFAULT_HEIGHT;
     let mut zoom: Option<i32> = None;
     let mut rail: Option<bool> = None;
+    let mut board: Option<String> = None;
     let mut rest = args[flag + 3..].iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
@@ -119,6 +120,12 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
                     }
                 });
             }
+            // Kanban captures start on the named board instead of the launch
+            // Inbox; seeded through window.json like the zoom/rail state.
+            "--board" => {
+                let value = rest.next().ok_or("--board needs a board slug")?;
+                board = Some(value.to_owned());
+            }
             // Card Q10: the chat capture leaves one inline prompt on screen
             // (read by the QML gate from argv, see Screenshot.qml). Card Q10b
             // adds `batch` for the multi-question block.
@@ -137,11 +144,13 @@ pub fn parse_args(args: &[String]) -> Result<Option<ShotRequest>, String> {
         }
     }
 
-    let window = (zoom.is_some() || rail.is_some()).then(|| crate::chrome::SavedWindow {
-        zoom_percent: zoom.unwrap_or(crate::chrome::ZOOM_DEFAULT),
-        rail_collapsed: rail.unwrap_or(false),
-        ..crate::chrome::SavedWindow::default()
-    });
+    let window =
+        (zoom.is_some() || rail.is_some() || board.is_some()).then(|| crate::chrome::SavedWindow {
+            zoom_percent: zoom.unwrap_or(crate::chrome::ZOOM_DEFAULT),
+            rail_collapsed: rail.unwrap_or(false),
+            kanban_last_board: board,
+            ..crate::chrome::SavedWindow::default()
+        });
 
     Ok(Some(ShotRequest {
         screen: screen.clone(),
