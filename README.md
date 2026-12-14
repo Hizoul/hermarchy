@@ -7,7 +7,7 @@ My main focus was a quick and easy way to access the Kanban board in a keyboard 
 
 ## What it does
 
-- Keyboard-first: press `?` for available shortcuts, full list in [docs/KEYBOARD.md](docs/KEYBOARD.md)
+- Keyboard-first: press `?` for available shortcuts
 - Chat with more detailed command view to see which commands are run and which I/O is piped to which command since AI has a tendency to string together many commands into one shell execution
 - Omarchy theme integration
 
