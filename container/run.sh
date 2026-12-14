@@ -94,6 +94,14 @@ cache_mount=/cache
 image=localhost/hermes-desktop-dev:latest
 workdir=/work
 steps=()
+# Optional cargo knobs from the caller (CI sets these to keep the shared
+# target dir small: no incremental state, no debug info).
+cargo_env=()
+for var in CARGO_INCREMENTAL CARGO_PROFILE_DEV_DEBUG CARGO_PROFILE_TEST_DEBUG; do
+  if [ -n "${!var:-}" ]; then
+    cargo_env+=(-e "$var=${!var}")
+  fi
+done
 dispatch="${1:-bash}"
 case "${1:-bash}" in
   hostnet) net+=("--network" "host"); shift ;;
@@ -183,6 +191,7 @@ esac
 podman_step() {
   podman run --rm -i \
     ${net[@]+"${net[@]}"} \
+    ${cargo_env[@]+"${cargo_env[@]}"} \
     --userns=keep-id \
     -e PYTHONUNBUFFERED=1 \
     -v "$root":/work:z \
