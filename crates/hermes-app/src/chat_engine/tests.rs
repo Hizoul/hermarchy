@@ -2369,7 +2369,7 @@ fn mid_session_401_renews_once_then_reconnects() {
     h.engine.activate("reauth");
     wait_transition(&rx, |s| s.gateway_label == "connected", 20_000);
     wait_transition(&rx, |s| s.gateway_label == "reauthenticating", 20_000);
-    let back = wait_snapshot(
+    let back = wait_transition(
         &rx,
         |s| s.gateway_label == "connected" && s.can_submit,
         20_000,
